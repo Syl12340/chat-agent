@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">chat-agent</string>
+    <string name="default_server_url">pocket://agent.example.com:9992</string>
+</resources>
