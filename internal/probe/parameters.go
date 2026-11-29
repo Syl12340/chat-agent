@@ -33,6 +33,18 @@ type parameterSchema struct {
 	types       []string
 }
 
+// ValidateParameters reports whether a tool's parameter schema can be read at all.
+//
+// Registration is not where this fails: an unreadable schema is discovered when a
+// turn assembles its tools, so one bad keyword takes down every conversation at
+// once and only the server log says why. Callers that load tools from outside the
+// build - plugins, in particular - can check here instead, while the mistake is
+// still attached to the tool that made it.
+func ValidateParameters(data json.RawMessage) error {
+	_, err := parseParameterSchema(data)
+	return err
+}
+
 func parseParameterSchema(data json.RawMessage) (*parameterSchema, error) {
 	if len(data) > 32<<10 {
 		return nil, errors.New("tool schema too large")

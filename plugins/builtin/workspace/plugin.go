@@ -195,7 +195,7 @@ func (p *Plugin) Register(registry *pluginapi.Registry) error {
 				"Use it because the shell has no network: fetch here first, then process the file with workspace_shell. " +
 				"Private and reserved destinations, redirects and oversized bodies are refused, so some addresses will fail; report that plainly.",
 			Usage:      "use when the task needs a file that already exists at a public address. Give the destination path inside the workspace, never an absolute host path, and pass expected_sha256 when the source publishes one.",
-			Parameters: json.RawMessage(`{"type":"object","properties":{"workspace":{"type":"string","enum":["server"]},"url":{"type":"string","maxLength":2048},"path":{"type":"string","minLength":1,"maxLength":256},"expected_sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}},"required":["workspace","url","path"],"additionalProperties":false}`),
+			Parameters: json.RawMessage(`{"type":"object","properties":{"workspace":{"type":"string","enum":["server"]},"url":{"type":"string","maxLength":2048},"path":{"type":"string","minLength":1,"maxLength":256},"expected_sha256":{"type":"string","minLength":64,"maxLength":64}},"required":["workspace","url","path"],"additionalProperties":false}`),
 			Kind:       "edit",
 			Risk:       string(probe.RiskMedium),
 			Handler:    p.download,
@@ -655,6 +655,16 @@ func resolveShellMode(mode, permissions, justification string) (string, error) {
 // same public-HTTPS policy applies as for reading a page. The destination is
 // written through a private temporary file and then renamed into place, so a
 // half-finished download can never become a file the shell picks up and treats as
+// validSHA256 reports a lowercase hex digest of the right length. The schema can
+// only bound the length, because the parameter validator has no pattern support.
+func validSHA256(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil && strings.ToLower(value) == value
+}
+
 // real input.
 func (p *Plugin) download(ctx context.Context, raw json.RawMessage) (pluginapi.Result, error) {
 	var args struct {
@@ -668,6 +678,11 @@ func (p *Plugin) download(ctx context.Context, raw json.RawMessage) (pluginapi.R
 	}
 	if !allowedPath(args.Path) || args.Path == "." {
 		return pluginapi.Result{}, errors.New("destination must be a relative path inside the workspace")
+	}
+	// The schema pins the length; the shape is checked here so a malformed digest
+	// fails before the download rather than after it, and with the right reason.
+	if args.ExpectedSHA256 != "" && !validSHA256(args.ExpectedSHA256) {
+		return pluginapi.Result{}, errors.New("expected_sha256 must be 64 lowercase hex characters")
 	}
 	data, mediaType, err := p.web.Download(ctx, args.URL, downloadLimit)
 	if err != nil {
