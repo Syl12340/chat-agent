@@ -225,6 +225,14 @@ func (s *Session) commit(record sessionRecord) error {
 	if s.failure != nil {
 		return s.failure
 	}
+	// A file with no writer is a session that cannot keep anything. This cannot
+	// happen while OpenSession and the rewrite path are correct, and that is why it
+	// is checked here: the alternative is encoding the record, finding no log to
+	// hand it to, and reporting success.
+	if s.file != nil && s.log == nil {
+		s.failure = errors.New("session writer is missing")
+		return s.failure
+	}
 	record.Version = max(1, s.format)
 	for _, message := range record.Messages {
 		record.Version = max(record.Version, messageFormat(message))
@@ -447,20 +455,27 @@ func (s *Session) DropTail(count int) (int, error) {
 	// The writer owns the file now. Stop it and let it drain before the file is
 	// closed and replaced, or the records still queued would be written into a file
 	// that no longer exists under this name.
+	// Every failure below leaves the session with no writer and a closed handle. The
+	// session is marked failing before returning, because a later append would
+	// otherwise encode its record, find no log to hand it to, and report success
+	// without writing anything.
 	if closeErr := s.log.Close(); closeErr != nil {
 		os.Remove(temporary)
-		return 0, closeErr
+		s.failure = fmt.Errorf("stop session writer: %w", closeErr)
+		return 0, s.failure
 	}
 	s.log = nil
 	// Log.Close closed the file as part of draining it, so there is nothing left to
 	// close here before the swap.
 	if err := os.Rename(temporary, path); err != nil {
 		os.Remove(temporary)
-		return 0, err
+		s.failure = fmt.Errorf("replace session journal: %w", err)
+		return 0, s.failure
 	}
 	s.file, err = os.OpenFile(path, os.O_RDWR|os.O_APPEND, 0600)
 	if err != nil {
-		return 0, err
+		s.failure = fmt.Errorf("reopen session journal: %w", err)
+		return 0, s.failure
 	}
 	s.log = NewLog(s.file)
 	s.dataMu.Lock()
