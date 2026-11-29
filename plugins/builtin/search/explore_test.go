@@ -6,7 +6,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
+	"chat-agent/internal/probe"
 	"chat-agent/internal/webtools"
 )
 
@@ -279,5 +281,127 @@ func TestTableResolvesByReferenceAndByIndex(t *testing.T) {
 	raw, _ = json.Marshal(map[string]any{"page_id": id, "view": "table", "index": 9})
 	if _, err := plugin.readPage(context.Background(), raw); err == nil {
 		t.Fatal("a missing table must be reported")
+	}
+}
+
+// The schema the model sees is the gate the executor checks, and a view the handler
+// supports but the schema rejects never reaches the handler at all. Merging three
+// tools into one is only a working merge if every view survives that gate.
+func TestReadToolSchemaAdmitsEveryView(t *testing.T) {
+	plugin, id := exploreFixture(t)
+	schema := plugin.readTool().Parameters
+	pageRef := id + "@1.0"
+	cases := map[string]string{
+		"outline":     `{"page_id":"` + id + `","view":"outline"}`,
+		"links":       `{"page_id":"` + id + `","view":"links"}`,
+		"links+filter": `{"page_id":"` + id + `","view":"links","filter":"课程"}`,
+		"content":     `{"page_id":"` + id + `","view":"content","offset":0,"limit":400}`,
+		"table+index": `{"page_id":"` + id + `","view":"table","index":0}`,
+		"table+ref":   `{"page_id":"` + id + `","view":"table","ref":"` + pageRef + `"}`,
+		"find":        `{"page_id":"` + id + `","view":"find","query":"导数"}`,
+		"follow":      `{"page_id":"` + id + `","view":"links","ref":"` + pageRef + `"}`,
+		"revision":    `{"page_id":"` + id + `","view":"content","revision":1,"offset":0}`,
+	}
+	for name, raw := range cases {
+		if err := probe.ValidateArguments(schema, json.RawMessage(raw)); err != nil {
+			t.Errorf("%s should be admitted: %v", name, err)
+		}
+	}
+	// The schema is closed: a view nobody implements must still be refused, so the
+	// error names the call instead of reaching a handler that guesses.
+	if err := probe.ValidateArguments(schema, json.RawMessage(`{"page_id":"`+id+`","view":"screenshot"}`)); err == nil {
+		t.Fatal("an unknown view must be refused by the schema")
+	}
+	if err := probe.ValidateArguments(schema, json.RawMessage(`{"page_id":"`+id+`","view":"find","nonsense":1}`)); err == nil {
+		t.Fatal("an unknown field must be refused by the schema")
+	}
+}
+
+// next_offset from a call must be a valid offset for the next one, including at the
+// very end: that is where indexing the content would run past it.
+func TestContentPagingEndsCleanly(t *testing.T) {
+	plugin, id := exploreFixture(t)
+	offset := 0
+	for i := 0; i < 20; i++ {
+		raw, _ := json.Marshal(map[string]any{"page_id": id, "view": "content", "offset": offset, "limit": 200})
+		result, err := plugin.readPage(context.Background(), raw)
+		if err != nil {
+			t.Fatalf("offset %d: %v", offset, err)
+		}
+		var out map[string]any
+		if err := json.Unmarshal([]byte(result.Output), &out); err != nil {
+			t.Fatal(err)
+		}
+		next, _ := out["next_offset"].(float64)
+		if eof, _ := out["eof"].(bool); eof {
+			// eof means "this slice reaches the end", so the last page still carries
+			// text; what it must not do is claim there is more.
+			if more, _ := out["more"].(bool); more {
+				t.Fatal("a finished read cannot also report more")
+			}
+			if int(next) < offset {
+				t.Fatalf("eof next_offset %v went backwards from %d", next, offset)
+			}
+			return
+		}
+		if int(next) <= offset {
+			t.Fatalf("offset %d did not advance (next %v)", offset, next)
+		}
+		offset = int(next)
+	}
+	t.Fatal("paging never reached the end")
+}
+
+// An offset past the end is the end, not a panic: a client that resumes with a stale
+// offset must get an answer.
+func TestContentPastTheEndIsEmptyNotACrash(t *testing.T) {
+	plugin, id := exploreFixture(t)
+	for _, offset := range []int{1 << 20, 1 << 30} {
+		raw, _ := json.Marshal(map[string]any{"page_id": id, "view": "content", "offset": offset})
+		result, err := plugin.readPage(context.Background(), raw)
+		if err != nil {
+			t.Fatalf("offset %d: %v", offset, err)
+		}
+		var out map[string]any
+		_ = json.Unmarshal([]byte(result.Output), &out)
+		if eof, _ := out["eof"].(bool); !eof {
+			t.Fatalf("offset %d should report eof", offset)
+		}
+	}
+}
+
+// A slice must not split a multi-byte character: both halves would lose it.
+func TestContentPagingNeverSplitsACharacter(t *testing.T) {
+	store := newPageStore()
+	// Four-byte runes are the case where a naive byte limit lands mid-character.
+	content := strings.Repeat("🐟", 400)
+	id, _ := store.put("", webtools.Page{URL: "https://example.edu/emoji", Content: content, Kind: webtools.KindArticle})
+	plugin := &Plugin{pages: store}
+	seen := strings.Builder{}
+	offset := 0
+	for i := 0; i < 60; i++ {
+		raw, _ := json.Marshal(map[string]any{"page_id": id, "view": "content", "offset": offset, "limit": 200})
+		result, err := plugin.readPage(context.Background(), raw)
+		if err != nil {
+			t.Fatalf("offset %d: %v", offset, err)
+		}
+		var out map[string]any
+		_ = json.Unmarshal([]byte(result.Output), &out)
+		piece, _ := out["content"].(string)
+		if !utf8.ValidString(piece) {
+			t.Fatalf("offset %d returned a partial character", offset)
+		}
+		seen.WriteString(piece)
+		if eof, _ := out["eof"].(bool); eof {
+			break
+		}
+		next, _ := out["next_offset"].(float64)
+		if int(next) <= offset {
+			t.Fatalf("offset %d stalled", offset)
+		}
+		offset = int(next)
+	}
+	if seen.String() != content {
+		t.Fatalf("paging lost or duplicated text: got %d runes, want %d", len([]rune(seen.String())), len([]rune(content)))
 	}
 }

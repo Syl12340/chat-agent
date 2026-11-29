@@ -222,13 +222,28 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 		defer s.workWG.Done()
 		defer func() {
 			cancel()
-			if !released {
-				s.mu.Lock()
-				if s.runs[id] == state {
-					delete(s.runs, id)
-					close(state.done)
-				}
-				s.mu.Unlock()
+			if released {
+				return
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if s.runs[id] != state {
+				return
+			}
+			delete(s.runs, id)
+			close(state.done)
+			// A queue holding messages with no worker to run them waits forever.
+			// Pausing is the intended path after a failure, and resumeTurns restarts
+			// this; this branch is the floor under a pause that did not take effect,
+			// because a log line is not a guarantee that the queue stopped. Continuing
+			// is the lesser problem than a conversation that looks idle and answers
+			// nothing.
+			if s.closing {
+				return
+			}
+			more, paused, err := s.turns.HasQueued(id)
+			if err == nil && more && !paused {
+				s.startTurnWorkerLocked(id, sess)
 			}
 		}()
 		for {

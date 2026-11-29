@@ -45,6 +45,23 @@ func ValidateParameters(data json.RawMessage) error {
 	return err
 }
 
+// ValidateArguments checks one call against a tool's schema.
+//
+// The executor needs a built tool set to run this, which makes it awkward to test a
+// plugin's schema against the arguments its own handler expects. This is the same
+// check at the same point in the path, without the assembly.
+func ValidateArguments(schema, arguments json.RawMessage) error {
+	parsed, err := parseParameterSchema(schema)
+	if err != nil {
+		return err
+	}
+	value, err := decodeArguments(arguments)
+	if err != nil {
+		return err
+	}
+	return parsed.validate(value)
+}
+
 func parseParameterSchema(data json.RawMessage) (*parameterSchema, error) {
 	if len(data) > 32<<10 {
 		return nil, errors.New("tool schema too large")
