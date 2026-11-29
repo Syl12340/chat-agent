@@ -7,8 +7,8 @@ android {
         applicationId = "dev.chatagent.ai"
         minSdk = 26
         targetSdk = 36
-        versionCode = providers.gradleProperty("chatVersionCode").orElse("90").get().toInt()
-        versionName = providers.gradleProperty("chatVersionName").orElse("0.7.52").get()
+        versionCode = providers.gradleProperty("chatVersionCode").orElse("91").get().toInt()
+        versionName = providers.gradleProperty("chatVersionName").orElse("0.7.53").get()
     }
     buildFeatures { buildConfig = true }
     buildTypes {
