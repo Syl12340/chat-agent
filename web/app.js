@@ -469,7 +469,11 @@ function card(role, text = '', key = '', images = [], context = null, container 
   if (context?.messageID) article.dataset.sourceMessageId = context.messageID;
   const avatar = document.createElement('div'); avatar.className = 'message-avatar'; avatar.textContent = 'P'; avatar.setAttribute('aria-hidden', 'true');
   const content = document.createElement('div'); content.className = 'message-content';
-  const label = document.createElement('span'); label.className = 'message-role'; const proactive = context?.origin === 'proactive'; if (proactive) article.classList.add('message-proactive'); label.textContent = proactive ? roleName() + ' · 主动关心' : roleName();
+  const label = document.createElement('span'); label.className = 'message-role'; const proactive = context?.origin === 'proactive'; if (proactive) article.classList.add('message-proactive');
+  // A stopped answer kept its text; say so, or the person cannot tell it was cut
+  // off rather than finished in a short sentence.
+  const interrupted = context?.interrupted === true; if (interrupted) article.classList.add('message-interrupted');
+  label.textContent = proactive ? roleName() + ' · 主动关心' : roleName(); if (interrupted) label.textContent += ' · 已停止';
   const logs = document.createElement('div'); logs.className = 'tool-logs';
   const body = document.createElement('div'); body.className = 'message-body';
   const status = document.createElement('div'); status.className = 'message-status';
@@ -921,7 +925,7 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
     if (message.role === 'user') { legacyUser = index; const user=makeCard('user',message.content,userKeys.get(index) || `${state.current}:message:${stableKey}`,message.images || []); user.status.textContent=userReceipts.get(index) || ''; if(message.id)user.node.dataset.sourceMessageId=message.id; current = null; currentStart = -1; }
     else if (message.role === 'assistant') {
       const final = !message.tool_calls?.length && (!root || root.status === 'completed' && index === root.end_index - 1);
-      const source={role:state.roleID,session:state.current,messageID:message.id || '',messageIndex:index,sha256:hashes.get(index) || '',eligible:Boolean(hashes.get(index) && root && final),floor:uiFloor,segmented:final,origin:message.origin || ''};
+      const source={role:state.roleID,session:state.current,messageID:message.id || '',messageIndex:index,sha256:hashes.get(index) || '',eligible:Boolean(hashes.get(index) && root && final),floor:uiFloor,segmented:final,origin:message.origin || '',interrupted:message.interrupted === true};
       if (!current) { current = makeCard('assistant',message.content,key,[],source); currentStart = index; }
       else if (message.content) current.appendSegment(message.content,source);
       if (!root && message.reasoning_content) showReasoning(current.node,message.reasoning_content,`${state.current}:reasoning:${index}`);

@@ -167,6 +167,14 @@ type Message struct {
 	ToolCallID       string        `json:"tool_call_id,omitempty"`
 	Images           []media.Image `json:"images,omitempty"`
 	ReasoningContent string        `json:"reasoning_content,omitempty"`
+	// Interrupted marks a message that was delivered before its turn stopped. The
+	// text is what the person actually read, kept so the transcript does not lose an
+	// answer that was already on screen; the model also needs it, or the next turn
+	// continues from a history where it never spoke.
+	//
+	// It is additive: readers that do not know the field simply see an ordinary
+	// assistant message, and no session format version has to move for it.
+	Interrupted bool `json:"interrupted,omitempty"`
 }
 type EventType string
 
@@ -480,6 +488,14 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 		}
 		response, err := a.stream(ctx, turn, assembly, send)
 		if err != nil {
+			// Keep what was already delivered. A stopped answer is still an answer the
+			// person read, and the transcript is the only place it stays visible.
+			if response.Content != "" || response.ReasoningContent != "" {
+				response.Interrupted = true
+				if appendErr := a.session.append(response); appendErr != nil {
+					return errors.Join(err, appendErr)
+				}
+			}
 			return err
 		}
 		if len(response.ToolCalls) == 0 {

@@ -112,3 +112,7 @@
 .host-tools-toggle input:disabled{cursor:progress}
 .host-tools-note{font-size:12px;margin:0;color:var(--on-surface-variant)}
 #host-tools-status{font-size:13px;margin:8px 0 0;color:var(--on-surface-variant)}
+
+/* A stopped answer keeps its words but reads as unfinished, not as a full reply. */
+.message-interrupted .message-body{opacity:.82}
+.message-interrupted .message-role{color:#b26a00}

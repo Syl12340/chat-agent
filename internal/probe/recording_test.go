@@ -177,7 +177,12 @@ func (p *canceledProvider) Stream(_ context.Context, _ probe.ModelRequest, emit 
 	return probe.Message{}, context.Canceled
 }
 
-func TestInterruptedStreamPersistsPartialWithoutHistoryOrReplay(t *testing.T) {
+// A stream that stops after printing keeps what it printed. The text is in the
+// transcript because the person already read it, and because the next turn would
+// otherwise continue from a history where the assistant never spoke. It carries
+// Interrupted so a client can present it as stopped rather than finished, and it is
+// flagged out before the request so no provider sees an unknown field.
+func TestInterruptedStreamKeepsDeliveredTextWithoutReplay(t *testing.T) {
 	root := t.TempDir()
 	scope := runlog.Scope{SessionID: "session-two", RoleID: "companion", RequestID: "request-two"}
 	recorder, err := runlog.Open(root, scope)
@@ -196,9 +201,14 @@ func TestInterruptedStreamPersistsPartialWithoutHistoryOrReplay(t *testing.T) {
 	if err = probe.Run(context.Background(), agent, time.Second, "hello", nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("run error=%v", err)
 	}
-	if provider.calls != 1 || len(session.Messages()) != 1 {
+	if provider.calls != 1 || len(session.Messages()) != 2 {
 		t.Fatalf("calls=%d messages=%d", provider.calls, len(session.Messages()))
 	}
+	messages := session.Messages()
+	if messages[1].Role != "assistant" || messages[1].Content != "partial only" || !messages[1].Interrupted {
+		t.Fatalf("interrupted assistant message = %#v", messages[1])
+	}
+
 	if err = recorder.Close(); err != nil {
 		t.Fatal(err)
 	}

@@ -144,10 +144,26 @@ func TestDurableTurnQueue(t *testing.T) {
 	if h.Turns[3].Status != "queued" || calls.Load() != 2 {
 		t.Fatal("stop drained pending queue")
 	}
+	// The delivered prefix stays in the transcript now: the person already read it,
+	// and the next turn would otherwise continue from a history where the assistant
+	// never spoke. What must hold is that it is marked, and that it carries no tool
+	// call whose result never arrived - that would be an unexecutable request in the
+	// model's history, and every later provider call would fail on it.
+	partial := false
 	for _, m := range h.Messages {
-		if m.Role == "assistant" && strings.Contains(m.Content, "未完成") {
-			t.Fatal("partial answer entered model history")
+		if m.Role != "assistant" || !strings.Contains(m.Content, "未完成") {
+			continue
 		}
+		if !m.Interrupted {
+			t.Fatal("a delivered prefix must be marked interrupted")
+		}
+		if len(m.ToolCalls) != 0 {
+			t.Fatal("an interrupted message must not carry an undelivered tool call")
+		}
+		partial = true
+	}
+	if !partial {
+		t.Fatal("the delivered prefix should have been kept")
 	}
 	request("POST", base+"/turns/resume", "")
 	wait(func(h history) bool { return !h.Active && h.Turns[3].Status == "completed" })

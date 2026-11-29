@@ -159,8 +159,14 @@ func TestHTTPChatLifecycle(t *testing.T) {
 	srv.Close()
 	app, srv = start()
 	decode(do("GET", base+"/messages", "", true), 200, &saved)
-	if saved.Active || len(saved.Messages) != 5 || saved.Messages[4].Role != "user" {
-		t.Fatal("history not restored, or canceled assistant was persisted")
+	// The canceled turn's delivered text is the last message and is flagged. It used
+	// to be dropped, which made an answer the person had already read disappear from
+	// the transcript the moment they pressed stop.
+	if saved.Active || len(saved.Messages) != 6 {
+		t.Fatalf("history not restored: %d messages, active=%v", len(saved.Messages), saved.Active)
+	}
+	if saved.Messages[4].Role != "user" || saved.Messages[5].Role != "assistant" || !saved.Messages[5].Interrupted {
+		t.Fatalf("canceled prefix should be the flagged last message: %#v", saved.Messages[5])
 	}
 	status(do("POST", base+"/reset", "", true), 200)
 	if err := app.Close(ctx); err != nil {

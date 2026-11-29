@@ -122,6 +122,20 @@ func (a *Agent) stream(ctx context.Context, step int, assembly PromptAssembly, e
 			runErr = errors.Join(runErr, recordingError("model finish", err))
 		}
 	}
+	if runErr != nil {
+		// Hand the delivered prefix back to the caller. A stream that failed or was
+		// cancelled after printing most of an answer has produced content the person
+		// already read; dropping it here would make it vanish from the transcript and
+		// leave the next turn without any record of what was said.
+		//
+		// Tool calls are deliberately not carried: a half-read tool call is protocol
+		// state that cannot be executed, and inventing the rest of it would be worse
+		// than losing it.
+		response = Message{}
+		if partialText.Len() > 0 || partialReasoning.Len() > 0 {
+			response = Message{Role: "assistant", Content: partialText.String(), ReasoningContent: partialReasoning.String()}
+		}
+	}
 	return response, runErr
 }
 
@@ -145,6 +159,10 @@ func modelVisibleMessages(messages []Message) []Message {
 		// Provenance is for the client, not for the model: telling the model a
 		// message was self-initiated changes how it reads its own history.
 		out[i].Origin = ""
+		// Interrupted is host bookkeeping. The text stays so the model keeps the
+		// continuity; the flag itself is not part of any provider's message schema
+		// and would be rejected as an unknown field.
+		out[i].Interrupted = false
 		if len(out[i].ToolCalls) == 0 {
 			out[i].ReasoningContent = ""
 		}
