@@ -428,26 +428,30 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 					message = fmt.Sprintf("本轮有 %d 个操作失败，结果可能不完整。", failures)
 				}
 			}
+			// The turn is about to be recorded as finished, so the transcript it points at
+			// has to be on disk first. Without this the record can claim a turn completed
+			// while the history that turn produced is still queued in the writer.
+			//
+			// The wait gets its own bounded context: the model context is already
+			// cancelled by the time we get here, and a settlement path must not inherit a
+			// cancellation that says nothing about the disk.
+			barrierCtx, barrierCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			barrierErr := sess.Barrier(barrierCtx)
+			barrierCancel()
+			if barrierErr != nil {
+				// Reporting "completed" here would mean telling the person the turn is
+				// saved when it is not confirmed. The turn stays recoverable instead.
+				log.Printf("turn history was not confirmed durable: %v", barrierErr)
+				if status == "completed" {
+					status = "interrupted"
+					message = "这次回复已生成，但历史未能确认写入磁盘；重启后可能不完整。"
+				}
+			}
 			if finishErr := s.turns.FinishWithReasoning(id, root, status, text, reasoning, message, len(sess.Messages()), stats, events); finishErr != nil {
 				_ = s.turns.Pause(id, true)
 				return
 			}
 			if status != "completed" {
-				// A correction the person sent while this turn was running never reached
-				// the step that would have written it into the transcript. Keep it there
-				// anyway: the turn record already holds the text, but a conversation that
-				// does not contain it tells the next turn the person never typed it.
-				// Read under the server lock, then release it: this goroutine already
-				// holds the session lock for the whole turn, and taking s.mu across an
-				// append would invert the order every other path uses.
-				s.mu.Lock()
-				agent := state.agent
-				s.mu.Unlock()
-				if agent != nil {
-					if flushErr := agent.FlushSupplements(); flushErr != nil {
-						log.Printf("supplement could not be written into the transcript")
-					}
-				}
 				// The queue is not replayed into a failed turn: a provider outage or a
 				// rejected tool schema would fail the next message the same way, and
 				// running them one after another turns one failure into a pile of them.

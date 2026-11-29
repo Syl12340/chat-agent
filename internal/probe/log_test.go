@@ -16,7 +16,11 @@ func tempLog(t *testing.T) (*Log, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return NewLog(file), path
+	log := NewLog(file)
+	// Windows refuses to remove a directory while a handle inside it is open, and a
+	// leaked writer would also keep writing after the test ended.
+	t.Cleanup(func() { _ = log.Close() })
+	return log, path
 }
 
 func encodedRecord(t *testing.T, content string) []byte {
@@ -34,7 +38,7 @@ func encodedRecord(t *testing.T, content string) []byte {
 func TestLogKeepsAcceptOrder(t *testing.T) {
 	log, path := tempLog(t)
 	for _, content := range []string{"one", "two", "three"} {
-		if err := log.Notify(encodedRecord(t, content)); err != nil {
+		if _, err := log.Notify(encodedRecord(t, content)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -62,7 +66,7 @@ func TestLogCloseFlushesWhatIsQueued(t *testing.T) {
 	log, path := tempLog(t)
 	const count = 50
 	for index := 0; index < count; index++ {
-		if err := log.Notify(encodedRecord(t, "burst")); err != nil {
+		if _, err := log.Notify(encodedRecord(t, "burst")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -84,7 +88,7 @@ func TestLogRefusesAfterClose(t *testing.T) {
 	if err := log.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := log.Notify(encodedRecord(t, "late")); err == nil {
+	if _, err := log.Notify(encodedRecord(t, "late")); err == nil {
 		t.Fatal("a closed log accepted a record")
 	}
 	// Closing twice is not an error; shutdown paths are not always single-shot.
@@ -107,7 +111,7 @@ func TestLogReportsAWriteFailure(t *testing.T) {
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := log.Notify(encodedRecord(t, "doomed")); err != nil {
+	if _, err := log.Notify(encodedRecord(t, "doomed")); err != nil {
 		// The queue accepted it; the failure surfaces on the writer.
 		t.Logf("notify reported: %v", err)
 	}
@@ -123,7 +127,7 @@ func TestLogReportsAWriteFailure(t *testing.T) {
 		t.Fatal("a failed write was not reported")
 	}
 	// A caller that sees the failure must be refused immediately.
-	if err := log.Notify(encodedRecord(t, "after")); err == nil {
+	if _, err := log.Notify(encodedRecord(t, "after")); err == nil {
 		t.Fatal("a failing log accepted more work")
 	}
 	_ = log.Close()
@@ -135,7 +139,7 @@ func TestNilLogIsInert(t *testing.T) {
 	if log.Failure() != nil {
 		t.Fatal("nil log reported a failure")
 	}
-	if err := log.Notify([]byte("{}\n")); err != nil {
+	if _, err := log.Notify([]byte("{}\n")); err != nil {
 		t.Fatalf("nil log refused a record: %v", err)
 	}
 	if err := log.Close(); err != nil {

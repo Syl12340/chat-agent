@@ -85,7 +85,15 @@ func (a *Agent) stream(ctx context.Context, step int, assembly PromptAssembly, e
 			}
 		}
 	}
-	request := ModelRequest{Model: a.config.Model, System: assembly.System,
+	system := assembly.System
+	// A stopped answer keeps its text, which means the model can open a history where
+	// its own last turn ends mid-sentence. Saying so is the host's job: the flag is
+	// stripped before the request (no provider accepts it), and inventing a user turn
+	// to explain it would put words in the person's mouth.
+	if note := interruptedPrefixNote(messages); note != "" {
+		system = system + "\n\n" + note
+	}
+	request := ModelRequest{Model: a.config.Model, System: system,
 		Messages: modelVisibleMessages(messages), Tools: assembly.Tools.Schemas(), Thinking: a.config.Thinking, ReasoningEffort: a.config.ReasoningEffort,
 		ResponseFormat: a.config.ResponseFormat,
 		MaxOutputTokens: a.config.MaxOutputTokens, TokenParameter: a.config.TokenParameter, HistoryFloor: assembly.HistoryFloor, HostStep: assembly.Step}
@@ -138,6 +146,28 @@ func (a *Agent) stream(ctx context.Context, step int, assembly PromptAssembly, e
 		}
 	}
 	return response, runErr
+}
+
+
+// interruptedPrefixNote describes the newest interrupted answer, or returns empty.
+//
+// It keys on the most recent assistant message, not on what followed it: the note's
+// whole point is to say "answer the new message rather than continuing the fragment",
+// which only matters once a new message exists. Describing anything older would make
+// the note a standing instruction instead of an annotation about the turn in view.
+func interruptedPrefixNote(messages []Message) string {
+	for index := len(messages) - 1; index >= 0; index-- {
+		message := messages[index]
+		if message.Role != "assistant" {
+			continue
+		}
+		if !message.Interrupted {
+			// The newest answer finished normally, so there is no fragment to explain.
+			return ""
+		}
+		return "上一条 assistant 消息是回答被中断时已经输出的正文前缀，可能不完整。优先处理最新用户消息；只有用户要求继续时才接着写，不要重复已经说过的整段。"
+	}
+	return ""
 }
 
 func cloneMessages(messages []Message) []Message {

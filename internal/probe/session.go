@@ -2,6 +2,7 @@ package probe
 
 import (
 	"bufio"
+	"context"
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
@@ -255,11 +256,16 @@ func (s *Session) commit(record sessionRecord) error {
 		}
 		data = encoded
 	}
-	// Publish to memory before handing the record over. The write is asynchronous
-	// now, so a reader that arrives in between must see the message rather than miss
-	// it entirely. What this gives up is the guarantee that an accepted append
-	// reached the disk when it returns; a failed write is reported on the next call
-	// and marks the session failing, and Close flushes what is still queued.
+	// Accept the record first, publish second. The other order left a message in
+	// memory that the writer had refused, so a caller saw its append succeed while
+	// the record was already known to be unwritable - and only a much later call
+	// reported the failure.
+	if len(data) > 0 {
+		if _, err := s.log.Notify(data); err != nil {
+			s.failure = err
+			return err
+		}
+	}
 	s.dataMu.Lock()
 	s.format = record.Version
 	if record.Reset {
@@ -273,13 +279,6 @@ func (s *Session) commit(record sessionRecord) error {
 		s.messages = append(s.messages, record.Messages...)
 	}
 	s.dataMu.Unlock()
-	if len(data) == 0 {
-		return nil
-	}
-	if err := s.log.Notify(data); err != nil {
-		s.failure = err
-		return err
-	}
 	return nil
 }
 
@@ -483,6 +482,15 @@ func (s *Session) DropTail(count int) (int, error) {
 	s.summary = summary
 	s.dataMu.Unlock()
 	return total - len(keep), nil
+}
+
+// Barrier waits until every record accepted so far is on disk.
+//
+// A turn that reports itself saved has to mean this returned nil. The writer is
+// asynchronous, so without this the settlement record and the transcript could both
+// be reported as written while the transcript is still queued.
+func (s *Session) Barrier(ctx context.Context) error {
+	return s.log.Barrier(ctx)
 }
 
 func (s *Session) Close() error {

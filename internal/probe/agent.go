@@ -424,6 +424,15 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 		return errors.New("session is busy")
 	}
 	defer a.session.mu.Unlock()
+	// A correction the turn never reached is written here, while this call still owns
+	// the session. The worker used to flush it after RunMessages returned, which is
+	// after the unlock above: appending there ran outside the writer's mutual
+	// exclusion, on a path that documents itself as holding the lock.
+	defer func() {
+		if flushErr := a.FlushSupplements(); flushErr != nil {
+			runErr = errors.Join(runErr, flushErr)
+		}
+	}()
 	if a.session.closed {
 		return errors.New("session is closed")
 	}
