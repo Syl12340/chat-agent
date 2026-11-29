@@ -34,7 +34,7 @@ func TestChannelToolTurnKeepsAndRepairsLedgerVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	tools := []ToolEvent{{ID: "call", Name: "clock", Status: "completed"}}
-	if err := store.ProgressWithReasoning(session, "qq-turn", "Reply", "", tools); err != nil {
+	if err := store.ProgressWithReasoning(session, "qq-turn", "Reply", "", TurnStats{}, tools); err != nil {
 		t.Fatal(err)
 	}
 	if got := store.cache[session].Version; got != 5 {

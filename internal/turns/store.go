@@ -68,6 +68,10 @@ type Turn struct {
 	Thinking         string        `json:"thinking,omitempty"`
 	Images           []media.Image `json:"images,omitempty"`
 	Origin           TurnOrigin    `json:"origin,omitzero"`
+	// Stats is what this turn cost and how fast it ran: billed tokens, cache split,
+	// step count and timing. It is the zero value on turns that ran before this was
+	// recorded, which is why "no measurement" reads as absent rather than as zero.
+	Stats TurnStats `json:"stats,omitzero"`
 	// QueueDisposition is response-only admission metadata. The store leaves it
 	// empty so restart recovery remains based solely on Status and BatchID.
 	QueueDisposition string `json:"queue_disposition,omitempty"`
@@ -147,7 +151,7 @@ func decodeState(id string, b []byte) (*state, bool, error) {
 	if err := d.Decode(&st); err != nil {
 		return nil, false, err
 	}
-	if d.Decode(&extra) != io.EOF || st.Version < 1 || st.Version > 5 || st.SessionID != id || len(st.Items) > 2048 {
+	if d.Decode(&extra) != io.EOF || st.Version < 1 || st.Version > 6 || st.SessionID != id || len(st.Items) > 2048 {
 		return nil, false, errors.New("invalid turn ledger")
 	}
 	if st.Version == 1 {
@@ -183,6 +187,14 @@ func decodeState(id string, b []byte) (*state, bool, error) {
 		}
 		if (st.Version < 5 && t.Origin.Kind != "") || !validOrigin(t.Origin) {
 			return nil, false, errors.New("invalid turn origin")
+		}
+		// Statistics are v6. A v5 record carrying them would be a ledger that
+		// disagrees with its own version, which is how silent field loss starts.
+		if st.Version < 6 && !t.Stats.isZero() {
+			return nil, false, errors.New("legacy ledger contains turn statistics")
+		}
+		if !validTurnStats(t.Stats) {
+			return nil, false, errors.New("invalid turn statistics")
 		}
 		for _, tool := range t.Tools {
 			if st.Version < 4 && (tool.View != nil || tool.Status != "" || tool.ElapsedMS != nil || tool.Approval != nil) {
@@ -242,6 +254,9 @@ func ExportV3(id string, b []byte) ([]byte, error) {
 	}
 	for i := range st.Items {
 		st.Items[i].Origin = TurnOrigin{}
+		// Statistics are a v6 field; an export at v3 must not carry them, or the
+		// reader refuses a ledger that contradicts its own version.
+		st.Items[i].Stats = TurnStats{}
 		for j := range st.Items[i].Tools {
 			t := &st.Items[i].Tools[j]
 			t.View, t.ElapsedMS, t.Approval, t.Status = nil, nil, nil, ""
@@ -665,12 +680,15 @@ func (s *Store) Begin(id string, start int, merge func(Turn) bool) ([]Turn, erro
 	return out, nil
 }
 func (s *Store) Progress(id, batch, text string, tools []ToolEvent) error {
-	return s.ProgressWithReasoning(id, batch, text, "", tools)
+	return s.ProgressWithReasoning(id, batch, text, "", TurnStats{}, tools)
 }
 
 // V3 adds display reasoning to the durable progress without treating it as an
 // answer, tool output or write authority. V1/V2 ledgers remain readable in place.
-func (s *Store) ProgressWithReasoning(id, batch, text, reasoning string, tools []ToolEvent) error {
+//
+// Stats rides along because a long turn should show what it has cost so far, not
+// only once it is over.
+func (s *Store) ProgressWithReasoning(id, batch, text, reasoning string, stats TurnStats, tools []ToolEvent) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(text) > 4<<20 || len(reasoning) > 1<<20 {
@@ -683,6 +701,9 @@ func (s *Store) ProgressWithReasoning(id, batch, text, reasoning string, tools [
 	next := clone(st)
 	if reasoning != "" || len(text) > 64<<10 {
 		next.Version = max(next.Version, 3)
+	}
+	if !stats.isZero() {
+		next.Version = max(next.Version, 6)
 	}
 	for _, tool := range tools {
 		if tool.View != nil || tool.Status != "" || tool.ElapsedMS != nil || tool.Approval != nil {
@@ -695,6 +716,7 @@ func (s *Store) ProgressWithReasoning(id, batch, text, reasoning string, tools [
 		if r.ID == batch && r.Status == "running" {
 			r.Text = text
 			r.ReasoningContent = reasoning
+			r.Stats = stats
 			r.Tools = append([]ToolEvent(nil), tools...)
 			if time.Since(s.checkpoint[id]) >= time.Second {
 				return s.save(next)
@@ -706,10 +728,10 @@ func (s *Store) ProgressWithReasoning(id, batch, text, reasoning string, tools [
 	return ErrConflict
 }
 func (s *Store) Finish(id, batch, status, text, message string, end int, tools []ToolEvent) error {
-	return s.FinishWithReasoning(id, batch, status, text, "", message, end, tools)
+	return s.FinishWithReasoning(id, batch, status, text, "", message, end, TurnStats{}, tools)
 }
 
-func (s *Store) FinishWithReasoning(id, batch, status, text, reasoning, message string, end int, tools []ToolEvent) error {
+func (s *Store) FinishWithReasoning(id, batch, status, text, reasoning, message string, end int, stats TurnStats, tools []ToolEvent) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(text) > 4<<20 || len(reasoning) > 1<<20 {
@@ -722,6 +744,9 @@ func (s *Store) FinishWithReasoning(id, batch, status, text, reasoning, message 
 	next := clone(st)
 	if reasoning != "" || len(text) > 64<<10 {
 		next.Version = max(next.Version, 3)
+	}
+	if !stats.isZero() {
+		next.Version = max(next.Version, 6)
 	}
 	for _, tool := range tools {
 		if tool.View != nil || tool.Status != "" || tool.ElapsedMS != nil || tool.Approval != nil {
@@ -738,6 +763,7 @@ func (s *Store) FinishWithReasoning(id, batch, status, text, reasoning, message 
 			if r.ID == batch {
 				r.Text = text
 				r.ReasoningContent = reasoning
+				r.Stats = stats
 				r.Tools = append([]ToolEvent(nil), tools...)
 			}
 		}

@@ -197,3 +197,6 @@ button,input,textarea,select{font:inherit}button{min-height:48px;transition:back
 /* Results read from the task projection. Wrapped so several artifacts stay
    reachable without pushing the reply out of view. */
 .task-artifacts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+/* What a turn cost, kept quiet: it answers a question when asked and does not
+   compete with the reply. The detail lives in the title attribute. */
+.turn-stats{margin-top:6px;font-size:12px;line-height:1.5;color:var(--muted,#6b7280);font-variant-numeric:tabular-nums;cursor:help}

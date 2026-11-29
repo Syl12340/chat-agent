@@ -171,6 +171,9 @@ const (
 	EventCompactionDone  EventType = "compaction_done"
 	EventThinking        EventType = "thinking"
 	EventReasoningDelta  EventType = "reasoning_delta"
+	// EventUsage reports what one model call cost. A turn with tool calls has
+	// several, so a listener must accumulate rather than overwrite.
+	EventUsage EventType = "usage"
 )
 
 type ToolResult struct {
@@ -192,7 +195,14 @@ type Event struct {
 	ToolCall *ToolCall
 	ToolView *ToolView
 	Result   *ToolResult
-	Error    error
+	// Usage carries what one model call cost, reported once that call ends. It rides
+	// the event stream rather than the reply so a caller can show cost before the
+	// turn is finished, and so a mid-turn failure still accounts for what was spent.
+	Usage *Usage
+	// Timing rides with Usage: throughput needs the gap between the first token and
+	// the last, which only the call itself can measure.
+	Timing *CallTiming
+	Error  error
 }
 type Agent struct {
 	config    Config

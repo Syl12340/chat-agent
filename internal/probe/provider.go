@@ -15,6 +15,7 @@ import (
 	"mime"
 	"net/http"
 	"sort"
+	"time"
 	"strings"
 )
 
@@ -203,6 +204,10 @@ func (p *ChatCompletionsProvider) Stream(ctx context.Context, input ModelRequest
 	}
 	body := map[string]any{
 		"model": model, "messages": wireMessages, "stream": true,
+		// Ask for the usage block on the final chunk. Without it a streamed call
+		// reports nothing, and the cost of a turn stays invisible to the person
+		// paying for it.
+		"stream_options": map[string]bool{"include_usage": true},
 	}
 	// Zero omits the parameter entirely; it must not become a zero-token request.
 	if input.MaxOutputTokens > 0 {
@@ -245,6 +250,10 @@ func (p *ChatCompletionsProvider) Stream(ctx context.Context, input ModelRequest
 	if media != "text/event-stream" {
 		return Message{}, &ModelError{Kind: "stream"}
 	}
+	// Timing is measured here because only this call knows when the model started
+	// answering. The first token is what separates waiting from generating.
+	started := time.Now()
+	firstToken := time.Duration(0)
 	limited := &io.LimitedReader{R: resp.Body, N: (4 << 20) + 1}
 	scanner := bufio.NewScanner(limited)
 	scanner.Buffer(make([]byte, 4096), 1<<20)
@@ -266,6 +275,7 @@ func (p *ChatCompletionsProvider) Stream(ctx context.Context, input ModelRequest
 		}
 		var chunk struct {
 			Error   json.RawMessage `json:"error"`
+			Usage   json.RawMessage `json:"usage"`
 			Choices []struct {
 				Index  int    `json:"index"`
 				Finish string `json:"finish_reason"`
@@ -293,6 +303,11 @@ func (p *ChatCompletionsProvider) Stream(ctx context.Context, input ModelRequest
 			}
 			if finish != "" && (choice.Delta.Content != "" || choice.Delta.Reasoning != "" || len(choice.Delta.Calls) > 0) {
 				return false, errors.New("model data after finish reason")
+			}
+			if choice.Delta.Reasoning != "" || choice.Delta.Content != "" {
+				if firstToken == 0 {
+					firstToken = time.Since(started)
+				}
 			}
 			if choice.Delta.Reasoning != "" {
 				if reasoning.Len()+len(choice.Delta.Reasoning) > 256<<10 {
@@ -330,6 +345,15 @@ func (p *ChatCompletionsProvider) Stream(ctx context.Context, input ModelRequest
 			if choice.Finish != "" {
 				finish = choice.Finish
 			}
+		}
+		// Usage arrives on its own chunk, after the last choice, so it is read
+		// outside the loop over choices.
+		if usage, ok := parseUsage(chunk.Usage); ok {
+			timing := CallTiming{DoneMS: time.Since(started).Milliseconds()}
+			if firstToken > 0 {
+				timing.FirstTokenMS = firstToken.Milliseconds()
+			}
+			emit(Event{Type: EventUsage, Usage: &usage, Timing: &timing})
 		}
 		return false, nil
 	}

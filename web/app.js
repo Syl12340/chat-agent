@@ -760,6 +760,55 @@ function historyDetailKey(node) {
   return JSON.stringify([node.closest('[data-message-id]')?.dataset.messageId, node.dataset.historyDetails]);
 }
 
+// Token counts are read at a glance, so they are compacted the way a person would
+// write them: 517, 12.2K, 1.2M.
+function compactTokens(value) {
+  if (!Number.isFinite(value) || value <= 0) return '';
+  if (value >= 1e6) return `${(value / 1e6).toFixed(1).replace(/\.0$/, '')}M`;
+  if (value >= 1e3) return `${(value / 1e3).toFixed(1).replace(/\.0$/, '')}K`;
+  return String(value);
+}
+
+// The prompt side is what the cache can apply to. Folding output in would make the
+// share drop as a reply got longer, which says nothing about the cache.
+function promptSideTokens(usage) {
+  return (usage.input_tokens || 0) + (usage.cache_read_tokens || 0) + (usage.cache_write_tokens || 0);
+}
+
+function describeStats(stats) {
+  const usage = stats?.usage || {};
+  const parts = [];
+  if (stats?.steps) parts.push(`${stats.steps} 步`);
+  const billed = promptSideTokens(usage);
+  const total = usage.total_tokens || billed + (usage.output_tokens || 0);
+  if (total) parts.push(`${compactTokens(total)} token`);
+  if (billed > 0) parts.push(`缓存命中 ${Math.round(((usage.cache_read_tokens || 0) / billed) * 100)}%`);
+  // Throughput is output over the time actually spent generating: the wait before
+  // the first token belongs to the model's thinking, not to writing.
+  if (stats?.decode_ms > 0 && usage.output_tokens > 0) {
+    const rate = usage.output_tokens / (stats.decode_ms / 1000);
+    parts.push(`${rate >= 10 ? Math.round(rate) : rate.toFixed(1)} tok/s`);
+  }
+  return parts.join(' · ');
+}
+
+function describeStatsDetail(stats) {
+  const usage = stats?.usage || {};
+  const lines = [];
+  const billed = promptSideTokens(usage);
+  if (billed > 0) {
+    lines.push(`未缓存输入 ${usage.input_tokens || 0}`);
+    lines.push(`缓存读取 ${usage.cache_read_tokens || 0}`);
+    if (usage.cache_write_tokens) lines.push(`缓存写入 ${usage.cache_write_tokens}`);
+    lines.push(`缓存命中率 ${((usage.cache_read_tokens || 0) / billed * 100).toFixed(1)}%`);
+  }
+  lines.push(`输出 ${usage.output_tokens || 0}`);
+  if (usage.reasoning_tokens) lines.push(`其中思考 ${usage.reasoning_tokens}`);
+  if (stats?.ttft_ms && stats?.steps) lines.push(`首字平均 ${Math.round(stats.ttft_ms / stats.steps)} ms`);
+  if (stats?.decode_ms) lines.push(`生成耗时 ${(stats.decode_ms / 1000).toFixed(1)} s`);
+  return lines.join('\n');
+}
+
 // Artifact bytes are behind the API's authentication. Fetching through the same
 // transport the rest of the page uses keeps the token off the URL bar and lets a
 // stale session renew itself instead of failing with a bare 401.
@@ -964,6 +1013,23 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
       box.append(link);
     }
     host.append(box);
+  }
+  // What the turn cost and how fast it ran, from the numbers the provider and the
+  // clock reported. An estimate computed here would sit next to real measurements
+  // looking like the same kind of fact.
+  for (const turn of turns) {
+    const stats = turn?.stats;
+    if (!stats || !stats.steps) continue;
+    const card = ui.messages.querySelector(`[data-message-id="${CSS.escape(`${state.current}:turn:${turn.id}`)}"]`);
+    const host = card?.querySelector('.message-content');
+    if (!host || host.querySelector('.turn-stats')) continue;
+    const summary = describeStats(stats);
+    if (!summary) continue;
+    const line = document.createElement('p');
+    line.className = 'turn-stats';
+    line.textContent = summary;
+    line.title = describeStatsDetail(stats);
+    host.append(line);
   }
   for (const node of ui.messages.querySelectorAll('[data-history-details]')) {
     const saved = details.get(historyDetailKey(node));

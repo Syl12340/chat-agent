@@ -320,6 +320,10 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 			text := ""
 			reasoning := ""
 			events := []turns.ToolEvent{}
+			// What the turn has cost so far. It is accumulated from the events the
+			// runtime reports and written on every checkpoint, so a long turn shows a
+			// running total instead of only a figure at the end.
+			stats := turns.TurnStats{}
 			var toolStarted time.Time
 			progressErr := error(nil)
 			if err == nil {
@@ -350,9 +354,21 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 						if last := len(events) - 1; last >= 0 && events[last].ID == ev.ToolCall.ID {
 							finishToolView(&events[last], ev.Result, time.Since(toolStarted))
 						}
+					case probe.EventUsage:
+						// One model call finished. Its cost and its generating time are
+						// separate facts and both are needed: tokens alone cannot explain
+						// whether a turn was long because it wrote a lot or because it
+						// waited a lot.
+						if ev.Usage != nil {
+							timing := probe.CallTiming{}
+							if ev.Timing != nil {
+								timing = *ev.Timing
+							}
+							stats = stats.Step(*ev.Usage, timing)
+						}
 					}
 					if progressErr == nil {
-						progressErr = s.turns.ProgressWithReasoning(id, root, text, reasoning, events)
+						progressErr = s.turns.ProgressWithReasoning(id, root, text, reasoning, stats, events)
 						if progressErr != nil {
 							cancel()
 						}
@@ -397,7 +413,7 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 					message = fmt.Sprintf("本轮有 %d 个操作失败，结果可能不完整。", failures)
 				}
 			}
-			if finishErr := s.turns.FinishWithReasoning(id, root, status, text, reasoning, message, len(sess.Messages()), events); finishErr != nil {
+			if finishErr := s.turns.FinishWithReasoning(id, root, status, text, reasoning, message, len(sess.Messages()), stats, events); finishErr != nil {
 				_ = s.turns.Pause(id, true)
 				return
 			}
