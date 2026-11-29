@@ -29,6 +29,9 @@ func TestTurnStatsAccumulateAndPersist(t *testing.T) {
 	// Two model calls: the first waited, the second did not.
 	stats = stats.Step(probe.Usage{InputTokens: 100, OutputTokens: 20, CacheReadTokens: 900}, probe.CallTiming{FirstTokenMS: 1200, DoneMS: 2200})
 	stats = stats.Step(probe.Usage{InputTokens: 30, OutputTokens: 10, CacheReadTokens: 970}, probe.CallTiming{FirstTokenMS: 300, DoneMS: 1300})
+	if stats.LatestPromptTokens != 1000 {
+		t.Fatalf("latest prompt = %d, want 1000 from the second request", stats.LatestPromptTokens)
+	}
 	if stats.Steps != 2 {
 		t.Fatalf("steps = %d, want 2", stats.Steps)
 	}

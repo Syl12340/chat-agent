@@ -20,6 +20,7 @@ export const Features = Object.freeze({
 	exports: 'exports',
 	shell: 'shell',
 	filePicker: 'files.picker',
+	documentPicker: 'files.picker.documents',
 });
 
 let cached = null;

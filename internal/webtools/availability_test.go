@@ -10,10 +10,10 @@ import (
 // firing leaves a capability nobody can reach.
 func TestWebToolsFollowFactsNotIntent(t *testing.T) {
 	cases := []struct {
-		name       string
-		used       []string
+		name        string
+		used        []string
 		containsURL bool
-		want       bool
+		want        bool
 	}{
 		{"ordinary chat", nil, false, false},
 		{"the person gave an address", nil, true, true},

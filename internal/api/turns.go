@@ -151,6 +151,7 @@ func (s *Server) resumeTurns(w http.ResponseWriter, r *http.Request) {
 	s.startTurnWorkerLocked(id, sess)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
+
 // taskContracts answers with the four-level view of every turn in a session, so a
 // page can render task state from one source instead of deriving it per message.
 func (s *Server) taskContracts(w http.ResponseWriter, r *http.Request) {
@@ -380,6 +381,12 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 								timing = *ev.Timing
 							}
 							stats = stats.Step(*ev.Usage, timing)
+							for _, model := range s.chatModels() {
+								if model.ID == choice.Model {
+									stats.ContextWindow = model.ContextWindow
+									break
+								}
+							}
 						}
 					}
 					if progressErr == nil {
@@ -501,17 +508,17 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 // A reply claiming the work is done carries no weight when these failed: the only
 // evidence that something happened is that the tool reported success.
 var sideEffecting = map[string]bool{
-	"workspace_write": true,
-	"workspace_shell": true,
-	"local_workspace": true,
-	"image_generate":  true,
-	"image_cancel":    true,
-	"server_action":   true,
-	"reminder_add":    true,
-	"reminder_cancel": true,
-	"todo_add":        true,
-	"todo_complete":   true,
-	"memory_write":    true,
+	"workspace_write":  true,
+	"workspace_shell":  true,
+	"local_workspace":  true,
+	"image_generate":   true,
+	"image_cancel":     true,
+	"server_action":    true,
+	"reminder_add":     true,
+	"reminder_cancel":  true,
+	"todo_add":         true,
+	"todo_complete":    true,
+	"memory_write":     true,
 	"knowledge_manage": true,
 }
 

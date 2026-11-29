@@ -16,10 +16,13 @@ func startToolView(event probe.Event) turns.ToolEvent {
 		// Show every executable character in the approval card. Canonical JSON
 		// avoids retaining arbitrary whitespace or repeated keys from the model.
 		var shellArgs struct {
-			Workspace string `json:"workspace"`
-			Command   string `json:"command"`
-			Cwd       string `json:"cwd,omitempty"`
-			Mode      string `json:"mode"`
+			Workspace  string `json:"workspace"`
+			Action     string `json:"action,omitempty"`
+			Operation  string `json:"operation_id,omitempty"`
+			Command    string `json:"command,omitempty"`
+			Cwd        string `json:"cwd,omitempty"`
+			Mode       string `json:"mode,omitempty"`
+			Background bool   `json:"background,omitempty"`
 		}
 		if json.Unmarshal([]byte(call.Function.Arguments), &shellArgs) == nil && len(shellArgs.Command) <= 4096 && len(shellArgs.Cwd) <= 1024 {
 			if encoded, err := json.Marshal(shellArgs); err == nil {
@@ -60,6 +63,19 @@ func finishToolView(tool *turns.ToolEvent, result *probe.ToolResult, elapsed tim
 	tool.Approval = nil
 	if result.Error != "" {
 		tool.Status = "unfinished"
+	}
+	if tool.Name == "workspace_shell" || tool.Name == "web_exec" || tool.Name == "web_script" {
+		var outcome struct {
+			Status string `json:"status"`
+		}
+		if result.Error == "" && json.Unmarshal([]byte(result.Output), &outcome) == nil {
+			switch outcome.Status {
+			case "running", "cancel_requested":
+				tool.Status = "background"
+			case "failed", "partial", "canceled", "cancelled", "timed_out", "outcome_unknown", "SANDBOX_UNAVAILABLE":
+				tool.Status = "unfinished"
+			}
+		}
 	}
 	if result.Code == "DECISION_NEEDS_APPROVAL" && result.Decision != nil && result.Decision.Approval != nil {
 		tool.Status = "approval_required"

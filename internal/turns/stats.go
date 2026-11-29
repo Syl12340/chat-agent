@@ -9,7 +9,9 @@ import "chat-agent/internal/probe"
 // how long generating took. Rate and cache share are derived at the edge, because a
 // stored ratio goes stale the moment another step adds to its inputs.
 type TurnStats struct {
-	Usage probe.Usage `json:"usage"`
+	Usage              probe.Usage `json:"usage"`
+	LatestPromptTokens int         `json:"latest_prompt_tokens,omitempty"`
+	ContextWindow      int         `json:"context_window,omitempty"`
 	// Steps is how many model calls the turn made. A turn with tool calls makes
 	// several, and that number is what makes "this took five steps" checkable.
 	Steps int `json:"steps,omitempty"`
@@ -22,7 +24,7 @@ type TurnStats struct {
 }
 
 func (s TurnStats) isZero() bool {
-	return s.Usage == (probe.Usage{}) && s.Steps == 0 && s.DecodeMS == 0 && s.TTFTMS == 0
+	return s.Usage == (probe.Usage{}) && s.Steps == 0 && s.DecodeMS == 0 && s.TTFTMS == 0 && s.LatestPromptTokens == 0 && s.ContextWindow == 0
 }
 
 // validTurnStats rejects counts a clock or a provider could not have produced.
@@ -34,7 +36,7 @@ func validTurnStats(s TurnStats) bool {
 		usage.CacheReadTokens < 0 || usage.CacheWriteTokens < 0 || usage.ReasoningTokens < 0 {
 		return false
 	}
-	if s.Steps < 0 || s.DecodeMS < 0 || s.TTFTMS < 0 {
+	if s.Steps < 0 || s.DecodeMS < 0 || s.TTFTMS < 0 || s.LatestPromptTokens < 0 || s.ContextWindow < 0 {
 		return false
 	}
 	// Tokens and steps travel together: a step that reported no tokens is possible,
@@ -48,6 +50,7 @@ func validTurnStats(s TurnStats) bool {
 // Step folds one finished model call into the running total.
 func (s TurnStats) Step(usage probe.Usage, timing probe.CallTiming) TurnStats {
 	s.Usage.Add(usage)
+	s.LatestPromptTokens = usage.BillableInput()
 	s.Steps++
 	s.DecodeMS += timing.DecodeMS()
 	if timing.FirstTokenMS > 0 {

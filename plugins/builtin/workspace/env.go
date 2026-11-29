@@ -1,0 +1,103 @@
+package workspace
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+
+	"chat-agent/internal/pluginapi"
+	"chat-agent/internal/sandbox"
+)
+
+// The shell sandbox lets the model run arbitrary commands, which is only useful if it
+// can find out what is there. Without this the model guesses at program names and
+// spends steps rediscovering that `unzip` is missing. The answer is measured on every
+// call rather than cached, because a cached capability list is exactly the kind of
+// claim that goes stale after a deploy.
+var probePrograms = []string{
+	"bash", "sh", "dash", "python3", "python", "node", "jq", "sed", "awk", "grep",
+	"curl", "wget", "tar", "gzip", "unzip", "xz", "git", "make", "gcc", "file",
+	"head", "tail", "sort", "uniq", "wc", "tr", "cut", "base64", "sha256sum",
+}
+
+// environmentDescription is what the model reads before deciding how to work.
+type environmentDescription struct {
+	Available            bool              `json:"shell_available"`
+	TaskCgroupConfigured bool              `json:"task_cgroup_configured"`
+	OS                   string            `json:"os"`
+	Arch                 string            `json:"arch"`
+	Shell                string            `json:"shell"`
+	Programs             map[string]string `json:"programs"`
+	Missing              []string          `json:"missing_programs"`
+	Workdir              string            `json:"workdir"`
+	Home                 string            `json:"home"`
+	TempDir              string            `json:"temp_dir"`
+	Network              string            `json:"network"`
+	Filesystem           string            `json:"filesystem"`
+	Limits               map[string]string `json:"limits"`
+	Sandbox              sandbox.Status    `json:"sandbox"`
+	Notes                []string          `json:"notes"`
+	WorkspaceRel         string            `json:"workspace"`
+}
+
+// environment answers "what can I actually run here". It reports what was found, not
+// what is expected, so a missing tool shows up as missing instead of as a failure the
+// model has to interpret from a shell error.
+func (p *Plugin) environment(ctx context.Context, raw json.RawMessage) (pluginapi.Result, error) {
+	description := environmentDescription{
+		OS:           runtime.GOOS,
+		Arch:         runtime.GOARCH,
+		Programs:     map[string]string{},
+		Limits:       map[string]string{},
+		WorkspaceRel: ".",
+	}
+	description.Workdir = "."
+	description.Available = sandboxReady()
+	description.TaskCgroupConfigured = description.Available && os.Getenv("CHAT_SHELL_CGROUP_ROOT") != ""
+	description.Network = "unavailable: no confined shell is enabled here"
+	description.Filesystem = "unavailable"
+	if description.Available {
+		description.Shell = shellExecutable
+		description.Home = "private to each execution"
+		description.TempDir = "private to each execution"
+		description.Network = "sockets denied; use the host download tool"
+		description.Filesystem = "approved workspace and runtime paths; workspace writes require workspace-write"
+		description.Limits["foreground_seconds"] = "10"
+		description.Limits["background_seconds"] = "120 with a working task cgroup"
+		description.Limits["capture"] = "64 KiB per stream, paged"
+		description.Limits["cgroup"] = "configuration is checked when starting the operation"
+	}
+	for _, name := range probePrograms {
+		var found string
+		if description.Available {
+			for _, dir := range strings.Split(shellPATH, ":") {
+				candidate := filepath.Join(dir, name)
+				if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
+					found = candidate
+					break
+				}
+			}
+		}
+		if found != "" {
+			description.Programs[name] = found
+		} else {
+			description.Missing = append(description.Missing, name)
+		}
+	}
+	sort.Strings(description.Missing)
+	description.Sandbox = sandbox.Probe()
+	if description.Available {
+		description.Notes = append(description.Notes, "programs were found on the runner PATH; start-up can still depend on sandbox policy or runtime dependencies")
+	}
+	if description.Sandbox.ABI == 0 && description.Sandbox.Reason != "" {
+		description.Notes = append(description.Notes, "filesystem confinement is unavailable: "+description.Sandbox.Reason)
+	}
+	if len(description.Missing) > 0 {
+		description.Notes = append(description.Notes, "programs listed in missing_programs are not installed; do not assume they exist")
+	}
+	return encoded(description)
+}

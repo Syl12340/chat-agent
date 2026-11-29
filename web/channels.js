@@ -5,7 +5,8 @@ function ensurePanel(){
   if(section)return section;
   section=document.createElement('section');section.id='channel-settings';section.className='channel-settings';section.hidden=true;section.setAttribute('aria-labelledby','channel-settings-title');
   section.innerHTML='<div class="device-management-heading"><h3 id="channel-settings-title">聊天渠道</h3><button id="channel-refresh" type="button" class="text-button">刷新</button></div><p>应用、QQ 与已配置的 AstrBot 平台共用同一个 Agent。私聊账号只需绑定一次，群聊不会读取私人记忆。</p><div id="channel-gateways" class="channel-list"></div><div id="channel-list" class="channel-list"></div><button id="channel-code" type="button" class="secondary-button">生成 IM 绑定码</button><code id="channel-code-value" class="channel-code" hidden></code><label for="channel-source">把已有 IM 会话接到当前会话</label><select id="channel-source"><option value="">选择一个已有 IM 会话</option></select><button id="channel-link-current" type="button" class="secondary-button" disabled>关联到当前会话</button><p id="channel-status" role="status" hidden></p>';
-  const anchor=$('host-tools');if(anchor)anchor.before(section);else $('settings-dialog')?.append(section);return section;
+  // 运维授权开关已经移到输入框左边（会话级权限档位），设置里最新的锚点变成服务器模型一节。
+  const anchor=$('model-configs');if(anchor)anchor.before(section);else $('settings-dialog')?.append(section);return section;
 }
 
 export function createChannelSettings({json,getSessions,getCurrent,onLinked,onError}) {

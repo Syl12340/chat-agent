@@ -117,10 +117,10 @@ func TestWebExecRejectsAnUnknownMode(t *testing.T) {
 // quoted, and this one is generated, not chosen.
 func TestShellQuoteSurvivesAwkwardPaths(t *testing.T) {
 	cases := map[string]string{
-		"plain":        "'plain'",
-		"with space":   "'with space'",
-		"it's":         `'it'\''s'`,
-		"$(rm -rf /)":  "'$(rm -rf /)'",
+		"plain":       "'plain'",
+		"with space":  "'with space'",
+		"it's":        `'it'\''s'`,
+		"$(rm -rf /)": "'$(rm -rf /)'",
 	}
 	for input, want := range cases {
 		if got := shellQuote(input); got != want {

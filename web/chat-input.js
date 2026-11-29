@@ -66,6 +66,7 @@ async function prepareImage(file) {
 export function createChatInput({state,request,json,createSession,notice,onChange,onImageLoad}) {
   const $ = id => document.getElementById(id);
   const picker = $('model-picker'), thinking = $('thinking-picker'), add = $('image-add'), files = $('image-files');
+  const camera = $('camera-file'), cameraItem = $('pick-camera'), photos = $('pick-photos'), documents = $('pick-courseware');
   const strip = $('image-drafts'), hint = $('image-hint'), preview = $('image-viewer'), large = $('image-viewer-image');
   let epoch = 0, drafts = [], options = null, loading = false, selecting = false, uploads = null, model = '', level = 'off';
   let historyScope = '', boundRole = state.roleID, boundSession = state.current;
@@ -121,9 +122,15 @@ export function createChatInput({state,request,json,createSession,notice,onChang
     const noVision = Boolean(model) && !model.vision;
     picker.disabled = locked || !options;
     thinking.disabled = locked || !options;
-    add.disabled = locked || noPicker || noVision || !model || drafts.length >= 3;
-    add.title = noPicker ? '这台客户端还不能上传图片' : noVision ? '当前模型不支持图片' : '添加 JPEG 或 PNG 图片';
-    files.disabled = add.disabled;
+    const imageUnavailable = locked || noPicker || noVision || !model || drafts.length >= 3;
+    const allowDocuments = !nativeShell || supports(Features.documentPicker);
+    photos.disabled = imageUnavailable;
+    cameraItem.hidden = nativeShell || !matchMedia('(pointer: coarse)').matches;
+    cameraItem.disabled = imageUnavailable;
+    documents.disabled = locked || !allowDocuments || !state.config;
+    documents.title = allowDocuments ? '' : '当前 APK 暂不支持选择学习资料';
+    add.disabled = photos.disabled && documents.disabled;
+    files.disabled = camera.disabled = imageUnavailable;
     strip.querySelectorAll('button').forEach(button => { button.disabled = locked; });
     if (state.imageBusy) hint.textContent = '正在上传图片…';
     else if (selecting) hint.textContent = '正在处理图片…';
@@ -159,10 +166,10 @@ export function createChatInput({state,request,json,createSession,notice,onChang
   function clearDrafts(discardUploaded = true) {
     epoch++; uploads?.abort(); uploads = null; selecting = false; state.imageBusy = false;
     for (const draft of drafts) { URL.revokeObjectURL(draft.url); if (discardUploaded) cleanupUploaded(draft); }
-    drafts = []; files.value = ''; state.draftImageCount = 0; renderDrafts();
+    drafts = []; files.value = ''; camera.value = ''; state.draftImageCount = 0; renderDrafts();
   }
   async function choose(selected) {
-    if (add.disabled || selecting || !selected?.length) return;
+    if (files.disabled || selecting || !selected?.length) return;
     const available = 3-drafts.length;
     if (selected.length > available) notice('每条消息最多添加 3 张图片。');
     const stamp = epoch; selecting = true; state.imageBusy = true; lock(); onChange();
@@ -173,7 +180,7 @@ export function createChatInput({state,request,json,createSession,notice,onChang
       }
       valid(stamp); renderDrafts();
     } catch (error) { if (error.name !== 'AbortError') notice(error.message || '图片暂时无法读取，请重试。'); }
-    finally { if (stamp === epoch) { selecting = false; state.imageBusy = false; files.value = ''; renderDrafts(); } }
+    finally { if (stamp === epoch) { selecting = false; state.imageBusy = false; files.value = ''; camera.value = ''; renderDrafts(); } }
   }
   function renderOptions(override) {
     const resolved=preferences?.resolve(options,override) || {model:options.default_model,thinking:options.default_thinking || 'off',fallback:''};
@@ -362,7 +369,10 @@ export function createChatInput({state,request,json,createSession,notice,onChang
     }
     host.append(group);
   }
-  files.addEventListener('change',()=>choose(files.files)); add.addEventListener('click',()=>files.click());
+  files.addEventListener('change',()=>choose(files.files));
+  camera.addEventListener('change',()=>choose(camera.files));
+  photos.addEventListener('click',()=>files.click());
+  cameraItem.addEventListener('click',()=>camera.click());
   $('composer').addEventListener('paste',event=>{
     const selected=Array.from(event.clipboardData?.files || []);
     if (selected.length) { event.preventDefault(); choose(selected); }
@@ -376,7 +386,11 @@ export function createChatInput({state,request,json,createSession,notice,onChang
   $('image-viewer-close').addEventListener('click',()=>preview.close());
   preview.addEventListener('close',()=>large.removeAttribute('src'));
   preview.addEventListener('click',event=>{if(event.target===preview)preview.close();});
-  return {refreshOptions,lock,prepare,accepted,restoreUploaded,renderImages,renderInlineImage,syncScope,beforeHistoryRender:()=>observer?.disconnect(),ready:()=>Boolean(options && selectedModel()),hasImages:()=>Boolean(drafts.length),selection:()=>({model,thinking:level,image_ids:[],supplement:Boolean(document.getElementById('supplement-toggle')?.checked)}),
+  return {refreshOptions,lock,prepare,accepted,restoreUploaded,renderImages,renderInlineImage,syncScope,beforeHistoryRender:()=>observer?.disconnect(),ready:()=>Boolean(options && selectedModel()),hasImages:()=>Boolean(drafts.length),selection:()=>({model,thinking:level,image_ids:[]}),
+    // The composer dock shows a context percentage only when the server states
+    // the model's capacity; an absent window means the reading stays a token
+    // count instead of a share of a guessed denominator.
+    contextWindow:()=>Number(selectedModel()?.context_window)||0,
     clear(){ preferenceLoad++;preferences=null;preferenceScope='';fallbackNotice='';clearDrafts(false); clearCache(); options=null; model=''; level='off'; boundRole=state.roleID; boundSession=null; picker.replaceChildren(); thinking.replaceChildren(); lock(); },
     discard(){ clearDrafts(); clearCache(); boundRole=state.roleID; boundSession=state.current; },
     hasUnsentImages:()=>Boolean(drafts.length)};

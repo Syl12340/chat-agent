@@ -46,6 +46,7 @@ const labels = {
 };
 
 const statuses = {
+	background: '后台执行',
 	running: '执行中',
 	completed: '已完成',
 	unfinished: '未完成',

@@ -106,6 +106,19 @@ Additional design reference: DeepSeek Harness commit
   `internal/modelconfig` and `internal/api/model_configs.go`. Credentials remain
   server-side, mutations affect subsequent requests, and a missing/deleted route
   fails explicitly instead of silently falling back.
+- The conversation and composer layout in `web/index.html`, `web/app.js` and
+  `web/dsh-parts.css` follows the measured dimensions and ordering of
+  `packages/client/ui-chat/src/client/chat/StatsPills.tsx`,
+  `ReasoningRow.tsx`, `TurnTailNodeView.tsx`,
+  `packages/client/ui-tool/src/client/tool/components/ToolRow.module.css`,
+  `packages/client/ui-conversation/src/client/skeleton/{InputBar,ContextMeter}.tsx`,
+  `packages/client/ui-permission-presets/src/client/PermissionSelect.tsx` and
+  `packages/client/ui-model-selection/src/client/slots.ts`: process rows as
+  one 24px line at 13px type, the statistics dock below the composer card, the
+  conversation-scoped permission preset on the composer's left, and the model
+  seat carrying its reasoning effort. No React component, client package or
+  renderer is copied or embedded; chat-agent redraws the same layout with its own
+  DOM and CSS, and its own turn store supplies every figure shown.
 
 These are Go and JavaScript adaptations of the cited contracts.
 

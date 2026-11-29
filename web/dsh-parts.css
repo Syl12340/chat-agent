@@ -233,3 +233,369 @@
   .message.user .message-body { font-size: 14px; }
   .composer { border-radius: 22px; }
 }
+
+/* 第四步：过程行。DSH 的助手回合是一列内容，不是"抽屉 + 正文"两段。
+   ReasoningRow 与 ToolRow 都排在它们实际发生的位置上：一行 24px 的
+   process row（leading 16px + gap 6px + 13px/24px 标题 + gap 8px + 次要说明），
+   展开后正文缩进 22px。折叠时摘要只占一行，不占一整块卡片。 */
+.message-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* The flow owns its own gaps; the markdown block rhythm above it would double
+   every space between a paragraph and the process row that follows it. */
+.message-body.message-flow > * + * { margin-block-start: 0; }
+.message-flow .reply-bubble { margin-bottom: 0; }
+.message-flow .reply-bubble + .reply-bubble { margin-top: 8px; }
+
+.message-flow > .reply-bubble:only-child { padding: 0; border: 0; background: transparent; }
+
+/* 一段正文与下一条过程行之间留 12px，对应 DSH 同一回复内各部分的间距；
+   连续的过程行之间只留 4px，读起来是一组动作而不是几段话。 */
+.message-flow > .reply-bubble + .reasoning-log,
+.message-flow > .reply-bubble + .tool-log,
+.message-flow > .reply-bubble + .tool-group { margin-top: 8px; }
+
+.reasoning-log {
+  margin: 0;
+  border-left: 0;
+  padding: 0 2px;
+  color: var(--dsw-alias-label-tertiary, var(--on-surface-variant));
+  min-width: 0;
+}
+
+.reasoning-log summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  padding: 0;
+  font-size: 13px;
+  line-height: 24px;
+  color: inherit;
+  overflow: hidden;
+}
+
+/* A one-line summary must be able to shrink below its own text: a raw text node in
+   a flex row cannot, and a long sentence then widened the message column past the
+   viewport on a phone. */
+.reasoning-log .reasoning-label,
+.tool-log .tool-title {
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* DSH 的 ToolRow 是 [图标] 标题 · 摘要，摘要紧跟在标题后面并截断，不靠右对齐；
+   靠右会让一行读成两栏表格。展开箭头仍留在行尾。 */
+.tool-log .tool-meta {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: 0;
+  overflow: hidden;
+}
+
+.tool-log .tool-title + .tool-meta::before {
+  content: '';
+  flex: none;
+  width: 2px;
+  height: 2px;
+  border-radius: 1px;
+  margin-right: 8px;
+  background: var(--dsw-alias-label-caption, var(--outline));
+}
+
+.tool-log .tool-chevron { margin-left: auto; }
+/* DSH 在思考行前画一枚 14px 图标；这里用几何符号代替，避免加载图标字体。 */
+.reasoning-log summary::before {
+  content: '\25CB';
+  flex: none;
+  width: 14px;
+  text-align: center;
+  font-size: 10px;
+  color: var(--dsw-alias-label-caption, var(--outline));
+}
+
+.reasoning-log[open] > summary::before { content: '\25CF'; }
+
+.reasoning-body {
+  margin: 4px 0 0 22px;
+  padding: 0 0 6px;
+  font-size: 13px;
+  line-height: 22px;
+  color: var(--dsw-alias-label-secondary, var(--on-surface-variant));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 320px;
+  overflow: auto;
+}
+
+/* 工具行不再成组：每条调用落在它发生的顺序位置上，展开的是参数与输出。 */
+.tool-log {
+  padding: 0 2px;
+}
+
+.tool-log[open] > summary { color: var(--on-surface); }
+
+.tool-log .tool-body { margin: 4px 0 0 22px; }
+
+.tool-log pre,
+.tool-log .tool-args {
+  max-height: 320px;
+  overflow: auto;
+  background: var(--surface-low);
+  border: 1px solid var(--outline-variant);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 20px;
+}
+
+/* ── 输入卡片的工具栏行：权限在最左，模型与思考相邻 ───────────── */
+/* DSH 的 InputBar 把权限、模型、思考都放在卡片内的同一行；模型选择原先被放在
+   标题栏，与思考强度分处两屏，改档位时要在页面上来回找。 */
+.composer-bottom {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  min-height: 36px;
+  margin-top: 10px;
+}
+
+.composer-spacer { flex: 1 1 auto; min-width: 0; }
+
+/* Every control in the row may shrink; without this a long model label pushes the
+   send button past the card edge on a narrow phone. */
+.composer-bottom > * { min-width: 0; }
+
+.permission-control {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 42%;
+}
+
+.permission-picker,
+.composer .thinking-picker,
+.composer .model-picker {
+  border: 1px solid var(--outline-variant);
+  border-radius: 18px;
+  background: transparent;
+  color: var(--on-surface-variant);
+  font-size: 12px;
+  min-width: 0;
+  min-height: 32px;
+  cursor: pointer;
+  padding: 4px 8px;
+  max-width: 100%;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+/* A select's intrinsic width is its longest option; without this it refuses to
+   shrink and pushes the send button off a narrow screen. */
+.composer .model-select-label,
+.composer .thinking-control { display: flex; align-items: center; min-width: 0; }
+
+.composer .model-picker {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--on-surface);
+}
+
+.permission-picker:hover:not(:disabled),
+.composer .thinking-picker:hover:not(:disabled),
+.composer .model-picker:hover:not(:disabled) { background: var(--surface-high, var(--surface-container)); }
+
+/* 开启运维权限是当前会话的额外能力，需要一眼可见，不能和默认档位长得一样。 */
+.permission-picker:has(option[value="operations"]:checked) {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: var(--primary-container);
+}
+
+/* ── 卡片下方的统计条：轮/步/速度、token/缓存、上下文占用 ───────── */
+.composer-dock {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  row-gap: 2px;
+  margin: 8px 4px 0;
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary, var(--on-surface-variant));
+  min-width: 0;
+}
+
+.dock-spacer { flex: 1 1 auto; min-width: 0; }
+
+.dock-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  padding: 2px 4px;
+  border-radius: 8px;
+  cursor: pointer;
+  min-width: 0;
+  max-width: 58%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.dock-pill:hover { background: var(--surface-container); color: var(--on-surface); }
+
+.dock-pill svg { width: 13px; height: 13px; flex: none; }
+
+.dock-pill .dock-sep { opacity: .55; margin: 0 1px; }
+
+.dock-context .dock-ring-track,
+.dock-context .dock-ring-fill { fill: none; stroke-width: 2; }
+
+.dock-context .dock-ring-track { stroke: var(--outline-variant); }
+
+.dock-context .dock-ring-fill { stroke: var(--primary); }
+
+/* 输入框上方的说明已经由 placeholder 承担，DSH 不重复列一行快捷键说明。
+   手机上留出贴边安全距离，桌面端保留一行居中提示。 */
+@media (max-width: 760px) {
+  .composer-dock { margin: 6px 2px 0; font-size: 10px; }
+  .composer-bottom { gap: 4px; min-height: 34px; margin-top: 6px; }
+  .permission-control { max-width: 38%; }
+  .permission-picker,
+  .composer .thinking-picker,
+  .composer .model-picker { min-height: 30px; font-size: 11px; padding: 3px 6px; }
+  .composer .model-picker { font-size: 12px; }
+  .reasoning-log summary,
+  .tool-log summary { min-height: 28px; }
+  .reasoning-body { margin-left: 18px; font-size: 13px; }
+  .tool-log .tool-body { margin-left: 18px; }
+}
+
+/* 极窄屏（≤380px）两个下拉仍要能放下：模型名让位，档位保持。 */
+@media (max-width: 380px) {
+  .composer-bottom { gap: 3px; }
+  .permission-control { max-width: 34%; }
+  .composer .thinking-picker { max-width: 96px; }
+  .composer .model-picker { max-width: 104px; }
+}
+
+/* ── 回合尾部：产物、用量、操作 ─────────────────────────────── */
+/* DSH 的 turn tail 把产出物和这一轮的花费放在回复末尾的同一块里，操作按钮在
+   同一行右侧。这里沿用同一顺序，只是没有图标动作，只有复制。 */
+.message.assistant .message-attachments { margin: 10px 0 0; }
+
+.message-content > .task-artifacts { margin-top: 10px; }
+
+.message-content > .turn-stats {
+  margin: 8px 0 0;
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary, var(--on-surface-variant));
+  font-variant-numeric: tabular-nums;
+  cursor: help;
+}
+
+.message.assistant .message-actions { margin-top: 6px; }
+
+.message-content > .turn-process-toggle {
+  display: none;
+  min-height: 32px;
+  margin-inline-start: .45rem;
+  align-items: center;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--on-surface-variant);
+  font-size: .8rem;
+}
+.message-content > .turn-process-toggle:is(:hover, :focus-visible) { background: var(--surface-container); }
+.message-content:has(> .turn-process-toggle) > .message-role { display: inline-block; }
+.message-content:has(> .message-flow > :is(.tool-log, .reasoning-log)) > .turn-process-toggle {
+  display: inline-flex;
+}
+.turn-process-folded .message-flow > .reasoning-log,
+.turn-process-folded .message-flow > .tool-log:not(:has(.tool-approval)) {
+  display: none;
+}
+
+.topbar .mobile-chat-action, .permission-icon { display: none; }
+
+.action-panel {
+  position: fixed;
+  inset: auto;
+  box-sizing: border-box;
+  inline-size: min(256px, calc(100vw - 24px));
+  margin: 0;
+  padding: 6px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--outline-variant);
+  border-radius: 16px;
+  color: var(--on-surface);
+  background: var(--surface-container);
+  box-shadow: 0 8px 28px #0003;
+}
+.action-panel::backdrop { background: #0003; }
+.action-panel button {
+  inline-size: 100%;
+  min-block-size: 44px;
+  padding-inline: 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  font-size: 15px;
+}
+.action-panel button:not(:disabled):is(:hover, :focus-visible) { background: var(--surface-high); }
+.action-panel button:disabled { opacity: .5; }
+.action-panel .danger-action { color: var(--error, #bd3434); }
+
+@media (max-width: 760px) {
+  .app-shell { height: var(--chat-visible-height, 100dvh); }
+  .topbar {
+    min-height: 58px;
+    gap: 8px;
+    padding: max(6px, env(safe-area-inset-top)) 12px 6px;
+  }
+  .topbar .conversation-heading { min-width: 0; }
+  .topbar .conversation-heading span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .topbar .conversation-heading small { display: flex; margin-top: 2px; }
+  .topbar .mobile-chat-action { display: inline-flex; }
+  .topbar :is(.mobile-menu, .mobile-chat-action) { width: 44px; min-width: 44px; height: 44px; }
+  .topbar-actions > :is(#settings, #reset-chat, #delete-session) { display: none; }
+  .composer { border-radius: 20px; }
+  .composer :is(#image-add, #send, #stop) { inline-size: 44px; min-inline-size: 44px; block-size: 44px; }
+  .composer-hint { display: none; }
+  .tool-log .tool-title { min-width: 0; max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .composer .permission-control { width: 36px; flex: 0 0 36px; position: relative; }
+  .permission-control .permission-icon {
+    display: block;
+    position: absolute;
+    left: 8px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 20px;
+    height: 20px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.6;
+    pointer-events: none;
+  }
+  .permission-control[data-state="operations"] .permission-icon { color: var(--primary); }
+  .composer .permission-picker { width: 100%; color: transparent; appearance: none; }
+  .composer .permission-picker option { color: var(--on-surface); background: var(--surface); }
+}

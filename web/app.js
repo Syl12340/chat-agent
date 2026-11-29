@@ -86,6 +86,7 @@ const workspace = createDesktopWorkspace();
 const richText = createMarkdownRenderer({copyText,notice});
 const richMessages = new Map();
 const reasoningViews = new Map();
+const foldedTurnProcesses = new Set();
 Object.assign(state, { roles: [], roleID: 'companion', memories: [], memoryFilter: 'pending', memoryEditing: null, roleDocument: null, summary: null, compacting: false, replyRhythm: 'default' });
 const deviceAuth = createDeviceAuth({state,onToken:token=>connect(token,'device'),onError:handleError,adminRequest:json});
 const modelConfigs = createModelConfigs({state,json,onChanged:()=>chatInput.refreshOptions(),onError:handleError});
@@ -105,6 +106,57 @@ const activitiesUI = createActivitiesUI({ state, json, drawer, onError: handleEr
 const localAgentUI = createLocalAgentUI({state,json,drawer,onError:handleError});
 const coursewareUI = createCoursewareUI({state,json,drawer,fetchBytes,onDraft:restoreDraft,onError:handleError,roleName});
 chatInput = createChatInput({state,request,json,createSession:createRemoteSession,notice,onChange:updateUI,onImageLoad:()=>scrollBottom()});
+
+function bindActionPanel(triggerID, dialogID, placement) {
+  const trigger = $(triggerID), dialog = $(dialogID);
+  const viewport = window.visualViewport;
+  function position() {
+    if (!dialog.open) return;
+    const rect = trigger.getBoundingClientRect();
+    const top = viewport?.offsetTop || 0;
+    const left = viewport?.offsetLeft || 0;
+    const width = viewport?.width || window.innerWidth;
+    const height = viewport?.height || window.innerHeight;
+    const panelWidth = Math.min(256, width - 24);
+    const x = placement === 'below' ? rect.right - panelWidth : rect.left;
+    dialog.style.left = Math.max(left + 12, Math.min(x, left + width - panelWidth - 12)) + 'px';
+    const space = placement === 'below' ? top + height - rect.bottom : rect.top - top;
+    dialog.style.maxHeight = Math.max(1, space - 16) + 'px';
+    dialog.style.top = (placement === 'below' ? rect.bottom + 6 : Math.max(top + 8, rect.top - dialog.offsetHeight - 6)) + 'px';
+  }
+  trigger.addEventListener('click', () => {
+    for (const button of dialog.querySelectorAll('[data-forward]')) button.disabled = $(button.dataset.forward).disabled;
+    dialog.showModal();
+    position();
+  });
+  dialog.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (button) {
+      dialog.close();
+      if (button.dataset.forward) $(button.dataset.forward).click();
+    } else if (event.target === dialog) {
+      const rect = dialog.getBoundingClientRect();
+      if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
+    }
+  });
+  window.addEventListener('resize', position);
+  viewport?.addEventListener('resize', position);
+  viewport?.addEventListener('scroll', position);
+}
+bindActionPanel('image-add','composer-materials','above');
+bindActionPanel('mobile-chat-more','mobile-chat-menu','below');
+$('pick-courseware').addEventListener('click', () => {
+  $('composer-materials').close();
+  $('courseware-open').click();
+});
+$('mobile-new-chat').addEventListener('click', () => ui['new-chat'].click());
+const updateMobileViewport = () => {
+  const viewport = window.visualViewport;
+  if (viewport && viewport.scale === 1) document.documentElement.style.setProperty('--chat-visible-height', viewport.height + 'px');
+  else document.documentElement.style.removeProperty('--chat-visible-height');
+};
+window.visualViewport?.addEventListener('resize', updateMobileViewport);
+updateMobileViewport();
 interactiveUI = createUIRenderer({onSubmit:submitUIAnswer,onExpand:(node,meta)=>workspace.expand(node,meta),onPlace:node=>workspace.placement(node),canSubmit:uiSubmitPermission});
 // A manual connection owns authentication immediately, even while native restore awaits.
 let authEpoch = 0, connectionWork = Promise.resolve(), connectionAbort = null, renewalWork = null;
@@ -162,6 +214,11 @@ function updateUI() {
   const locked = !state.token || !ui['login-overlay'].hidden || state.loading;
   ui.prompt.disabled = locked || state.compacting;
   ui.send.hidden = false;
+  const supplement = $('supplement-send');
+  if (supplement) {
+    supplement.hidden = !state.streaming || !state.current || !ui.prompt.value.trim() || Boolean(state.draftImageCount);
+    supplement.disabled = locked || state.compacting || state.submitting || state.submitUnknown || state.imageBusy;
+  }
   ui.send.disabled = locked || state.compacting || state.submitting || state.submitUnknown || state.imageBusy || !chatInput?.ready() || (!ui.prompt.value.trim() && !state.draftImageCount);
   ui.send.setAttribute('aria-label', state.submitting ? '正在提交消息' : busy ? '发送到消息队列' : '发送消息');
   ui.stop.hidden = !(busy || state.queuedCount);
@@ -172,6 +229,7 @@ function updateUI() {
   ui.stop.disabled = state.stopping || !state.current;
   const navigationLocked = locked || busy || state.submitting || state.submitUnknown || state.imageBusy;
   ui['new-chat'].disabled = navigationLocked;
+  $('mobile-new-chat').disabled = navigationLocked;
   ui['reset-chat'].disabled = navigationLocked || Boolean(state.queuedCount) || !state.current;
   ui['delete-session'].disabled = navigationLocked || Boolean(state.queuedCount) || !state.current;
   ui.logout.disabled = state.submitting || state.loading;
@@ -339,6 +397,9 @@ function connect(token, authKind = 'owner') {
       await step(chatInput.refreshOptions());
       await step(loadRoles());
       await step(refreshSessions());
+      // The permission preset lives beside the composer now, so it loads with the
+      // conversation instead of waiting for the settings dialog to open.
+      void hostTools.refresh();
       const requested = state.sessions.find(item => item.id === nativeSessionRequest && !item.unavailable);
       const remembered = storage.get('chat-session');
       const selected = requested || state.sessions.find(item => item.id === remembered) || state.sessions[0];
@@ -474,16 +535,45 @@ function card(role, text = '', key = '', images = [], context = null, container 
   // off rather than finished in a short sentence.
   const interrupted = context?.interrupted === true; if (interrupted) article.classList.add('message-interrupted');
   label.textContent = proactive ? roleName() + ' · 主动关心' : roleName(); if (interrupted) label.textContent += ' · 已停止';
-  const logs = document.createElement('div'); logs.className = 'tool-logs';
-  const body = document.createElement('div'); body.className = 'message-body';
+  // Tools, thinking and prose share one column so they stay in the order they
+  // happened. Two containers meant a turn read as "one folded pile of calls, then
+  // a paragraph", which loses where the work sat relative to the answer.
+  const flow = document.createElement('div'); flow.className = 'message-flow message-body';
+  // The prose writers below append to `body`; the flow IS that body, so a segment
+  // and the tool row that ran before it land in one column in call order.
+  const body = flow;
   const status = document.createElement('div'); status.className = 'message-status';
   const attachments=document.createElement('div'); attachments.className='message-attachments';
   chatInput.renderImages(attachments,images);
   const actions=document.createElement('div'); actions.className='message-actions';
   const copy=document.createElement('button'); copy.type='button'; copy.className='message-copy'; copy.textContent='复制'; copy.setAttribute('aria-label','复制这条回答');
-  content.append(label, logs, attachments, body, status); if(role==='assistant'){actions.append(copy);content.append(actions);}
+  // Attachments trail the flow: pictures a turn produced are its results, so they
+  // belong with the other deliverables at the bottom, not above the answer.
+  if (role === 'assistant' && key) {
+    const process = document.createElement('button');
+    process.type = 'button';
+    process.className = 'turn-process-toggle';
+    const renderProcess = () => {
+      const folded = foldedTurnProcesses.has(key);
+      article.classList.toggle('turn-process-folded', folded);
+      process.textContent = folded ? '展开过程' : '收起过程';
+      process.setAttribute('aria-expanded', String(!folded));
+    };
+    process.addEventListener('click', () => {
+      if (foldedTurnProcesses.has(key)) foldedTurnProcesses.delete(key);
+      else {
+        foldedTurnProcesses.add(key);
+        if (foldedTurnProcesses.size > 256) foldedTurnProcesses.delete(foldedTurnProcesses.values().next().value);
+      }
+      renderProcess();
+    });
+    renderProcess();
+    content.append(label, process);
+  }
+  if (!label.parentNode) content.append(label);
+  content.append(flow, attachments, status); if(role==='assistant'){actions.append(copy);content.append(actions);}
   article.append(avatar, content); container.append(article);
-  const result = { node: article, body, status, logs, attachments, tools: new Map(), text: '',
+  const result = { node: article, flow, body: flow, logs: flow, status, attachments, tools: new Map(), text: '',
     startedAt: Date.now(), currentTool: '',
     appendSegment(value,source) {
       this.text=[this.text,value].filter(Boolean).join('\n\n');
@@ -516,7 +606,10 @@ function card(role, text = '', key = '', images = [], context = null, container 
     setText(value,source=context) {
       this.text=''; body.replaceChildren();
       if (role==='user') { this.text=value; renderUserContent(body,value); }
-      else this.appendSegment(value,source || {role:state.roleID,session:state.current,messageIndex:-1,sha256:'',eligible:false,floor:uiFloor});
+      // An assistant message that only carries tool calls has no prose; a bubble
+      // for it used to be invisible as the body's only child, but in the shared
+      // flow it would draw an empty bordered box above the first tool row.
+      else if (value) this.appendSegment(value,source || {role:state.roleID,session:state.current,messageIndex:-1,sha256:'',eligible:false,floor:uiFloor});
     }
   };
   copy.addEventListener('click',()=>copyText(result.text,copy));
@@ -564,26 +657,12 @@ function stepLabel(message) {
   return steps ? `第 ${steps} 步 · ${doing} · 已用 ${elapsed}` : `${doing} · 已用 ${elapsed}`;
 }
 
-// One card per call turned a three-tool turn into three stacked boxes. Past the
-// first call the run folds into one collapsible group: the step line already says
-// which tool is running, so the detail can stay one click away.
-function groupToolLog(message, node) {
-  if (!message.toolGroup) {
-    const cards = message.logs.querySelectorAll('.tool-log');
-    if (!cards.length) { message.logs.append(node); return; }
-    const group = document.createElement('details'); group.className = 'tool-group';
-    group.dataset.historyDetails = 'tool-group';
-    const summary = document.createElement('summary'); summary.className = 'tool-group-summary';
-    const list = document.createElement('div'); list.className = 'tool-group-list';
-    group.append(summary, list);
-    for (const card of cards) list.append(card);
-    message.logs.append(group);
-    message.toolGroup = group;
-    message.toolGroupSummary = summary;
-    message.toolGroupList = list;
-  }
-  message.toolGroupList.append(node);
-  message.toolGroupSummary.textContent = `${message.toolGroupList.children.length} 个工具调用`;
+// A call is a process row in the flow, at the position it ran. Collecting them
+// into one folded group before the answer erased that order: a turn that read a
+// clock, then wrote two paragraphs, then searched, read as "three calls, some
+// prose". Twenty calls now mean twenty 24px rows, which is what the turn did.
+function placeToolRow(message, node) {
+  (message.flow || message.logs).append(node);
 }
 
 function toolLog(message, data, pending = false) {
@@ -607,7 +686,7 @@ function toolLog(message, data, pending = false) {
     const body = document.createElement('div'); body.className = 'tool-body';
     body.append(args, presentation, output);
     details.append(summary, body);
-    groupToolLog(message, details);
+    placeToolRow(message, details);
     log = { summary, heading, meta, args, presentation, output, body, node: details };
     message.tools.set(data.id, log);
   }
@@ -719,22 +798,45 @@ function toolApproval(log, approval) {
   log.approvalHint.textContent = approval.reason || '需要你确认这次操作。';
 }
 
-// Only the provider's reasoning_content is shown. Treat it as inert text:
-// no generated components, tools, HTML, links or memory writes are evaluated.
+// Thinking is a process row inside the flow, collapsed to one line: the label
+// plus the first line of the latest finished paragraph, opening in place. It used
+// to sit above the whole turn as its own bordered block, which read as a section
+// heading rather than as something the model did on the way to the answer.
+function reasoningHeadline(text, running) {
+  const strip = value => value.replaceAll('**', '').trim();
+  const paragraphs = text.split(/\r?\n(?:[\t ]*\r?\n)+/);
+  // While it streams, the newest paragraph's first line advances as the model
+  // works, so the collapsed row reads as progress instead of a frozen label.
+  for (let index = paragraphs.length - 1; index >= 0; index--) {
+    const line = paragraphs[index].split('\n').find(value => value.trim());
+    if (line) return strip(line);
+  }
+  return running ? '' : strip(text.split('\n')[0] || '');
+}
+
 function showReasoning(article, text, key, status = 'completed') {
   if (!text || !article) return;
   let view = reasoningViews.get(key);
   if (!view) {
     const node=document.createElement('details'), summary=document.createElement('summary'), body=document.createElement('div');
-    node.className='reasoning-log'; node.dataset.historyDetails='reasoning'; body.className='reasoning-body'; node.append(summary,body);
-    view={node,summary,body,manual:false};
+    // The headline is its own box so it can ellipsize: a raw text node inside a
+    // flex row cannot, and a long sentence then widened the whole message column
+    // past the viewport on a phone.
+    const labelText=document.createElement('span'); labelText.className='reasoning-label';
+    node.className='reasoning-log'; node.dataset.historyDetails='reasoning'; body.className='reasoning-body'; summary.append(labelText); node.append(summary,body);
+    view={node,summary,label:labelText,body,manual:false};
     summary.addEventListener('click',()=>{view.manual=true;});
     reasoningViews.set(key,view);
   }
-  if (!view.manual) view.node.open=status!=='completed';
-  view.summary.textContent=status==='running' ? '正在思考…' : status==='completed' ? '思考过程' : '思考过程 · 本次未完成';
+  const running = status === 'running';
+  const headline = reasoningHeadline(text, running);
+  const label = running ? '正在思考' : status === 'completed' ? '思考' : '思考 · 未完成';
+  view.label.textContent = headline ? `${label} · ${headline}` : label;
+  view.summary.title = headline || label;
   if (view.body.textContent!==text) view.body.textContent=text;
-  article.querySelector('.message-role').after(view.node);
+  const flow = article.querySelector('.message-flow');
+  if (flow) { if (flow.firstElementChild !== view.node) flow.prepend(view.node); }
+  else article.querySelector('.message-role')?.after(view.node);
   while(reasoningViews.size>96) {
     const unused=[...reasoningViews].find(([k,v])=>k!==key && !v.node.isConnected);
     if (!unused) break; reasoningViews.delete(unused[0]);
@@ -811,6 +913,112 @@ function describeStatsDetail(stats) {
   if (stats?.ttft_ms && stats?.steps) lines.push(`首字平均 ${Math.round(stats.ttft_ms / stats.steps)} ms`);
   if (stats?.decode_ms) lines.push(`生成耗时 ${(stats.decode_ms / 1000).toFixed(1)} s`);
   return lines.join('\n');
+}
+
+// What the whole conversation has cost and how fast it runs, in the line under
+// the composer. Every figure is summed from the turn store's own per-step
+// measurements; the context share is the newest request's prompt side, which is
+// what the next request starts from.
+function summarizeDock(turns) {
+  const totals = { turns: 0, steps: 0, decodeMs: 0, decodeTokens: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, latestPrompt: 0, latestWindow: 0, latestSequence: -Infinity };
+  for (const turn of turns) {
+    const stats = turn?.stats;
+    if (!stats || !stats.steps) continue;
+    const usage = stats.usage || {};
+    totals.turns += 1;
+    totals.steps += stats.steps;
+    if (stats.decode_ms > 0 && (usage.output_tokens || 0) > 0) {
+      totals.decodeMs += stats.decode_ms;
+      totals.decodeTokens += usage.output_tokens;
+    }
+    totals.input += usage.input_tokens || 0;
+    totals.cacheRead += usage.cache_read_tokens || 0;
+    totals.cacheWrite += usage.cache_write_tokens || 0;
+    totals.output += usage.output_tokens || 0;
+    const prompt = stats.latest_prompt_tokens || 0;
+    const sequence = Number.isFinite(turn.sequence) ? turn.sequence : totals.turns;
+    if (sequence >= totals.latestSequence) { totals.latestPrompt = prompt; totals.latestWindow = stats.context_window || 0; totals.latestSequence = sequence; }
+  }
+  return totals;
+}
+
+function dockRate(totals) {
+  return totals.decodeMs > 0 ? totals.decodeTokens / (totals.decodeMs / 1000) : 0;
+}
+
+function dockSpeedText(totals) {
+  const rate = dockRate(totals);
+  if (!rate) return '';
+  return `${rate >= 10 ? Math.round(rate) : rate.toFixed(1)} tok/s`;
+}
+
+// A ring is only drawn when the provider's capacity is known: a percentage
+// against a guessed window would look like the same kind of fact as the measured
+// token counts next to it.
+function contextReading(totals) {
+  const capacity = totals.latestWindow;
+  if (!totals.latestPrompt) return null;
+  if (!capacity) return { text: `上下文 ${compactTokens(totals.latestPrompt)}`, detail: `最近一次请求的上下文约 ${totals.latestPrompt} token。服务器没有提供这个模型的上限，因此不显示百分比。`, percent: null };
+  const percent = Math.min(100, Math.round((totals.latestPrompt / capacity) * 100));
+  return {
+    text: `上下文 ${percent}%`,
+    detail: `最近一次请求约 ${totals.latestPrompt} token，模型上限 ${capacity} token，已用 ${percent}%。`,
+    percent,
+  };
+}
+
+function dockRing(percent) {
+  const radius = 5.5, circumference = 2 * Math.PI * radius;
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 14 14'); svg.setAttribute('width', '14'); svg.setAttribute('height', '14'); svg.setAttribute('aria-hidden', 'true');
+  for (const [cls, dash] of [['dock-ring-track', null], ['dock-ring-fill', `${circumference * percent / 100} ${circumference}`]]) {
+    const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    circle.setAttribute('class', cls); circle.setAttribute('cx', '7'); circle.setAttribute('cy', '7'); circle.setAttribute('r', String(radius));
+    circle.setAttribute('transform', 'rotate(-90 7 7)');
+    if (dash) circle.setAttribute('stroke-dasharray', dash);
+    svg.append(circle);
+  }
+  return svg;
+}
+
+function updateDock(turns) {
+  const dock = $('composer-dock');
+  if (!dock) return;
+  const totals = summarizeDock(turns);
+  const activity = $('dock-activity'), usage = $('dock-usage'), context = $('dock-context');
+
+  const ran = totals.steps ? `${totals.turns} 轮 · ${totals.steps} 步` : '';
+  const speed = dockSpeedText(totals);
+  activity.textContent = [ran, speed].filter(Boolean).join(' · ');
+  activity.title = [
+    ran && `这段对话共 ${ran}`,
+    speed && `生成速度 ${speed}（输出 token 除以实际生成耗时，不含等待首字的时间）`,
+  ].filter(Boolean).join('\n');
+  activity.hidden = !activity.textContent;
+
+  const billed = totals.input + totals.cacheRead + totals.cacheWrite;
+  const total = billed + totals.output;
+  const hit = billed > 0 ? Math.round((totals.cacheRead / billed) * 100) : 0;
+  usage.textContent = [total ? `${compactTokens(total)} token` : '', billed > 0 ? `缓存 ${hit}%` : ''].filter(Boolean).join(' · ');
+  usage.title = [
+    total && `这段对话共 ${total} token`,
+    billed > 0 && `未缓存输入 ${totals.input} · 缓存读取 ${totals.cacheRead}${totals.cacheWrite ? ` · 缓存写入 ${totals.cacheWrite}` : ''}`,
+    billed > 0 && `缓存命中 ${hit}%（只算提示侧，输出不计入）`,
+    totals.output && `输出 ${totals.output}`,
+  ].filter(Boolean).join('\n');
+  usage.hidden = !usage.textContent;
+
+  const reading = contextReading(totals);
+  context.replaceChildren();
+  if (!reading) context.hidden = true;
+  else {
+    context.hidden = false;
+    if (reading.percent !== null) context.append(dockRing(reading.percent));
+    context.append(document.createTextNode(reading.text));
+    context.title = reading.detail;
+  }
+
+  dock.hidden = activity.hidden && usage.hidden && context.hidden;
 }
 
 // Artifact bytes are behind the API's authentication. Fetching through the same
@@ -1016,7 +1224,10 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
       link.addEventListener('click', () => openArtifact(artifact, link, label));
       box.append(link);
     }
-    host.append(box);
+    // Deliverables sit in the turn tail, beside the cost line, the way DSH keeps
+    // them at the end of the turn instead of inside whichever tool produced them.
+    const tail = host.querySelector('.message-actions');
+    if (tail) host.insertBefore(box, tail); else host.append(box);
   }
   // What the turn cost and how fast it ran, from the numbers the provider and the
   // clock reported. An estimate computed here would sit next to real measurements
@@ -1033,13 +1244,17 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
     line.className = 'turn-stats';
     line.textContent = summary;
     line.title = describeStatsDetail(stats);
-    host.append(line);
+    // The cost line closes the turn: it belongs under the results, above the
+    // message actions, instead of floating after them.
+    const tail = host.querySelector('.message-actions');
+    if (tail) host.insertBefore(line, tail); else host.append(line);
   }
   for (const node of ui.messages.querySelectorAll('[data-history-details]')) {
     const saved = details.get(historyDetailKey(node));
     const scroll = saved && node.querySelector('.reasoning-body, .tool-output');
     if (scroll) { scroll.scrollTop = saved.top; scroll.scrollLeft = saved.left; }
   }
+  updateDock(turns);
   workspace.reconcile();
   interactiveUI.reconcileResponses(answerTurns(turns),turnUI.pendingSnapshot().pending);
   interactiveUI.update(); interactiveUI.restoreFocus(focus);
@@ -1219,6 +1434,9 @@ async function selectSession(id) {
     const history = await json(`/api/sessions/${encodeURIComponent(id)}/messages`);
     if (selected !== sessionSelection || !state.token) return;
     state.current = id; storage.set('chat-session',id); turnUI.watch(id,history);
+    // Host tooling is granted per conversation, so the preset has to follow the
+    // selection rather than keep the previous conversation's answer.
+    void hostTools.refresh();
     renderSessions(); drawer(false);
     if (history.messages?.length || history.turns?.some(turn => turn.content || turn.text || turn.images?.length)) scrollBottom(true);
     else ui.conversation.scrollTop = 0;
@@ -1286,9 +1504,11 @@ async function sendMessage(event) {
   const text = ui.prompt.value.trim();
   if ((!text && !chatInput.hasImages()) || !state.token || state.loading || state.compacting || state.submitting || state.submitUnknown || state.imageBusy) return;
   if (new TextEncoder().encode(text).length > 65536) { notice('消息过长，请缩短到 64 KiB 以内。'); return; }
+  const supplement = event?.submitter?.id === 'supplement-send';
+  if (supplement && (!state.streaming || !text || chatInput.hasImages())) return;
   voiceUI.stop();
   try {
-    const options=await chatInput.prepare();
+    const options={...await chatInput.prepare(),supplement};
     if (ui.prompt.value.trim()===text) {ui.prompt.value='';ui.prompt.style.height='auto';}
     state.follow=true;notice();updateUI();
     await turnUI.submit(text,'auto',false,options);

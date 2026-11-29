@@ -145,6 +145,7 @@ export function createTurnsUI({ state, json, storage, onError, onHistory, onStat
         pending = {session:sid,request_id:Array.from(bytes,v=>v.toString(16).padStart(2,'0')).join(''),content,mode:mode || 'auto',phase:'submitting'};
         if (options.model !== undefined) { pending.model=options.model; pending.thinking=options.thinking; }
         if (options.image_ids !== undefined) pending.image_ids=[...options.image_ids];
+        if (options.supplement) pending.supplement=true;
       }
       if (!pending || pending.session !== sid) return false;
       const payload = {...pending}; pending.phase = 'submitting'; savePending(); say(''); renderQueue();
@@ -160,7 +161,7 @@ export function createTurnsUI({ state, json, storage, onError, onHistory, onStat
         if (!current(sid,stamp) || submission !== ticket) return true;
         pending = null; savePending(); cancelRead(); onAccepted?.(payload);
         if (accepted.queue_disposition === 'merge_window') say('已收到，会和刚才连发的内容一起理解。');
-        else if (accepted.queue_disposition === 'current_task') say('已纳入当前任务，下一步就会按新要求执行。');
+        else if (accepted.queue_disposition === 'current_task') say('已接收为当前任务的补充，等待模型下一步读取。');
         else if (accepted.queue_disposition === 'next_turn') say('已排到当前回复之后；不会改写正在执行的这一轮。');
         else if (accepted.queue_disposition === 'duplicate') say('这条消息已经进入队列，没有重复提交。');
         const optimistic = history || {id:sid,messages:[],turns:[],role_id:state.roleID};

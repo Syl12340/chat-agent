@@ -39,13 +39,13 @@ type Config struct {
 	// Proactive marks a turn this host started: a care follow-up, a topic share, a
 	// reminder. It reaches tool availability so an unattended turn is not offered a
 	// shell, and so conditions can tell "the person asked" from "we spoke first".
-	Proactive bool
-	SystemPrompt, HostPrompt, Reference     string
-	Tools                                   []Tool
-	DisableBuiltinClock                     bool
-	RoleID, SessionID                       string
-	PrepareStep                             func(context.Context, StepContext) (StepState, error)
-	Guards                                  []ToolGuard
+	Proactive                           bool
+	SystemPrompt, HostPrompt, Reference string
+	Tools                               []Tool
+	DisableBuiltinClock                 bool
+	RoleID, SessionID                   string
+	PrepareStep                         func(context.Context, StepContext) (StepState, error)
+	Guards                              []ToolGuard
 	// DecisionGate is the mandatory checkpoint for tools that declare a
 	// decision requirement. Nil means no gating, which is correct when no tool
 	// asks for it.
@@ -241,6 +241,7 @@ type Agent struct {
 	// turnHasURL records that the person supplied an address this turn. It is set
 	// once when the turn starts and read by every step of it.
 	turnHasURL bool
+	recentWeb  bool
 }
 
 // noteUsedTool records one call for the rest of the turn.
@@ -480,7 +481,9 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	a.turnStart = len(a.session.Messages())
+	prior := a.session.Messages()
+	a.turnStart = len(prior)
+	a.recentWeb = hasRecentWebResult(prior[max(0, len(prior)-24):])
 	if err := a.session.append(inputs...); err != nil {
 		return err
 	}
@@ -598,4 +601,23 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 		}
 		lastBatch, lastResults = string(encodedBatch), results
 	}
+}
+
+// Only an observed tool result keeps browsing discoverable in a later turn.
+func hasRecentWebResult(messages []Message) bool {
+	results := make(map[string]bool)
+	for i := len(messages) - 1; i >= 0; i-- {
+		message := messages[i]
+		if message.Role == "tool" {
+			results[message.ToolCallID] = true
+		}
+		if message.Role == "assistant" {
+			for _, call := range message.ToolCalls {
+				if strings.HasPrefix(call.Function.Name, "web_") && results[call.ID] {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

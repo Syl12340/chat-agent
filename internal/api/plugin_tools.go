@@ -107,6 +107,7 @@ func (s *Server) pluginTools(enable pluginapi.Enablement, sessionID, roleID stri
 					UsedTools:   step.UsedTools,
 					Proactive:   step.Proactive,
 					ContainsURL: step.ContainsURL,
+					RecentWeb:   step.RecentWeb,
 				}), nil
 			},
 			Guard: func(_ context.Context, _ probe.ToolExecution) error {

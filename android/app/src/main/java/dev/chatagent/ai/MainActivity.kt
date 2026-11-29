@@ -17,6 +17,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.provider.Settings
+import android.provider.OpenableColumns
 import android.speech.RecognizerIntent
 import android.text.InputType
 import android.util.Base64
@@ -72,8 +73,14 @@ class MainActivity : Activity() {
     private var speechReply: SpeechReply? = null
     private var speechInFlight = false
     private var pendingExport: ByteArray? = null
-    private data class ImageSelection(val callback: ValueCallback<Array<Uri>>, val marker: String, val origin: String)
+    private data class ImageSelection(val callback: ValueCallback<Array<Uri>>, val marker: String, val origin: String, val documents: Boolean)
     private var imageSelection: ImageSelection? = null
+    private val documentTypes = setOf(
+        "application/pdf", "text/plain", "text/markdown", "text/html",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    )
+    private val documentExtensions = setOf("pdf", "md", "markdown", "txt", "html", "htm", "docx", "pptx")
     private val selectedImageUris = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     @Volatile private var imageContentOrigin = ""
     private val io = Executors.newSingleThreadExecutor()
@@ -225,12 +232,15 @@ class MainActivity : Activity() {
                     return true
                 }
                 imageSelection?.callback?.onReceiveValue(null)
-                imageSelection = ImageSelection(callback, exportMarker, configuredServer?.origin ?: "")
+                val accepts = parameters.acceptTypes.flatMap { it.split(",") }.map { it.trim().lowercase() }
+                val documents = accepts.any { it in documentTypes || it.startsWith(".") && it.drop(1) in documentExtensions }
+                imageSelection = ImageSelection(callback, exportMarker, configuredServer?.origin ?: "", documents)
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("image/*").putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/jpeg", "image/png"))
-                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    .setType(if (documents) "*/*" else "image/*")
+                    .putExtra(Intent.EXTRA_MIME_TYPES, if (documents) documentTypes.toTypedArray() else arrayOf("image/jpeg", "image/png"))
+                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, !documents).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 try { startActivityForResult(intent, IMAGE_PICKER) }
-                catch (_: Exception) { imageSelection = null; callback.onReceiveValue(null); toast("系统图片选择器不可用。") }
+                catch (_: Exception) { imageSelection = null; callback.onReceiveValue(null); toast("系统文件选择器不可用。") }
                 return true
             }
             override fun onProgressChanged(view: WebView, value: Int) { progress.progress = value; if (value == 100) progress.visibility = View.GONE }
@@ -536,6 +546,16 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun isSupportedDocument(uri: Uri): Boolean {
+        if (uri.scheme != "content") return false
+        val name = runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull() ?: return false
+        return name.substringAfterLast('.', "").lowercase() in documentExtensions
+    }
+
     @Deprecated("Platform result callback retained to avoid an AndroidX dependency")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
@@ -547,20 +567,20 @@ class MainActivity : Activity() {
                 val clips = data?.clipData
                 if (clips != null) (0 until minOf(clips.itemCount, 4)).map { clips.getItemAt(it).uri } else listOfNotNull(data?.data)
             } else emptyList()
-            val withinLimit = uris.size in 1..3
-            val allImages = uris.all { isSupportedImage(it) }
-            val allowed = withinLimit && allImages
+            val withinLimit = if (pending.documents) uris.size == 1 else uris.size in 1..3
+            val supported = uris.all { if (pending.documents) isSupportedDocument(it) else isSupportedImage(it) }
+            val allowed = withinLimit && supported
             if (allowed) { selectedImageUris.clear(); imageContentOrigin = server?.origin ?: ""; selectedImageUris.addAll(uris.map { it.toString() }) }
             else if (resultCode == RESULT_OK && !binding) {
                 // The page reloaded while the picker was open (a service-worker
                 // update can do it). The selection is still valid to the person who
                 // made it, so say what happened instead of dropping it silently.
-                toast("页面刚刚更新过，请重新点击添加图片。")
+                toast("页面刚刚更新过，请重新选择文件。")
             }
             // Separate the two failures: "too many" and "wrong file type" are
             // different mistakes, and one message for both misleads the user.
-            else if (!withinLimit && uris.isNotEmpty()) toast("一次最多三张图片。")
-            else if (!allImages) toast("只支持 JPEG 或 PNG 图片。")
+            else if (!withinLimit && uris.isNotEmpty()) toast(if (pending.documents) "请每次选择一份学习资料。" else "一次最多三张图片。")
+            else if (!supported) toast(if (pending.documents) "请选择受支持的学习资料格式。" else "只支持 JPEG 或 PNG 图片。")
             pending.callback.onReceiveValue(if (allowed) uris.toTypedArray() else null)
             return
         }

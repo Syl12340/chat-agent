@@ -5,6 +5,8 @@ umask 077
 [ "$(id -u)" = 0 ] || { echo 'Run as root.' >&2; exit 1; }
 release=${1:?release ID required}
 expected=${2:?binary SHA-256 required}
+shell_cgroup=${3:-}
+case "$shell_cgroup" in ''|--enable-shell-cgroup) ;; *) echo 'Invalid installer option.' >&2; exit 1 ;; esac
 case "$release" in ''|*[!a-zA-Z0-9_-]*) echo 'Invalid release ID.' >&2; exit 1 ;; esac
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 printf '%s  %s\n' "$expected" "$here/chat-agent" | sha256sum -c -
@@ -35,6 +37,10 @@ if [ ! -e /etc/chat-agent/chat-agent.env ]; then
 fi
 install -d -o chat-agent -g chat-agent -m 0700 /var/lib/chat-agent
 install -m 0644 "$here/chat-agent.service" /etc/systemd/system/chat-agent.service
+if [ "$shell_cgroup" = --enable-shell-cgroup ]; then
+    install -d -m 0755 /etc/systemd/system/chat-agent.service.d
+    install -m 0644 "$here/chat-agent-shell-cgroup.conf" /etc/systemd/system/chat-agent.service.d/40-shell-cgroup.conf
+fi
 systemd-analyze verify /etc/systemd/system/chat-agent.service
 systemctl daemon-reload
 systemctl enable chat-agent.service

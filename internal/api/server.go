@@ -84,6 +84,10 @@ type Config struct {
 	ImageECNU              imagegen.ECNUConfig
 	ChatModels             []ChatModel
 	ThinkingMaxOutput      int
+	// ContextWindow is the prompt capacity every chat model shares on this
+	// deployment, in tokens. Zero means the deployment does not state one, and
+	// the page shows a token count without a percentage.
+	ContextWindow          int
 	TurnCompletionObserver TurnCompletionObserver
 	OneBot                 OneBotConfig
 	QQOfficial             QQOfficialConfig
@@ -197,6 +201,9 @@ func New(c Config) (*Server, error) {
 	}
 	if c.ThinkingMaxOutput < 0 {
 		return nil, errors.New("thinking output budget cannot be negative (0 uses provider default)")
+	}
+	if c.ContextWindow < 0 || c.ContextWindow > 10_000_000 {
+		return nil, errors.New("context window must be a positive token count, or 0 for unstated")
 	}
 	defaultModel := c.Agent.Model
 	if defaultModel == "" {
@@ -679,7 +686,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 // version is the service version reported by /api/status.
-const version = "0.7.67"
+const version = "0.7.68"
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	model := s.config.Agent.Model

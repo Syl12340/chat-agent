@@ -1,0 +1,146 @@
+//go:build linux
+
+package workspace
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"chat-agent/internal/probe"
+	"chat-agent/internal/sandbox"
+	"chat-agent/internal/webtools"
+)
+
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == sandbox.Marker {
+		policy, argv, err := sandbox.ParseArgs(os.Args[2:])
+		if err == nil {
+			err = sandbox.Run(policy, argv)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "CA_SANDBOX_SETUP:", err)
+			os.Exit(70)
+		}
+	}
+	os.Exit(m.Run())
+}
+
+func TestConfinedShellUsesActualEnvironmentAndPersistsResult(t *testing.T) {
+	if !sandboxReady() {
+		t.Skip("test must run on non-root Linux with the required Landlock ABI")
+	}
+	p, root := open(t)
+	ctx := probe.ToolContext(context.Background(), "shell-session", "test-role", "shell-call", "shell-check")
+	read := func(result string, err error) shellResult {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got shellResult
+		if err := json.Unmarshal([]byte(result), &got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	request := shellRequest{Workspace: "server", Command: `printf test > "$HOME/scratch"; cat "$HOME/scratch"; printf diagnostic >&2; touch protected`, Mode: "read-only"}
+	raw, _ := json.Marshal(request)
+	// Marshal includes zero-valued fields because this fixture calls the handler.
+	out, err := p.shell(ctx, raw)
+	got := read(out.Output, err)
+	if got.Status != "failed" || got.Stdout != "test" || !strings.Contains(got.Stderr, "diagnostic") ||
+		got.ExitCode == nil || *got.ExitCode == 0 {
+		t.Fatalf("unexpected confined result: %+v", got)
+	}
+	if _, err := os.Stat(root + "/protected"); !os.IsNotExist(err) {
+		t.Fatalf("read-only wrote into the workspace: %v", err)
+	}
+	out, err = p.shell(ctx, json.RawMessage(`{"workspace":"server","action":"status","operation_id":"shell-check"}`))
+	if saved := read(out.Output, err); saved.Stdout != got.Stdout || saved.Status != got.Status {
+		t.Fatalf("persisted receipt differs: %+v", saved)
+	}
+	foreign := probe.ToolContext(context.Background(), "another-session", "test-role", "check", "foreign-check")
+	out, err = p.shell(foreign, json.RawMessage(`{"workspace":"server","action":"status","operation_id":"shell-check"}`))
+	if other := read(out.Output, err); other.Status != "outcome_unknown" || other.Stdout != "" {
+		t.Fatalf("a different conversation saw the receipt: %+v", other)
+	}
+	if os.Getenv("CA_SHELL_LIVE_CHECK") == "1" {
+		client, err := webtools.New(webtools.Config{Enabled: true, AllowedHosts: []string{"example.com"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		p.SetWeb(client)
+		args := json.RawMessage(`{"workspace":"server","url":"https://example.com/","path":"input.html"}`)
+		if _, err := p.download(ctx, args); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.download(ctx, args); err == nil || !strings.Contains(err.Error(), "already exists") {
+			t.Fatalf("download replaced the original: %v", err)
+		}
+		ctx = probe.ToolContext(context.Background(), "shell-session", "test-role", "process-input", "shell-process")
+		out, err = p.shell(ctx, json.RawMessage(`{"workspace":"server","command":"grep -o 'Example Domain' input.html | head -1 > report.txt","mode":"workspace-write"}`))
+		if result := read(out.Output, err); result.Status != "succeeded" {
+			t.Fatalf("could not process downloaded input: %+v", result)
+		}
+		shared, err := p.share(ctx, json.RawMessage(`{"workspace":"server","path":"report.txt"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var offer struct {
+			SHA256 string `json:"sha256"`
+		}
+		if err := json.Unmarshal([]byte(shared.Output), &offer); err != nil || offer.SHA256 == "" {
+			t.Fatalf("missing artifact digest: %v", err)
+		}
+		file, _, _, _, err := OpenDownload(root, "report.txt", offer.SHA256)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		body, err := io.ReadAll(file)
+		if err != nil || string(body) != "Example Domain\n" {
+			t.Fatalf("unexpected artifact: %q %v", body, err)
+		}
+	}
+	if os.Getenv("CHAT_SHELL_CGROUP_ROOT") == "" {
+		return
+	}
+	ctx = probe.ToolContext(context.Background(), "shell-session", "test-role", "background-call", "shell-background")
+	out, err = p.shell(ctx, json.RawMessage(`{"workspace":"server","command":"printf ready > background-started; sleep 30","mode":"workspace-write","background":true}`))
+	if started := read(out.Output, err); started.Status != "running" {
+		t.Fatalf("could not start background operation: %+v", started)
+	}
+	started := false
+	for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); {
+		if body, err := os.ReadFile(root + "/background-started"); err == nil && string(body) == "ready" {
+			started = true
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !started {
+		t.Fatal("background runner never reached the confined command")
+	}
+	out, err = p.shell(ctx, json.RawMessage(`{"workspace":"server","action":"cancel","operation_id":"shell-background"}`))
+	if stopping := read(out.Output, err); stopping.Status != "cancel_requested" {
+		t.Fatalf("could not request cancellation: %+v", stopping)
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		out, err = p.shell(ctx, json.RawMessage(`{"workspace":"server","action":"status","operation_id":"shell-background"}`))
+		if terminal := read(out.Output, err); terminal.Status != "running" {
+			if terminal.Status != "canceled" || terminal.ResourceScope != "task_cgroup" {
+				t.Fatalf("unexpected terminal result: %+v", terminal)
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("background shell did not reach its canceled state")
+}

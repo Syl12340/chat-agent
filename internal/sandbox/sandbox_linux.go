@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -49,6 +50,11 @@ const (
 	accessNetConnectTCP = 1 << 1
 
 	prSetNoNewPrivs = 38
+
+	// rlimitProcesses is RLIMIT_NPROC, which the standard syscall package does not
+	// export. It caps how many processes one shell command can fork, so a runaway
+	// loop cannot exhaust the unit's TasksMax and starve the service.
+	rlimitProcesses = 6
 
 	// syscall.O_PATH is not exported by the standard library. It opens a
 	// reference to the path itself, without read permission, which is exactly
@@ -197,17 +203,40 @@ func Run(policy Policy, argv []string) error {
 	// the shell must be the same one that installed both policies.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	if path := os.Getenv(TaskCgroupEnv); path != "" {
+		clean := filepath.Clean(path)
+		if clean != path || !strings.HasPrefix(clean, "/sys/fs/cgroup/") ||
+			!strings.HasPrefix(filepath.Base(clean), "ca-shell-") {
+			return errors.New("invalid task cgroup")
+		}
+		// This helper is trusted until it calls exec. Moving here lets systemd
+		// keep the namespace filter that blocks clone3 on this host.
+		file, err := os.OpenFile(filepath.Join(clean, "cgroup.procs"), os.O_WRONLY, 0)
+		if err != nil {
+			return fmt.Errorf("open task cgroup: %w", err)
+		}
+		_, writeErr := file.WriteString(strconv.Itoa(os.Getpid()) + "\n")
+		if err = errors.Join(writeErr, file.Close()); err != nil {
+			return fmt.Errorf("join task cgroup: %w", err)
+		}
+	}
 	if err := Restrict(policy); err != nil {
 		return err
 	}
 	// These process limits complement the filesystem boundary. They do not make
 	// Landlock a VM, but they stop a normal shell task from leaving giant files,
 	// core dumps or an unbounded descriptor table behind.
+	// The address-space and process caps are what stop one shell command from taking
+	// the whole service down. They stay looser than the service's own ceiling
+	// (MemoryMax=256M, TasksMax=128) because the shell needs room to start a Python or
+	// Node interpreter; the cgroup remains the outer bound for the unit.
 	for resource, limit := range map[int]syscall.Rlimit{
 		syscall.RLIMIT_CORE:   {Cur: 0, Max: 0},
 		syscall.RLIMIT_FSIZE:  {Cur: 32 << 20, Max: 32 << 20},
 		syscall.RLIMIT_NOFILE: {Cur: 64, Max: 64},
 		syscall.RLIMIT_CPU:    {Cur: 15, Max: 15},
+		syscall.RLIMIT_AS:     {Cur: 512 << 20, Max: 512 << 20},
+		rlimitProcesses:       {Cur: 64, Max: 64},
 	} {
 		if err := syscall.Setrlimit(resource, &limit); err != nil {
 			return fmt.Errorf("设置沙箱资源限制失败：%w", err)
@@ -222,6 +251,7 @@ func Run(policy Policy, argv []string) error {
 	if tmp := os.Getenv("TMPDIR"); filepath.IsAbs(tmp) {
 		for _, writable := range policy.Writable {
 			if filepath.Clean(writable) == filepath.Clean(tmp) {
+				env[2] = "HOME=" + filepath.Join(tmp, "home")
 				env = append(env, "TMPDIR="+tmp)
 				break
 			}

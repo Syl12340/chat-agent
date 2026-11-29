@@ -73,8 +73,11 @@ func (s *pageStore) put(session string, page webtools.Page) (string, int) {
 	}
 	for id, entry := range s.pages[session] {
 		if entry.page.URL != "" && entry.page.URL == page.URL {
-			entry.page = page
 			entry.revision++
+			// The observation carries its own identity, so a view read later can name
+			// the version it came from without a second lookup.
+			page.PageID, page.Revision = id, entry.revision
+			entry.page = page
 			s.pages[session][id] = entry
 			return id, entry.revision
 		}
@@ -84,6 +87,7 @@ func (s *pageStore) put(session string, page webtools.Page) (string, int) {
 		return "", 0
 	}
 	id := "p" + hex.EncodeToString(random[:])
+	page.PageID, page.Revision = id, 1
 	s.pages[session][id] = observed{page: page, revision: 1}
 	s.order[session] = append(s.order[session], id)
 	// The oldest page of the same conversation is dropped once the bound is reached,
@@ -102,6 +106,15 @@ func (s *pageStore) get(session, id string) (observed, bool) {
 	defer s.mu.Unlock()
 	entry, ok := s.pages[session][id]
 	return entry, ok
+}
+
+// probeSession is the conversation a page handle belongs to.
+func probeSession(ctx context.Context) string { return probe.ToolSessionID(ctx) }
+
+// citation names the observation a quote came from. It is page-wide; a link or table
+// reference carries the same head plus the local part ("<page>@<revision>.<local>").
+func citation(pageID string, revision int) string {
+	return pageID + "@" + strconv.Itoa(revision)
 }
 
 // ref builds a reference that carries the observation it came from.
@@ -205,9 +218,15 @@ func (p *Plugin) openPage(ctx context.Context, data json.RawMessage) (pluginapi.
 	}
 	return encode(map[string]any{
 		"untrusted":     true,
+		"evidence":      "page_text",
+		"citation":      citation(id, revision),
 		"page_id":       id,
 		"page_revision": revision,
 		"url":           page.URL,
+		"requested_url": page.RequestedURL,
+		"redirects":     page.Redirects,
+		"fragment":      page.Fragment,
+		"observed_at":   page.FetchedAt,
 		"title":         page.Title,
 		"kind":          page.Kind,
 		"parse_quality": page.Parse,
@@ -255,7 +274,16 @@ func (p *Plugin) readPage(ctx context.Context, data json.RawMessage) (pluginapi.
 		return pluginapi.Result{}, err
 	}
 	page := entry.page
-	out := map[string]any{"untrusted": true, "page_id": args.PageID, "page_revision": entry.revision, "url": page.URL, "view": args.View}
+	out := map[string]any{
+		"untrusted":     true,
+		"evidence":      "page_text",
+		"citation":      citation(args.PageID, entry.revision),
+		"page_id":       args.PageID,
+		"page_revision": entry.revision,
+		"url":           page.URL,
+		"observed_at":   page.FetchedAt,
+		"view":          args.View,
+	}
 	switch args.View {
 	case "outline":
 		out["title"] = page.Title
@@ -307,7 +335,7 @@ func (p *Plugin) readPage(ctx context.Context, data json.RawMessage) (pluginapi.
 	case "table":
 		return p.tableFrom(probe.ToolSessionID(ctx), entry, args.PageID, args.Ref, args.Index)
 	case "find":
-		return p.findFrom(entry, args.Query)
+		return p.findFrom(entry, args.PageID, args.Query)
 	default:
 		return pluginapi.Result{}, errors.New("view must be outline, links, content, table or find")
 	}
@@ -383,20 +411,23 @@ func (p *Plugin) tableFrom(session string, entry observed, pageID, ref string, i
 			continue
 		}
 		return encode(map[string]any{
-			"untrusted": true,
-			"page_id":   pageID,
+			"untrusted":     true,
+			"evidence":      "page_text",
+			"citation":      citation(pageID, entry.revision),
+			"page_id":       pageID,
 			"page_revision": entry.revision,
-			"caption":   table.Caption,
-			"rows":      table.Rows,
-			"truncated": entry.page.Truncated,
-			"row_count": len(table.Rows),
+			"observed_at":   entry.page.FetchedAt,
+			"caption":       table.Caption,
+			"rows":          table.Rows,
+			"truncated":     entry.page.Truncated,
+			"row_count":     len(table.Rows),
 		})
 	}
 	return pluginapi.Result{}, errors.New("STALE_REF: 这张表不在该页面当前的内容里了；重新读取该页面")
 }
 
 // findFrom locates a phrase and reports where to read from.
-func (p *Plugin) findFrom(entry observed, query string) (pluginapi.Result, error) {
+func (p *Plugin) findFrom(entry observed, pageID, query string) (pluginapi.Result, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return pluginapi.Result{}, errors.New("query cannot be empty")
@@ -424,7 +455,11 @@ func (p *Plugin) findFrom(entry observed, query string) (pluginapi.Result, error
 	}
 	return encode(map[string]any{
 		"untrusted":     true,
+		"evidence":      "page_text",
+		"citation":      citation(pageID, entry.revision),
+		"page_id":       pageID,
 		"page_revision": entry.revision,
+		"observed_at":   entry.page.FetchedAt,
 		"query":         query,
 		"matches":       hits,
 		"hit_count":     len(hits),
@@ -453,4 +488,3 @@ func (p *Plugin) followRef(ctx context.Context, value string) (pluginapi.Result,
 	}
 	return pluginapi.Result{}, errors.New("STALE_REF: 这个链接不在该页面当前的内容里了；重新读取 view=links")
 }
-

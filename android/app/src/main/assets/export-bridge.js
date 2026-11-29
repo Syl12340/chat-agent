@@ -59,7 +59,7 @@
         version: __CHAT_BRIDGE_VERSION__,
         features: Object.freeze([
           'device.identity', 'device.sign', 'auth', 'preferences',
-          'care', 'voice', 'exports', 'shell', 'files.picker'
+          'care', 'voice', 'exports', 'shell', 'files.picker', 'files.picker.documents'
         ])
       })
     ) });

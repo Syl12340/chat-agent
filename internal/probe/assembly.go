@@ -26,6 +26,7 @@ type StepContext struct {
 	// ContainsURL means the person put an address in what they said this turn, so a
 	// tool that opens one is answering the question rather than guessing at it.
 	ContainsURL bool `json:"contains_url,omitempty"`
+	RecentWeb   bool `json:"recent_web,omitempty"`
 }
 
 // StepState refreshes dynamic reference and the effective-history boundary.
@@ -168,7 +169,7 @@ func (a *Agent) stepContext(number, calls int, allowed bool) StepContext {
 	if a.config.MaxToolCalls > 0 {
 		callsLeft = max(0, a.config.MaxToolCalls-calls)
 	}
-	return StepContext{RoleID: a.config.RoleID, SessionID: a.config.SessionID, Number: number, ResponsesLeft: responsesLeft, CallsLeft: callsLeft, ToolsAllowed: allowed, UsedTools: a.usedToolNames(), Proactive: a.config.Proactive, ContainsURL: a.turnHasURL}
+	return StepContext{RoleID: a.config.RoleID, SessionID: a.config.SessionID, Number: number, ResponsesLeft: responsesLeft, CallsLeft: callsLeft, ToolsAllowed: allowed, UsedTools: a.usedToolNames(), Proactive: a.config.Proactive, ContainsURL: a.turnHasURL, RecentWeb: a.recentWeb}
 }
 
 // mentionsURL reports whether a person put an address in the message.

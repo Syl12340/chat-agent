@@ -97,7 +97,7 @@ func TestWebBoundary(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{kind}}, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
 	})
-	for _, value := range []string{"http://allowed.example/", "https://allowed.example:8443/", "https://user:pass@allowed.example/", "https://not-allowed.example/", "https://127.0.0.1/", "https://allowed.example/#fragment"} {
+	for _, value := range []string{"http://allowed.example/", "https://allowed.example:8443/", "https://user:pass@allowed.example/", "https://not-allowed.example/", "https://127.0.0.1/"} {
 		if _, err := c.Fetch(context.Background(), value); err == nil {
 			t.Fatalf("unsafe URL accepted: %s", value)
 		}
@@ -105,7 +105,19 @@ func TestWebBoundary(t *testing.T) {
 	if calls != 0 {
 		t.Fatal("blocked URL reached transport")
 	}
-	page, err := c.Fetch(context.Background(), "https://allowed.example/page")
+	// A fragment is a position inside a document, not a destination: it must not
+	// reject an otherwise ordinary page, must not be sent, and must be recorded.
+	page, err := c.Fetch(context.Background(), "https://allowed.example/page#section-2")
+	if err != nil {
+		t.Fatalf("a fragment must not reject the page: %v", err)
+	}
+	if page.Fragment != "section-2" {
+		t.Fatalf("fragment not recorded as a locator: %q", page.Fragment)
+	}
+	if page.RequestedURL != "https://allowed.example/page" {
+		t.Fatalf("the request carried the fragment: %q", page.RequestedURL)
+	}
+	page, err = c.Fetch(context.Background(), "https://allowed.example/page")
 	if err != nil || !page.Truncated || len(page.Content) > 12<<10 || strings.Contains(page.Content, "untrusted script") || !strings.Contains(page.Content, "Reference & text") {
 		t.Fatalf("bounded text extraction failed: %v", err)
 	}

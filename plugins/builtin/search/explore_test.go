@@ -26,6 +26,8 @@ func exploreFixture(t *testing.T) (*Plugin, string) {
 <li><a href="/notice">教务公告</a></li>
 </ul>
 </body></html>`), false)
+	page.RequestedURL = page.URL
+	page.FetchedAt = "2026-11-29T12:00:00Z"
 	id, _ := plugin.pages.put("", page)
 	if id == "" {
 		t.Fatal("a page handle should be allocated")
@@ -292,15 +294,15 @@ func TestReadToolSchemaAdmitsEveryView(t *testing.T) {
 	schema := plugin.readTool().Parameters
 	pageRef := id + "@1.0"
 	cases := map[string]string{
-		"outline":     `{"page_id":"` + id + `","view":"outline"}`,
-		"links":       `{"page_id":"` + id + `","view":"links"}`,
+		"outline":      `{"page_id":"` + id + `","view":"outline"}`,
+		"links":        `{"page_id":"` + id + `","view":"links"}`,
 		"links+filter": `{"page_id":"` + id + `","view":"links","filter":"课程"}`,
-		"content":     `{"page_id":"` + id + `","view":"content","offset":0,"limit":400}`,
-		"table+index": `{"page_id":"` + id + `","view":"table","index":0}`,
-		"table+ref":   `{"page_id":"` + id + `","view":"table","ref":"` + pageRef + `"}`,
-		"find":        `{"page_id":"` + id + `","view":"find","query":"导数"}`,
-		"follow":      `{"page_id":"` + id + `","view":"links","ref":"` + pageRef + `"}`,
-		"revision":    `{"page_id":"` + id + `","view":"content","revision":1,"offset":0}`,
+		"content":      `{"page_id":"` + id + `","view":"content","offset":0,"limit":400}`,
+		"table+index":  `{"page_id":"` + id + `","view":"table","index":0}`,
+		"table+ref":    `{"page_id":"` + id + `","view":"table","ref":"` + pageRef + `"}`,
+		"find":         `{"page_id":"` + id + `","view":"find","query":"导数"}`,
+		"follow":       `{"page_id":"` + id + `","view":"links","ref":"` + pageRef + `"}`,
+		"revision":     `{"page_id":"` + id + `","view":"content","revision":1,"offset":0}`,
 	}
 	for name, raw := range cases {
 		if err := probe.ValidateArguments(schema, json.RawMessage(raw)); err != nil {

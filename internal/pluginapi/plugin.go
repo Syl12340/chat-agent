@@ -94,6 +94,8 @@ type TurnFacts struct {
 	Proactive bool
 	// ContainsURL is true when the person put an address in what they said.
 	ContainsURL bool
+	// RecentWeb reports observed activity in a bounded slice of the current conversation.
+	RecentWeb bool
 }
 
 // Tool is one callable capability offered to the model.

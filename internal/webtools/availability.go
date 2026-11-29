@@ -18,9 +18,12 @@ const WebToolPrefix = "web_"
 // like "搜索" would be the keyword rule this design exists to avoid: it looks right
 // until someone says "别搜索，直接告诉我" and the tools appear anyway.
 //
-// web_search is the exception and stays available: it is the only way a turn that
-// starts with "帮我查一下最新的…" can reach the web at all, and once it runs the rest
-// of the group opens on the second fact above.
+// web_search is the exception and has no such condition: it is the only way a turn
+// that starts with "帮我查一下最新的…" can reach the web at all, and once it runs the
+// rest of the group opens on the second fact above. "No condition" is not "always
+// installed": a deployment with no configured search source registers no web_search,
+// and the host may still refuse the conversation. What this function decides is only
+// whether a tool that is installed may be offered at this step.
 func AvailableForTurn(usedTools []string, containsURL bool) bool {
 	if containsURL {
 		return true

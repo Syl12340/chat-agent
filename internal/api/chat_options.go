@@ -20,18 +20,26 @@ type ChatModel struct {
 	Label    string   `json:"label"`
 	Vision   bool     `json:"vision"`
 	Thinking []string `json:"thinking"`
+	// ContextWindow is the provider's advertised prompt capacity in tokens. Zero
+	// means the deployment does not state one: the page then shows how many
+	// tokens the last request carried without a percentage, because a share of a
+	// guessed denominator would look like the measured counts beside it.
+	ContextWindow int `json:"context_window,omitempty"`
 }
 
 func (s *Server) chatModels() []ChatModel {
 	models := s.staticChatModels()
 	seen := make(map[string]bool, len(models))
-	for _, model := range models {
-		seen[model.ID] = true
+	for i := range models {
+		if models[i].ContextWindow == 0 {
+			models[i].ContextWindow = s.config.ContextWindow
+		}
+		seen[models[i].ID] = true
 	}
 	if s.modelConfigs != nil {
 		for _, route := range s.modelConfigs.List() {
 			if !seen[route.ID] {
-				models = append(models, ChatModel{ID: route.ID, Label: route.Label, Vision: route.Vision, Thinking: route.Thinking})
+				models = append(models, ChatModel{ID: route.ID, Label: route.Label, Vision: route.Vision, Thinking: route.Thinking, ContextWindow: s.config.ContextWindow})
 				seen[route.ID] = true
 			}
 		}
@@ -46,16 +54,19 @@ func (s *Server) staticChatModels() []ChatModel {
 	} else {
 		u, _ := url.Parse(s.config.Agent.BaseURL)
 		if u != nil && u.Scheme == "https" && strings.EqualFold(u.Host, "chat.ecnu.edu.cn") && strings.TrimRight(u.Path, "/") == "/open/api/v1" {
-			models = []ChatModel{{"ecnu-max", "ECNU Max", true, []string{"off", "medium", "high", "ultra"}}, {"ecnu-plus", "ECNU Plus", true, []string{"off", "medium", "high", "ultra"}}}
+			models = []ChatModel{
+				{ID: "ecnu-max", Label: "ECNU Max", ContextWindow: 512000, Vision: true, Thinking: []string{"off", "medium", "high", "ultra"}},
+				{ID: "ecnu-plus", Label: "ECNU Plus", ContextWindow: 256000, Vision: true, Thinking: []string{"off", "medium", "high", "ultra"}},
+			}
 			if id := s.config.Agent.Model; id != "" && id != "ecnu-max" && id != "ecnu-plus" {
-				models = append(models, ChatModel{id, id, false, []string{"off"}})
+				models = append(models, ChatModel{ID: id, Label: id, Thinking: []string{"off"}})
 			}
 		} else {
 			id := s.config.Agent.Model
 			if id == "" {
 				id = "demo"
 			}
-			models = []ChatModel{{id, id, false, []string{"off"}}}
+			models = []ChatModel{{ID: id, Label: id, Thinking: []string{"off"}}}
 		}
 	}
 	return models
@@ -162,7 +173,7 @@ func validChatModels(models []ChatModel, defaultModel string) bool {
 	seen := map[string]bool{}
 	found := false
 	for _, model := range models {
-		if strings.TrimSpace(model.ID) == "" || len(model.ID) > 128 || seen[model.ID] || len(model.Label) > 128 || len(model.Thinking) == 0 || len(model.Thinking) > 4 {
+		if strings.TrimSpace(model.ID) == "" || len(model.ID) > 128 || seen[model.ID] || len(model.Label) > 128 || len(model.Thinking) == 0 || len(model.Thinking) > 4 || model.ContextWindow < 0 || model.ContextWindow > 10_000_000 {
 			return false
 		}
 		seen[model.ID] = true

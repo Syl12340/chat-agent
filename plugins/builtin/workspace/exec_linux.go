@@ -5,6 +5,7 @@ package workspace
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"runtime"
@@ -36,9 +37,11 @@ func openText(root *os.Root, path string) (*os.File, error) {
 type cappedOutput struct {
 	limit int
 	buf   []byte
+	total int
 }
 
 func (b *cappedOutput) Write(p []byte) (int, error) {
+	b.total += len(p)
 	room := b.limit - len(b.buf)
 	if room > 0 {
 		b.buf = append(b.buf, p[:min(len(p), room)]...)
@@ -83,29 +86,26 @@ func runAction(ctx context.Context, dir string, argv []string) (string, string) 
 // capability useful, and the boundary is the filesystem policy, not the
 // characters in the string. If confinement is unavailable the command does not
 // run at all -- an unconfined shell would be a different product.
-func runShell(ctx context.Context, root, dir, command, mode string) (string, string, error) {
-	// The unrestricted level is the one the person approved for this single call.
-	// It runs as the service account with no Landlock, no seccomp and no socket
-	// ban; that account is what remains as a boundary, which is why this level is
-	// never a default and never survives to a second call.
-	if mode == "danger-full-access" {
-		return runOpen(ctx, dir, command)
-	}
+func runShell(ctx context.Context, root, dir, command, mode, input string, strong bool) (shellResult, error) {
 	if !sandboxReady() {
-		return "", "SANDBOX_UNAVAILABLE", nil
+		return unavailableShell(), nil
 	}
 	self, err := os.Executable()
 	if err != nil {
-		return "", "SANDBOX_UNAVAILABLE", err
+		return unavailableShell(), err
 	}
 	// A private scratch directory is the only write sink in read-only mode. The
 	// exact directory, not all of /tmp, is admitted to Landlock and is removed
 	// after the command exits.
 	tmp, err := os.MkdirTemp("", "chat-agent-sandbox-")
 	if err != nil {
-		return "", "SANDBOX_UNAVAILABLE", err
+		return unavailableShell(), err
 	}
 	defer os.RemoveAll(tmp)
+	home := tmp + "/home"
+	if err := os.Mkdir(home, 0700); err != nil {
+		return unavailableShell(), err
+	}
 	argv := []string{self, sandbox.Marker}
 	for _, path := range readOnlyPaths {
 		// Minimal distributions do not always have /sbin or /lib64. Missing
@@ -116,21 +116,38 @@ func runShell(ctx context.Context, root, dir, command, mode string) (string, str
 		}
 	}
 	argv = append(argv, "--ro", root)
+	if input != "" {
+		argv = append(argv, "--ro", input)
+	}
 	// /dev/null is a write sink that every shell expects; writing existing device
 	// files has to work even though nothing under /dev may be created.
 	argv = append(argv, "--rwfile", "/dev/null", "--rw", tmp)
 	if mode == "workspace-write" {
 		argv = append(argv, "--rw", root)
 	} else if mode != "read-only" {
-		return "", "SANDBOX_UNAVAILABLE", errors.New("unsupported sandbox mode")
+		return unavailableShell(), errors.New("unsupported sandbox mode")
 	}
-	argv = append(argv, "--no-network", "--", "/bin/sh", "-c", command)
+	argv = append(argv, "--no-network", "--", shellExecutable, "-c", command)
 
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = dir
-	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/local/bin", "LANG=C.UTF-8", "HOME=/nonexistent", "TMPDIR=" + tmp}
+	cmd.Env = []string{"PATH=" + shellPATH, "LANG=C.UTF-8", "HOME=" + home, "TMPDIR=" + tmp}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
+	group, err := newShellGroup()
+	if err != nil {
+		return unavailableShell(), err
+	}
+	if strong && group == nil {
+		return unavailableShell(), errors.New("background shell requires a configured task cgroup")
+	}
+	if group != nil {
+		defer group.close()
+		cmd.Env = append(cmd.Env, sandbox.TaskCgroupEnv+"="+group.path)
+	}
 	cmd.Cancel = func() error {
+		if group != nil {
+			_ = group.kill()
+		}
 		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		if errors.Is(err, syscall.ESRCH) {
 			return os.ErrProcessDone
@@ -138,65 +155,40 @@ func runShell(ctx context.Context, root, dir, command, mode string) (string, str
 		return err
 	}
 	cmd.WaitDelay = time.Second
-	var output cappedOutput
-	output.limit = limit
-	cmd.Stdout, cmd.Stderr = &output, &output
+	stdout, stderr := cappedOutput{limit: shellCapture}, cappedOutput{limit: shellCapture}
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	runErr := cmd.Run()
-
-	result := "succeeded"
-	if ctx.Err() != nil {
-		result = "canceled"
+	out := shellResult{Status: "succeeded", Stdout: shellText(stdout.String()), Stderr: shellText(stderr.String()),
+		StdoutBytes: stdout.total, StderrBytes: stderr.total, Truncated: stdout.total > len(stdout.buf) || stderr.total > len(stderr.buf)}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		out.Status = "timed_out"
+	} else if ctx.Err() != nil {
+		out.Status = "canceled"
 	} else if runErr != nil {
-		result = "failed"
+		out.Status = "failed"
 	}
-	// A confinement failure must be named as such rather than reported as a
-	// command that happened to fail.
 	var exitErr *exec.ExitError
-	if errors.As(runErr, &exitErr) && exitErr.ExitCode() == 70 {
-		message := strings.ToValidUTF8(output.String(), "\uFFFD")
-		if message != "" {
-			return message, "SANDBOX_UNAVAILABLE", nil
+	switch {
+	case errors.As(runErr, &exitErr):
+		if code := exitErr.ExitCode(); code >= 0 {
+			out.ExitCode = &code
 		}
-		return "", "SANDBOX_UNAVAILABLE", nil
+	case runErr == nil:
+		zero := 0
+		out.ExitCode = &zero
+	case cmd.Process == nil && ctx.Err() == nil:
+		return unavailableShell(), fmt.Errorf("start confined shell: %w", runErr)
 	}
-	return strings.ToValidUTF8(output.String(), "\uFFFD"), result, nil
+	if strings.HasPrefix(out.Stderr, "CA_SANDBOX_SETUP: ") && exitErr != nil && exitErr.ExitCode() == 70 {
+		out.Status = "SANDBOX_UNAVAILABLE"
+	}
+	if group != nil {
+		out.ResourceScope = "task_cgroup"
+	} else {
+		out.ResourceScope = "process_limits_and_service_cgroup"
+	}
+	return out, nil
 }
 
 // sandboxStatus describes the enforcement available to this plugin.
 func sandboxStatus() string { return sandbox.Describe() }
-
-// runOpen runs one command with no confinement at all.
-//
-// Nothing here is a sandbox: the command reaches the host with the service
-// account's own rights, including sockets. It exists only for a call the person
-// explicitly approved after seeing why the confined levels were not enough, so it
-// still gets the parts that are about hygiene rather than confinement: its own
-// process group, killed as a group on cancel, a capped output buffer, and a parent
-// that takes it down if the service dies.
-func runOpen(ctx context.Context, dir, command string) (string, string, error) {
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
-	cmd.Dir = dir
-	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin", "LANG=C.UTF-8", "HOME=/nonexistent"}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
-	cmd.Cancel = func() error {
-		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		if errors.Is(err, syscall.ESRCH) {
-			return os.ErrProcessDone
-		}
-		return err
-	}
-	cmd.WaitDelay = time.Second
-	var output cappedOutput
-	output.limit = limit
-	cmd.Stdout, cmd.Stderr = &output, &output
-	runErr := cmd.Run()
-	status := "succeeded"
-	if ctx.Err() != nil {
-		status = "canceled"
-	} else if runErr != nil {
-		status = "failed"
-	}
-	return strings.ToValidUTF8(output.String(), "\uFFFD"), status, nil
-}
-
-var _ = time.Second

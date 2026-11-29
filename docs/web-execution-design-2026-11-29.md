@@ -1,6 +1,14 @@
 # CA 统一沙箱与双端网页执行：DSH 实施方案
 
-日期：2026-11-29，同日修订为统一沙箱架构。初次源码评估基线为 `723845a`，本次修订时 HEAD 已为 `d53dc70`；第 2 节保留初次网页实现观察，接手时按最新源码校正。本文只修改设计与接手说明，不覆盖其他工作。
+日期：2026-11-29，同日按 `b54b130` / 0.7.58 交付更新。初始基线为 `723845a`，统一沙箱修订基线为 `d53dc70`；第 2 节现已按最新源码校正。本文只修改设计与接手说明，不覆盖其他工作。
+
+## 0. 已交付与待实施边界
+
+0.7.65 更新：本文下方 0.7.58 的 schema/EOF 缺陷已修复，能力目录与每步 48 上限已分离；下一步为能力动态载入、实际工具使用和浏览器隔离。最新状态见 [会话与 Harness 决策](session-durability-decisions-0.7.65.md)，不重复修复已完成事项。
+
+当前已实现静态页面对象和 revision，以及 v1 `web_exec(url, command, mode)`：宿主按公开 HTTPS 策略下载，命令在现有禁网沙盒中处理 `{page}` 临时文件，结束清理。这验证了网页抓取与 shell 复用的一条路径，尚不是下文拟议的网页 JS SDK、持久网页会话或 Playwright 浏览器。
+
+合并 follow/table/find 后，handler 已有分支，但 `web_read` 公开 schema 未同步；正文 EOF 还有越界路径。先完成这两个正确性修复。embedding/多模态 rerank 无消费者、工具目录总数上限和队列恢复边界见 [0.7.58 进展](project-update-0.7.58.md)。本节状态优先于后文的目标接口描述。
 
 ## 1. 目标与架构决定
 
@@ -10,7 +18,7 @@
 
 Go Core 继续拥有 Harness、授权、任务和结算。沙箱管理器在现有能力上抽取，负责调度与强制执行策略；JavaScript/浏览器 worker 是其管理的执行组件，不另设网页专用调度、身份或结算系统。桌面本地 Core 使用本机网络，服务器 Core 使用服务器网络；两端采用同一协议和权限语义。电脑本地使用不依赖云端绑定。
 
-这是待实施方案，不代表已安装浏览器、验证服务器出口或确认两端网络均可用。本轮没有访问生产配置、登录网站或执行真实模型任务。
+这是目标架构，已有范围见第 0 节。用户报告服务器静态抓取与禁网处理实测成功；本轮仅核对源码，没有远程复验，不代表已安装浏览器或确认两端动态网络均可用。
 
 ### 可借鉴 GPT 的内容与边界
 
@@ -20,15 +28,15 @@ ChatGPT 搜索公开说明支持查询改写、根据结果继续搜索以及来
 
 ## 2. 当前代码需要改变什么
 
-| 当前实现 | 已读到的限制 | 改造要求 |
+| 当前实现 | 本次核对的状态 | 下一步要求 |
 | --- | --- | --- |
-| `internal/webtools/search.go` | 正则匹配 Bing `b_algo`、`h2/a` 结构 | 引擎适配器分离；DOM 解析；区分结果为空、结构变化、验证码与错误页 |
-| `internal/webtools/client.go` | 一律拒绝跳转；HTTPS 443；响应 256 KiB，正文 12 KiB；去标签后丢失结构 | 保留 HTTPS 出站边界；逐跳验证重定向；正文分页、元素和来源可继续查询 |
-| 同一 Client | 多类网络问题合并成笼统错误，主要配置一个引擎 | 分阶段错误、可观测出口、单来源降级与有界重试；不静默切换付费来源 |
-| `plugins/builtin/search` | 只有 query/url；“只能先搜裸词”等策略写死在指引 | 提供组合操作和实际能力说明，允许模型保留限定词、按来源修正查询 |
-| `internal/localsearch` | 仍有旧 Bing RSS 包装实现和旧部署说明 | 实施前核实实际调用路径；统一到公开搜索 HTML 的适配器，不把旧说明当现网配置 |
-| `internal/localagent` | 当前远端命令是固定 action；待执行任务包含内存状态 | 不假定它已经支持网页会话或任意脚本；扩展协商、持久派发和结果查回 |
-| `internal/sandbox` | 非 Linux 明确返回不可用；现有 Linux shell 策略禁止网络 socket | 网页执行采用独立策略与 broker，不能给旧 shell 简单解除网络限制 |
+| `internal/webtools/page.go` | 已有结构化页面、标题/链接/表格和解析质量 | 保留静态解析，扩展快照持久性及动态后端，不重新做一套对象 |
+| `internal/webtools/failure.go` | 已有 stage/code/retryable 等结构化错误 | 贯穿工具、SDK 与 UI，不能继续按“无分类错误”规划 |
+| `plugins/builtin/search/explore.go` | 内存页面句柄与 revision 已有；table/find/follow 的 schema/提示不同步，content EOF 越界 | 先修真实模型入口和 EOF；旧引用拒绝规则继续保留 |
+| `plugins/builtin/workspace/plugin.go` | `web_exec` 已通过宿主抓取复用现有 shell 沙盒 | 保留 v1；接统一回执/成果和未来脚本适配，按真实后端宣布能力 |
+| `internal/probe/registry.go` | 48 上限仍作用于完整注册目录 | 分离全目录与每步 ToolSet，避免每新增插件都威胁聊天组装 |
+| 出站与双端执行 | 当前公开 HTTPS 边界继续有效；完整动态浏览和远程网页协议未交付 | 逐跳/子资源校验、真实执行端协商、持久查询；旧文档不替代运行配置 |
+| `internal/sandbox` | Linux shell 禁网；非 Linux 后端不应当作已支持 | 网页执行采用独立策略与 broker，不能给旧 shell 简单解除网络限制 |
 
 上表是源码限制，不是线上故障比例诊断。首个实施步骤是记录真实失败所属层，不能预先把所有问题归为 Bing、DNS 或模型不会搜索。
 
@@ -149,9 +157,19 @@ LLM 可以写程序，但程序不直接拥有 Node 的 `process`、`require`、
 
 BrowserContext 隔离 Cookie/站点状态，但不是操作系统安全边界。Playwright 官方也区分可信测试和不可信网页的运行配置，不能照搬默认 root 测试容器作为生产浏览器沙盒。[BrowserContext](https://playwright.dev/docs/browser-contexts)、[运行配置](https://playwright.dev/docs/docker)。
 
+### 4.5 当前服务器 AppArmor 约束的处理方向
+
+用户报告当前 host 阻止非特权 user namespace，原 netns+veth 路径未能工作。推荐先检查拒绝日志、服务权限、内核与 systemd 实际能力，再评估系统服务预建固定 network namespace，由低权限浏览器服务加入。特权初始化只接受管理员配置，不接受模型脚本；运行期 worker 不获得 CAP_SYS_ADMIN，也不修改全局 AppArmor 策略。
+
+系统管理的网络空间与 Chromium 内部 sandbox 是两个问题：即使前者可用，后者也要单独验证。若需 AppArmor profile，限定为 root 拥有且 agent 不可写的已固定浏览器路径与所需权限；不允许可写目录通配，不使用 `--no-sandbox`。网络空间只连接受控出口并阻断直接 DNS/UDP/旁路，单靠 Playwright route 或代理参数不构成强制边界。
+
+systemd 支持 `NetworkNamespacePath=` 加入预建 namespace，但它是否适用于这台 host 尚未验证；不要把 per-user service 与系统服务的 namespace 前提混为一谈。[systemd 官方说明](https://www.freedesktop.org/software/systemd/man/255/systemd.exec.html)、[Chromium 的 AppArmor 限制说明](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md)。
+
+QuickJS 静态 SDK 可独立推进。浏览器边界无法建立时明确保留静态能力，未来接获准的独立隔离执行端；显示真实网络位置，不冒充当前服务器出口。系统策略改动先形成具体配置、影响和回退再按授权实施，本轮仅修订方案。
+
 ## 5. 模型接口与网页对象
 
-以下均为拟议接口。沿用 CA 现有 request、operation 和 job 标识，由宿主生成/注入；模型不能自报用户身份、已批准状态或权限等级。
+以下为拟议 v2 接口；线上 v1 为 `url/command/mode`。两者通过协议版本/能力协商与兼容适配区分，未完成任务保留原调用快照；不能静默改变同名工具 schema，也不必把两个版本同时加入每步工具集。沿用 CA 现有 request、operation 和 job 标识，由宿主生成/注入；模型不能自报用户身份、已批准状态或权限等级。
 
 主工具 `web_exec` 输入：`code`、可选 JSON `input`、可选 `session_id`、`target`、可选 `endpoint_id`。宿主注入当前 Task、执行作用域、工作区及授权引用，不能让模型通过任意 task ID 接入别人的工作区。请求经统一沙箱管理器调度 web 适配器。短脚本同步返回；长脚本返回统一 operation/job 引用，用与 shell 相同的状态/取消入口查询。返回信封至少包含协议版本、session/endpoint/operation ID、状态、输出引用、来源、成果、错误与剩余预算；失败时也保留已完成动作和部分成果。
 
@@ -277,14 +295,14 @@ emit(await artifacts.save({ name: "results.json", data: result }));
 | --- | --- | --- |
 | 统一沙箱管理 | 复用 `internal/sandbox` 平台后端，按依赖抽取执行协调层 | 统一执行上下文、策略、任务预算、租约、工作区和各适配器生命周期 |
 | 网页领域/出站 | `internal/webtools`，必要时抽 `internal/webexec` | 统一请求、结构解析、会话、错误与来源 |
-| 模型工具 | `plugins/builtin/search`、`internal/pluginapi` | `web_exec` 和兼容入口，同一能力目录与宿主授权 |
+| 模型工具 | `plugins/builtin/search`、`plugins/builtin/workspace`、`internal/pluginapi` | 保留现有 web_exec 所在工作区插件的兼容入口，未来适配同一能力目录与宿主授权 |
 | guest/broker | 由统一管理器托管的 worker 包与平台启动器 | 锁定 Node/QuickJS/Playwright/Chromium，受控 SDK，执行统一取消与清理 |
 | 两端启动 | `cmd/server` 桌面/服务器启动分支、平台适配器 | 本机自动发现/启动；服务器 systemd；健康与能力探针 |
 | 远程执行 | `internal/localagent`、`internal/api/local_agent.go` 的协议演进 | 设备能力协商、可撤销执行身份、持久派发、查回与成果传输 |
 | 任务与结算 | `internal/turns`、`internal/runlog`、既有 job 接口 | shell/web 共用操作身份、恢复、不可重放状态及成果；不新增网页专用权威台账 |
 | 展示与下载 | 现有工具卡、工作台、Artifact API、Kotlin 文件桥 | 执行位置、观察记录、引用和成果，无重复管理菜单 |
 
-实施顺序按依赖组织，不另排版本：先沿现有 shell/job 路径抽取最小共用执行契约并保持兼容 → 接入静态网页对象和错误分类 → web 适配器中的 guest/broker → 两个平台动态浏览与强制出口 → shell/web 文件协作、远程续接及统一 UI。现有 job 服务缺少持久性时，在共用层补齐一次；不先为 web 实现一套再迁移。避免等待全项目抽象重构，先让 shell 与 web 两个真实消费者验证接口。静态读取能够先交付，但整项完成必须覆盖本机与服务器动态能力。
+实施顺序按依赖组织，不另排版本：修复现有工具 schema/EOF/失败终态 → 项目 3 分离能力目录与每步工具集 → 沿现有 shell/web 路径抽取最小共用执行契约，复用已有静态页面与错误分类 → guest/broker 接静态 SDK → 验证服务器隔离候选及两端动态后端 → 完善文件成果、远程续接与统一 UI。现有 job 服务缺少持久性时，在共用层补齐一次；不先为 web 实现一套再迁移。UI 按 [交互专项](ui-interaction-design-0.7.58.md) 接入已可用能力，不等待全部浏览器后端。静态读取已经有首版，整项动态完成仍须覆盖两端。
 
 启动时分开探测“进程在线、策略生效、HTTP 可用、浏览器可用、搜索来源可用”；health 不应每次触发真实搜索。两端从同一发布清单安装依赖，首次初始化不能要求用户手工拼 Node 命令。服务器不新增公网端口；本机端口只监听回环或使用受 ACL 保护的 IPC。管理员权限/系统策略初始化若必需，应集中说明，不能静默关闭安全策略使探针通过。
 
@@ -292,7 +310,7 @@ emit(await artifacts.save({ name: "results.json", data: result }));
 
 ## 10. 最小合并验收与交接
 
-代码验证以可控 fixture 为主，测试目标是协议/网络边界/恢复，而不是断言某个搜索引擎永远在线：
+代码验证以可控 fixture 为主，测试目标是协议/网络边界/恢复，而不是断言某个搜索引擎永远在线。先通过真实 ToolRegistry/ToolSet/executor 验证合并后的读取视图和 EOF，而不是只直调 handler；沿用已有覆盖，新增测试围绕以下关键场景合并组织：
 
 1. 一个包含主页、相对链接、表格、分页及动态内容的站点夹具，完成 web 观察/下载→shell 清洗→web 核对来源→导出报告；本机和 Linux 后端各走一次同一流程。全程共用 Task/工作区/预算，操作及来源分别可查。
 2. 安全重定向能跟随；跳向私网/保留 IP、DNS 重绑定、浏览器子资源绕行被拒绝。测试 resolver/transport 注入必须仅限测试，生产不能新增全局“允许测试内网”开关。
@@ -306,4 +324,4 @@ emit(await artifacts.save({ name: "results.json", data: result }));
 
 可直接交给 DSH：
 
-> 按本文实现统一沙箱体系中的双端 web_exec。先核对 HEAD、AGENTS.md 和工作区改动，保留他人工作，不启动子代理。沿现有 shell/job 路径抽取共用执行协调层，web_exec 作为适配器接入，任务/授权/预算/取消恢复/成果共用，网页 session 只保存领域状态。让 LLM 在同一任务内自由编排浏览、文件处理和来源核对；共享获准资料目录，不共享 Cookie/凭据或合并网络权限。桌面默认本机网络，云端默认服务器网络，跨端使用同一账户的获准资源。两端都落实 guest/broker/OS 边界，不用裸 Node 或关闭 Chromium sandbox 代替隔离。复用成熟组件并记录许可，以合并场景验证后完成已授权范围的合批推送和服务器/APK 部署；只完成服务器、静态 fetch 或 mock 不算整项完成。
+> 先核对 HEAD、AGENTS.md 和工作区改动，保留他人工作，不启动子代理。按 0.7.58 进展先修 web_read 真实入口、EOF 和失败恢复，随后完成项目 3 的能力目录/每步工具集解耦。保留 v1 web_exec，复用已有静态页面实现受控 SDK，再验证第 4.5 节的隔离候选和两端动态后端。任务/授权/预算/取消恢复/成果统一，网页 session 只保存领域状态；共享获准资料，不共享凭据或合并网络权限。同步按 UI 专项实现可展开过程、稳定手机阅读和来源成果查看。不得用关闭 Chromium sandbox 代替隔离。按实际授权范围合并验证与双端发布；已交付静态能力不重做，未交付动态能力如实保留缺口。

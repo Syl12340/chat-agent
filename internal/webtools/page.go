@@ -29,21 +29,34 @@ const (
 
 // Page is one fetched document, with the structure a next step can use.
 type Page struct {
+	// URL is the address the bytes were actually served from: after redirects, that
+	// is not necessarily the address that was asked for.
 	URL   string `json:"url"`
 	Title string `json:"title,omitempty"`
 	// Content is the readable text, still what most answers quote from.
 	Content   string `json:"content"`
 	Truncated bool   `json:"truncated,omitempty"`
 
+	// RequestedURL is what the caller passed, before redirects. FinalURL is only set
+	// when the two differ, so a citation can name the address it actually read.
+	RequestedURL string `json:"requested_url,omitempty"`
+	// Fragment is the "#part" the address carried. It is a position inside the page,
+	// never a network destination, so it is recorded rather than followed.
+	Fragment string `json:"fragment,omitempty"`
+	// Redirects lists the hops that were followed, as host and path.
+	Redirects []string `json:"redirects,omitempty"`
+	// FetchedAt is when this observation was made, in UTC.
+	FetchedAt string `json:"observed_at,omitempty"`
+
 	// PageID and Revision identify this observation. A reference taken from here
 	// is only valid while the revision matches.
 	PageID   string `json:"page_id,omitempty"`
 	Revision int    `json:"revision,omitempty"`
 
-	Kind     string `json:"kind"`
-	Parse    string `json:"parse_quality"`
-	Bytes    int    `json:"bytes"`
-	TextBytes int   `json:"text_bytes"`
+	Kind      string `json:"kind"`
+	Parse     string `json:"parse_quality"`
+	Bytes     int    `json:"bytes"`
+	TextBytes int    `json:"text_bytes"`
 
 	Headings []Heading `json:"headings,omitempty"`
 	Links    []Link    `json:"links,omitempty"`

@@ -20,23 +20,41 @@ import (
 type Config struct {
 	Enabled      bool
 	AllowedHosts []string
-	// SearchURL is a public search engine results page (HTML), for example
-	// https://cn.bing.com/search . It is read and parsed directly; no wrapper.
+	// SearchURL is one or more public search engine results pages (HTML), for
+	// example https://cn.bing.com/search . Several may be listed, separated by
+	// commas or whitespace: they are the authorized sources a search may fall back
+	// to, in order. They are read and parsed directly; no wrapper sits in between.
 	SearchURL string
 }
 type Resolver interface {
 	LookupIPAddr(context.Context, string) ([]net.IPAddr, error)
 }
+
+// maxSources bounds how many configured result pages one search may walk. A long
+// list would turn one query into a burst of requests against sites that did not ask
+// for it.
+const maxSources = 3
+
+// maxRedirects bounds one request's redirect chain. Together with the client's
+// overall timeout this bounds both the number of hops and the wall-clock time a
+// chain may consume.
+const maxRedirects = 5
+
+// pageLimit is how much of one response body is read. Anything beyond it is cut and
+// reported as truncated rather than silently treated as the whole page.
+const pageLimit = 256 << 10
+
+// searchPageLimit is the same bound for a results page.
+const searchPageLimit = pageLimit
+
 type Client struct {
-	hosts     map[string]bool
+	hosts map[string]bool
+	// searchURL keeps the first configured endpoint for callers that ask for one.
 	searchURL string
-	http      *http.Client
-	resolver  Resolver
-}
-type Result struct {
-	Title   string `json:"title"`
-	URL     string `json:"url"`
-	Snippet string `json:"snippet"`
+	// sources are the configured result pages, in order of preference.
+	sources  []*url.URL
+	http     *http.Client
+	resolver Resolver
 }
 
 var domain = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$`)
@@ -69,10 +87,15 @@ func public(ip net.IP) bool {
 func hostName(value string) bool {
 	return len(value) <= 253 && domain.MatchString(value) && strings.Contains(value, ".") && !strings.Contains(value, "..") && net.ParseIP(value) == nil
 }
+
+// parseURL accepts one page address. A fragment is deliberately not refused: "#part"
+// is a position inside a document, not a network destination, so rejecting the whole
+// request because a link carried one made ordinary pages unreachable. The fragment is
+// stripped before the request and kept as a locator where it is useful.
 func parseURL(value string) (*url.URL, error) {
 	u, err := url.Parse(value)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.Fragment != "" || (u.Port() != "" && u.Port() != "443") {
-		return nil, failure(StagePolicy, CodeInvalidURL, "only HTTPS port 443 URLs without credentials or fragments are allowed")
+	if err != nil || u.Scheme != "https" || u.User != nil || (u.Port() != "" && u.Port() != "443") {
+		return nil, failure(StagePolicy, CodeInvalidURL, "only HTTPS port 443 URLs without credentials are allowed")
 	}
 	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
 	if !hostName(host) {
@@ -80,6 +103,14 @@ func parseURL(value string) (*url.URL, error) {
 	}
 	u.Host = host
 	return u, nil
+}
+
+// withoutFragment returns the same address as a network target, and the fragment it
+// carried as a page-internal locator.
+func withoutFragment(u *url.URL) string {
+	fragment := u.Fragment
+	u.Fragment, u.RawFragment = "", ""
+	return fragment
 }
 
 func New(c Config) (*Client, error) {
@@ -97,33 +128,144 @@ func New(c Config) (*Client, error) {
 		}
 		client.hosts[host] = true
 	}
-	if c.SearchURL != "" {
-		u, err := parseURL(c.SearchURL)
-		if err != nil || u.RawQuery != "" {
+	for _, value := range splitSources(c.SearchURL) {
+		u, err := parseURL(value)
+		if err != nil || u.RawQuery != "" || u.Fragment != "" {
+			// A configured result page is an address to request, so a query string or
+			// a fragment in it is a configuration mistake rather than something to
+			// silently drop: the engine builds the request itself.
 			return nil, errors.New("search engine must be a plain HTTPS results-page URL")
 		}
-		client.searchURL = u.String()
+		client.sources = append(client.sources, u)
+		if len(client.sources) == maxSources {
+			break
+		}
 	}
-	if len(client.hosts) == 0 && client.searchURL == "" {
+	if len(client.sources) > 0 {
+		client.searchURL = client.sources[0].String()
+	}
+	if len(client.hosts) == 0 && len(client.sources) == 0 {
 		return nil, errors.New("enabled web tools require a search engine or allowed hosts")
 	}
 	client.http = client.publicHTTP()
 	return client, nil
 }
 
+// splitSources reads the configured result pages. Commas and whitespace both
+// separate entries, so an operator can list a second authorized source without a
+// code change while a single URL stays exactly what it was.
+func splitSources(value string) []string {
+	fields := strings.FieldsFunc(value, func(r rune) bool {
+		return r == ',' || r == '\n' || r == '\r' || r == '\t' || r == ' '
+	})
+	out := make([]string, 0, len(fields))
+	seen := map[string]bool{}
+	for _, field := range fields {
+		field = strings.TrimSpace(field)
+		if field == "" || seen[field] {
+			continue
+		}
+		seen[field] = true
+		out = append(out, field)
+	}
+	return out
+}
+
+// errRedirectBlocked is the sentinel a non-following client returns. It is kept for
+// the shared helper below, whose callers were built around one fixed address.
+var errRedirectBlocked = errors.New("redirects are not followed by this client")
+
 // NewPublicHTTPClient shares the public-DNS/HTTPS boundary with local search's
-// fixed upstream. The loopback exception above never changes this transport.
-func NewPublicHTTPClient() *http.Client { return (&Client{resolver: net.DefaultResolver}).publicHTTP() }
+// fixed upstream. It deliberately keeps the historical contract of one fixed address:
+// its callers (channel file downloads, the local search upstream) were designed around
+// that, and silently teaching someone else's client to follow redirects is not this
+// package's change to make. The webtools client itself follows bounded public
+// redirects, which is what a page read needs.
+func NewPublicHTTPClient() *http.Client {
+	client := &Client{resolver: net.DefaultResolver}
+	out := client.publicHTTP()
+	out.CheckRedirect = func(*http.Request, []*http.Request) error { return errRedirectBlocked }
+	return out
+}
 
 func (client *Client) publicHTTP() *http.Client {
 	transport := &http.Transport{Proxy: nil, DialContext: client.dial, TLSHandshakeTimeout: 4 * time.Second, ResponseHeaderTimeout: 5 * time.Second, IdleConnTimeout: 30 * time.Second, MaxIdleConns: 4, MaxConnsPerHost: 2, MaxResponseHeaderBytes: 16 << 10}
-	return &http.Client{Transport: transport, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errRedirectBlocked }}
+	// The client timeout bounds a whole chain, redirects included; the per-hop
+	// handshake and header timeouts bound one hop. Neither is a suggestion: a site
+	// that stalls stops the request instead of holding the turn open.
+	return &http.Client{Transport: transport, Timeout: 8 * time.Second, CheckRedirect: client.checkRedirect}
 }
 
-// errRedirectBlocked is the sentinel the redirect policy returns; the request path
-// turns it into a named failure so a caller can tell "the page moved" from "the
-// address is unsafe".
-var errRedirectBlocked = errors.New("redirects are disabled")
+// requestPolicy is what one request is allowed to reach. It travels in the context so
+// the redirect policy can apply the same rule to every hop that applied to the first.
+type requestPolicy struct {
+	// allowlist says the fetch allowlist governs this request's destinations. It is
+	// false for a search request: where an engine's own results page redirects is
+	// transport, while the allowlist answers "which pages may the model read".
+	allowlist bool
+	// hops records the redirect chain, so an observation can say where it ended up.
+	hops *[]string
+}
+
+type policyKey struct{}
+
+func withRequestPolicy(ctx context.Context, policy *requestPolicy) context.Context {
+	return context.WithValue(ctx, policyKey{}, policy)
+}
+
+func policyFrom(ctx context.Context) *requestPolicy {
+	if value, ok := ctx.Value(policyKey{}).(*requestPolicy); ok {
+		return value
+	}
+	return &requestPolicy{allowlist: true}
+}
+
+// checkRedirect is the per-hop boundary: every redirect is a new destination and is
+// checked as one. The dialer then re-resolves that hop's host and refuses private or
+// reserved addresses, so a public name that moves to an internal address is caught
+// even when the first site was fine.
+func (client *Client) checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) > maxRedirects {
+		return &Failure{Stage: StagePolicy, Code: CodeRedirectBlocked, Message: "the page redirected more than 5 times, which is treated as a loop", Host: req.URL.Hostname()}
+	}
+	target, err := parseURL(req.URL.String())
+	if err != nil {
+		// Redirecting away from HTTPS is not a navigation this tool follows: the
+		// policy that makes every other request HTTPS-only would otherwise be one
+		// Location header away from being optional.
+		return &Failure{Stage: StagePolicy, Code: CodeRedirectBlocked, Message: "the page redirects to an address this tool does not follow (only public HTTPS on port 443)", Host: req.URL.Hostname()}
+	}
+	policy := policyFrom(req.Context())
+	if policy.allowlist && len(client.hosts) > 0 && !client.hosts[target.Hostname()] {
+		return &Failure{Stage: StagePolicy, Code: CodeRedirectBlocked, Message: "the page redirects to a host outside the fetch allowlist", Host: target.Hostname()}
+	}
+	// A fragment on a redirect target is a position in the next document: it is not a
+	// destination and must not be sent as one.
+	req.URL.Fragment, req.URL.RawFragment = "", ""
+	// A redirect to another site must not carry the previous site's credentials.
+	// net/http already drops the well-known ones, and this makes that explicit
+	// instead of depending on it.
+	previous := via[len(via)-1]
+	if !sameSite(previous.URL.Hostname(), target.Hostname()) {
+		req.Header.Del("Authorization")
+		req.Header.Del("Cookie")
+		req.Header.Del("Proxy-Authorization")
+	}
+	req.Host = ""
+	if policy.hops != nil {
+		*policy.hops = append(*policy.hops, target.Hostname()+target.EscapedPath())
+	}
+	return nil
+}
+
+// sameSite reports two hosts that are the same site for credential purposes.
+func sameSite(a, b string) bool {
+	a, b = strings.ToLower(a), strings.ToLower(b)
+	if a == b {
+		return true
+	}
+	return strings.HasSuffix(a, "."+b) || strings.HasSuffix(b, "."+a)
+}
 
 func (c *Client) dial(ctx context.Context, network, address string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
@@ -151,57 +293,116 @@ func (c *Client) dial(ctx context.Context, network, address string) (net.Conn, e
 	}
 	return nil, &Failure{Stage: StageTransport, Code: CodeConnectTimeout, Message: "could not open a connection to the site", Retryable: true, Host: host}
 }
-func (c *Client) FetchEnabled() bool  { return c != nil && (len(c.hosts) > 0 || c.searchURL != "") }
-func (c *Client) SearchEnabled() bool { return c != nil && c.searchURL != "" }
-func (c *Client) read(ctx context.Context, u *url.URL, key string) ([]byte, string, bool, error) {
-	return c.readAs(ctx, u, key, "ChatAgent/0.3")
+func (c *Client) FetchEnabled() bool  { return c != nil && (len(c.hosts) > 0 || len(c.sources) > 0) }
+func (c *Client) SearchEnabled() bool { return c != nil && len(c.sources) > 0 }
+
+// sourceHosts names the configured search sources, in order.
+func (c *Client) sourceHosts() []string {
+	if c == nil {
+		return nil
+	}
+	out := make([]string, 0, len(c.sources))
+	for _, source := range c.sources {
+		out = append(out, source.Hostname())
+	}
+	return out
 }
 
-func (c *Client) readAs(ctx context.Context, u *url.URL, key, agent string) ([]byte, string, bool, error) {
+// response is one completed request: the bytes, what kind they are, and where they
+// actually came from once redirects were followed.
+type response struct {
+	Body      []byte
+	Kind      string
+	Truncated bool
+	// FinalURL is the address the body was served from, after the redirect chain.
+	FinalURL *url.URL
+	// Hops records each redirect destination, as host and path.
+	Hops []string
+}
+
+func (r response) finalURL() *url.URL { return r.FinalURL }
+
+// requestSpec is what one request is: who it claims to be, how much is read, what it
+// says it accepts, and which boundary applies.
+type requestSpec struct {
+	agent  string
+	key    string
+	limit  int64
+	accept string
+	policy *requestPolicy
+}
+
+// get performs one bounded GET. Every request — page, search or download — goes
+// through this path so the boundary cannot be avoided by choosing a different tool.
+func (c *Client) get(ctx context.Context, u *url.URL, spec requestSpec) (response, error) {
+	out := response{}
+	policy := spec.policy
+	if policy == nil {
+		policy = &requestPolicy{allowlist: true}
+	}
+	if policy.hops == nil {
+		policy.hops = &out.Hops
+	}
+	ctx = withRequestPolicy(ctx, policy)
+	if spec.agent == "" {
+		spec.agent = "ChatAgent/0.3"
+	}
+	if spec.accept == "" {
+		spec.accept = "text/plain, text/html, application/json"
+	}
+	if spec.limit <= 0 {
+		spec.limit = pageLimit
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return nil, "", false, errors.New("invalid web request")
+		return out, failure(StagePolicy, CodeInvalidURL, "the address is not a valid request target")
 	}
-	req.Header.Set("User-Agent", agent)
-	req.Header.Set("Accept", "text/plain, text/html, application/json")
-	if agent == browserAgent {
+	req.Header.Set("User-Agent", spec.agent)
+	req.Header.Set("Accept", spec.accept)
+	if spec.agent == browserAgent {
 		req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
 	}
-	if key != "" {
-		req.Header.Set("Authorization", "Bearer "+key)
+	if spec.key != "" {
+		req.Header.Set("Authorization", "Bearer "+spec.key)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, "", false, context.Cause(ctx)
+			return out, context.Cause(ctx)
 		}
-		return nil, "", false, transportFailure(err, u.Hostname())
+		return out, transportFailure(err, u.Hostname())
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return nil, "", false, statusFailure(resp, u.Hostname(), time.Now())
+		return out, statusFailure(resp, u.Hostname(), time.Now())
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, (256<<10)+1))
+	if resp.Request != nil && resp.Request.URL != nil {
+		final := *resp.Request.URL
+		out.FinalURL = &final
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, spec.limit+1))
 	if err != nil {
-		return nil, "", false, &Failure{Stage: StageTransport, Code: CodeConnectTimeout, Message: "the connection broke while reading the page", Retryable: true, Host: u.Hostname()}
+		return out, &Failure{Stage: StageTransport, Code: CodeConnectTimeout, Message: "the connection broke while reading the page", Retryable: true, Host: u.Hostname()}
 	}
-	truncated := len(data) > 256<<10
-	if truncated {
-		data = data[:256<<10]
+	out.Truncated = int64(len(data)) > spec.limit
+	if out.Truncated {
+		data = data[:spec.limit]
 	}
-	return data, strings.ToLower(strings.Split(resp.Header.Get("Content-Type"), ";")[0]), truncated, nil
+	out.Body = data
+	out.Kind = strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
+	return out, nil
 }
 
 // transportFailure names what went wrong before any bytes arrived. The dialer
 // already classifies DNS and destination problems, so those are passed through;
-// what is left is a redirect, a TLS problem, or a timeout.
+// what is left is a boundary refusal, a TLS problem, or a timeout.
 func transportFailure(err error, host string) *Failure {
 	var named *Failure
 	if errors.As(err, &named) {
 		return named
 	}
 	if errors.Is(err, errRedirectBlocked) {
-		return &Failure{Stage: StagePolicy, Code: CodeRedirectBlocked, Message: "the site redirects elsewhere, and redirects are not followed; open the final address instead", Host: host}
+		return &Failure{Stage: StagePolicy, Code: CodeRedirectBlocked, Message: "the site redirects elsewhere, and this client does not follow redirects; open the final address instead", Host: host}
 	}
 	var netErr net.Error
 	timeout := errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout())
@@ -228,6 +429,14 @@ func bounded(text string, n int) string {
 	}
 	return text
 }
+
+// Fetch reads one page and returns it with the structure a next step can use.
+//
+// Redirects are followed, but each hop is re-checked: only public HTTPS on port 443,
+// inside the fetch allowlist when one is configured, at most five hops, and always
+// inside the client timeout. The page carries where it was requested from, where it
+// actually landed, when it was read, and the fragment the address carried — that is
+// what makes a citation point at an observation instead of a guess.
 func (c *Client) Fetch(ctx context.Context, value string) (Page, error) {
 	if !c.FetchEnabled() {
 		return Page{}, failure(StagePolicy, CodePolicyDenied, "web fetch is disabled on this host")
@@ -236,255 +445,60 @@ func (c *Client) Fetch(ctx context.Context, value string) (Page, error) {
 	if err != nil {
 		return Page{}, err
 	}
+	anchor := withoutFragment(u)
 	// An empty allowlist means the whole public HTTPS surface is readable; the
-	// transport still pins DNS, rejects private/reserved addresses and blocks
-	// redirects. A configured list narrows that surface explicitly.
+	// transport still pins DNS and rejects private or reserved addresses. A configured
+	// list narrows that surface explicitly.
 	if len(c.hosts) > 0 && !c.hosts[u.Hostname()] {
 		return Page{}, &Failure{Stage: StagePolicy, Code: CodePolicyDenied, Message: "this host is not in the fetch allowlist", Host: u.Hostname()}
 	}
-	data, kind, truncated, err := c.read(ctx, u, "")
+	response, err := c.get(ctx, u, requestSpec{agent: "ChatAgent/0.3", limit: pageLimit, policy: &requestPolicy{allowlist: true}})
 	if err != nil {
 		return Page{}, err
 	}
-	if kind == "text/html" {
+	observed := u
+	if response.FinalURL != nil {
+		observed = response.FinalURL
+	}
+	stamp := func(page Page) Page {
+		page.RequestedURL = u.String()
+		page.Fragment = anchor
+		page.Redirects = response.Hops
+		page.FetchedAt = time.Now().UTC().Format(time.RFC3339)
+		return page
+	}
+	if response.Kind == "text/html" {
 		// Structure is parsed, not stripped: the headings, links and tables are what
-		// make the next step possible.
-		page := ParsePage(u.String(), data, truncated)
+		// make the next step possible. The base is where the bytes were served from,
+		// or a relative link would resolve against an address that redirected away.
+		page := ParsePage(observed.String(), response.Body, response.Truncated)
 		// A page that asks a human to prove they are one has text, and returning that
 		// text as the article would be a confident lie.
 		if challengePage(page.Title, page.Content) {
-			return Page{}, &Failure{Stage: StageContent, Code: CodeChallengeRequired, Message: "the site returned a verification page instead of the article; a human has to open it, retrying will not help", Host: u.Hostname()}
+			return Page{}, &Failure{Stage: StageContent, Code: CodeChallengeRequired, Message: "the site returned a verification page instead of the article; a human has to open it, retrying will not help", Host: observed.Hostname()}
 		}
 		// An empty shell is what a JavaScript application looks like to a reader that
 		// does not run scripts. Retrying the same fetch cannot change that.
 		if page.Kind == KindEmpty {
-			return Page{}, &Failure{Stage: StageContent, Code: CodeNeedsRender, Message: "the page carries no readable text without running its scripts; this needs a rendering path", Host: u.Hostname()}
+			return Page{}, &Failure{Stage: StageContent, Code: CodeNeedsRender, Message: "the page carries no readable text without running its scripts; this needs a rendering path", Host: observed.Hostname()}
 		}
 		if len(page.Content) > 12<<10 {
 			page.Truncated = true
 			page.Content = bounded(page.Content, 12<<10)
 			page.TextBytes = len(page.Content)
 		}
-		return page, nil
+		return stamp(page), nil
 	}
-	if kind != "text/plain" && kind != "application/json" {
-		return Page{}, &Failure{Stage: StageContent, Code: CodeUnsupportedType, Message: "the address serves " + kind + ", which is not a readable page; a downloadable file needs the document path", Host: u.Hostname()}
+	if response.Kind != "text/plain" && response.Kind != "application/json" {
+		return Page{}, &Failure{Stage: StageContent, Code: CodeUnsupportedType, Message: "the address serves " + response.Kind + ", which is not a readable page; a downloadable file needs the document path", Host: observed.Hostname()}
 	}
-	text := collapseWhitespace(string(data))
+	text := collapseWhitespace(string(response.Body))
+	truncated := response.Truncated
 	if len(text) > 12<<10 {
 		truncated = true
 		text = bounded(text, 12<<10)
 	}
-	return Page{URL: u.String(), Content: text, Truncated: truncated, Kind: KindArticle, Parse: "good", Bytes: len(data), TextBytes: len(text)}, nil
-}
-
-// singleCJK reports a field that is exactly one CJK ideograph. Models sometimes
-// split one unknown term into characters ("大 肥 鱼"); searching that returns
-// per-character dictionary pages instead of the term the user meant.
-func singleCJK(field string) bool {
-	runes := []rune(field)
-	if len(runes) != 1 {
-		return false
-	}
-	c := runes[0]
-	return c >= 0x3400 && c <= 0x4DBF || c >= 0x4E00 && c <= 0x9FFF || c >= 0xF900 && c <= 0xFAFF
-}
-
-// NormalizeQuery collapses whitespace and rejoins a run of spaced single CJK
-// characters, so "大 肥 鱼" and "大肥鱼" reach the upstream as the same term.
-func NormalizeQuery(query string) string {
-	fields := strings.Fields(query)
-	out := make([]string, 0, len(fields))
-	for i := 0; i < len(fields); i++ {
-		if singleCJK(fields[i]) {
-			j := i
-			var merged strings.Builder
-			for j < len(fields) && singleCJK(fields[j]) {
-				merged.WriteString(fields[j])
-				j++
-			}
-			if j-i > 1 {
-				out = append(out, merged.String())
-				i = j - 1
-				continue
-			}
-		}
-		out = append(out, fields[i])
-	}
-	return strings.Join(out, " ")
-}
-
-// SearchQuery validates and repairs a model-supplied query before it reaches
-// the upstream, so a single-character lookup is refused instead of answered.
-func SearchQuery(raw string) (string, error) {
-	query := NormalizeQuery(raw)
-	if query == "" {
-		return "", errors.New("search query is empty")
-	}
-	if len(query) > 1024 {
-		return "", errors.New("search query exceeds 1024 bytes")
-	}
-	if singleCJK(query) {
-		return "", errors.New("search query is a single character; pass the whole term the user mentioned instead of one character at a time")
-	}
-	return query, nil
-}
-
-// hasCJK reports a term containing at least one CJK ideograph.
-func hasCJK(term string) bool {
-	for _, r := range term {
-		if (r >= 0x3400 && r <= 0x4DBF) || (r >= 0x4E00 && r <= 0x9FFF) || (r >= 0xF900 && r <= 0xFAFF) {
-			return true
-		}
-	}
-	return false
-}
-
-// coreTerm is the subject a query is really about: the first field long enough
-// to be a name, preferring CJK because the RSS upstream degrades on those.
-func coreTerm(query string) string {
-	fields := strings.Fields(strings.NewReplacer(`"`, " ", `“`, " ", `”`, " ", `「`, " ", `」`, " ").Replace(NormalizeQuery(query)))
-	first := ""
-	for _, field := range fields {
-		runes := 0
-		for _, r := range field {
-			if (r >= 0x3400 && r <= 0x4DBF) || (r >= 0x4E00 && r <= 0x9FFF) || (r >= 0xF900 && r <= 0xFAFF) {
-				runes++
-			}
-		}
-		if first == "" {
-			first = field
-		}
-		if runes >= 2 {
-			return field
-		}
-	}
-	return first
-}
-
-// matchesCore reports whether any result actually talks about the subject. The
-// upstream happily returns per-character dictionary pages for a multi-term CJK
-// query, and those never contain the term itself.
-func matchesCore(results []Result, core string) bool {
-	if core == "" {
-		return true
-	}
-	for _, result := range results {
-		if strings.Contains(result.Title, core) || strings.Contains(result.Snippet, core) {
-			return true
-		}
-	}
-	return false
-}
-
-func (c *Client) Search(ctx context.Context, query string) ([]Result, error) {
-	if !c.SearchEnabled() {
-		return nil, errors.New("web search is disabled")
-	}
-	query, err := SearchQuery(query)
-	if err != nil {
-		return nil, err
-	}
-	out, err := c.searchOnce(ctx, query)
-	if err != nil {
-		return nil, err
-	}
-	// Extra qualifiers make the RSS endpoint fall back to single-character
-	// matches for CJK subjects. When the subject is missing, retry it alone.
-	// Latin queries keep their qualifiers: the degradation is CJK-specific.
-	core := coreTerm(query)
-	if core != "" && core != query && hasCJK(core) && !matchesCore(out, core) {
-		if retry, retryErr := c.searchOnce(ctx, core); retryErr == nil && matchesCore(retry, core) {
-			return retry, nil
-		}
-	}
-	return out, nil
-}
-
-// SearchSingle performs exactly one engine request. Background discovery uses
-// this instead of the interactive search's optional query-refinement retry.
-func (c *Client) SearchSingle(ctx context.Context, query string) ([]Result, error) {
-	if !c.SearchEnabled() {
-		return nil, errors.New("web search is disabled")
-	}
-	query, err := SearchQuery(query)
-	if err != nil {
-		return nil, err
-	}
-	return c.searchOnce(ctx, query)
-}
-
-// latinQuery reports whether a query is mostly Latin script, which is when asking
-// an engine for its English index is meaningful.
-func latinQuery(query string) bool {
-	latin, other := 0, 0
-	for _, r := range query {
-		switch {
-		case r < 0x250:
-			if r > 0x7F || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
-				latin++
-			}
-		default:
-			other++
-		}
-	}
-	return latin > other
-}
-
-// searchOnce reads the engine's public results page and parses candidates from
-// its HTML. No third-party JSON/RSS wrapper sits in between: what the engine
-// renders is what the model sees.
-func (c *Client) searchOnce(ctx context.Context, query string) ([]Result, error) {
-	u, err := url.Parse(c.searchURL)
-	if err != nil {
-		return nil, failure(StagePolicy, CodePolicyDenied, "the configured search endpoint is not a valid URL")
-	}
-	values := u.Query()
-	values.Set("q", query)
-	values.Set("count", "10")
-	// Bing serves unrelated popular pages to this host unless the English index is
-	// requested explicitly: a query for "Landlock unprivileged access control"
-	// returned Zhihu threads about phone repairs, with zero on-topic result blocks;
-	// with ensearch=1 the same request yielded six. Only ask for it when the query
-	// is Latin, since forcing the English index cannot help a Chinese query and
-	// would only change what the engine pretends to have found.
-	if strings.HasSuffix(strings.ToLower(u.Hostname()), "bing.com") && latinQuery(query) {
-		values.Set("ensearch", "1")
-	}
-	u.RawQuery = values.Encode()
-	data, kind, truncated, err := c.readAs(ctx, u, "", browserAgent)
-	if err != nil {
-		return nil, err
-	}
-	if kind != "text/html" {
-		return nil, &Failure{Stage: StageContent, Code: CodeUnsupportedType, Message: "the search engine returned " + kind + " instead of a results page", Host: u.Hostname()}
-	}
-	if truncated {
-		return nil, &Failure{Stage: StageContent, Code: CodeOutputTruncated, Message: "the results page exceeded the size limit and was cut, so its result blocks cannot be trusted", Host: u.Hostname()}
-	}
-	page := string(data)
-	results := parseResults(page)
-	if len(results) == 0 {
-		// Three unrelated outcomes used to share one message. A person who hits a
-		// wall, a query that honestly found nothing, and an adapter that no longer
-		// matches the engine need different next steps.
-		if challengePage("", page) {
-			return nil, &Failure{Stage: StageParse, Code: CodeChallengeRequired, Message: "the search engine answered with a verification page; a human has to open it and retrying will not help", Host: u.Hostname()}
-		}
-		if noResultsPage(page) {
-			return nil, &Failure{Stage: StageParse, Code: CodeNoResults, Message: "the search engine found nothing for this query; try different or broader words", Host: u.Hostname()}
-		}
-		return nil, &Failure{Stage: StageParse, Code: CodeSearchParseFailed, Message: "the results page no longer matches what this reader can parse, so the engine's markup has changed; this is a tooling problem, not an empty query", Host: u.Hostname()}
-	}
-	if len(results) > 5 {
-		results = results[:5]
-	}
-	return results, nil
-}
-func (c *Client) Close() {
-	if c != nil {
-		c.http.CloseIdleConnections()
-	}
+	return stamp(Page{URL: observed.String(), Content: text, Truncated: truncated, Kind: KindArticle, Parse: "good", Bytes: len(response.Body), TextBytes: len(text)}), nil
 }
 
 // ResultURL only validates a returned link; fetching still requires public DNS
@@ -494,6 +508,7 @@ func ResultURL(value string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	withoutFragment(u)
 	return u.String(), nil
 }
 
@@ -502,8 +517,8 @@ func ResultURL(value string) (string, error) {
 // It exists because the confined shell has no sockets: a task that needs a file
 // from the web must get it through the same egress checks as every other request,
 // not by opening a connection of its own. The address still has to pass the policy
-// that guards a page read - public DNS, no private or reserved destination, no
-// redirect - only the accepted content types and the size differ, because the
+// that guards a page read - public DNS, no private or reserved destination, bounded
+// redirects - only the accepted content types and the size differ, because the
 // caller asked for bytes rather than for something to read.
 func (c *Client) Download(ctx context.Context, value string, maxBytes int64) ([]byte, string, error) {
 	if c == nil || !c.FetchEnabled() {
@@ -513,36 +528,25 @@ func (c *Client) Download(ctx context.Context, value string, maxBytes int64) ([]
 	if err != nil {
 		return nil, "", err
 	}
+	withoutFragment(u)
 	if len(c.hosts) > 0 && !c.hosts[u.Hostname()] {
 		return nil, "", &Failure{Stage: StagePolicy, Code: CodePolicyDenied, Message: "this host is not in the fetch allowlist", Host: u.Hostname()}
 	}
 	if maxBytes <= 0 || maxBytes > 64<<20 {
 		maxBytes = 16 << 20
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	response, err := c.get(ctx, u, requestSpec{agent: browserAgent, limit: maxBytes, accept: "*/*", policy: &requestPolicy{allowlist: true}})
 	if err != nil {
-		return nil, "", failure(StagePolicy, CodeInvalidURL, "the address is not a valid request target")
+		return nil, "", err
 	}
-	req.Header.Set("User-Agent", browserAgent)
-	req.Header.Set("Accept", "*/*")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, "", context.Cause(ctx)
-		}
-		return nil, "", transportFailure(err, u.Hostname())
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return nil, "", statusFailure(resp, u.Hostname(), time.Now())
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
-	if err != nil {
-		return nil, "", &Failure{Stage: StageTransport, Code: CodeConnectTimeout, Message: "the connection broke while downloading", Retryable: true, Host: u.Hostname()}
-	}
-	if int64(len(data)) > maxBytes {
+	if response.Truncated {
 		return nil, "", &Failure{Stage: StageContent, Code: CodeOutputTruncated, Message: "the file is larger than the download limit", Host: u.Hostname()}
 	}
-	kind := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
-	return data, kind, nil
+	return response.Body, response.Kind, nil
+}
+
+func (c *Client) Close() {
+	if c != nil && c.http != nil {
+		c.http.CloseIdleConnections()
+	}
 }
