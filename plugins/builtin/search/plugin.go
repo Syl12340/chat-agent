@@ -53,7 +53,7 @@ func New(client *webtools.Client) pluginapi.Plugin {
 	}
 	if client.FetchEnabled() {
 		capabilities = append(capabilities, CapabilityFetch)
-		tools = append(tools, "web_fetch", "web_open", "web_read")
+		tools = append(tools, "web_fetch", "web_open", "web_read", "web_follow", "web_table", "web_find")
 	}
 	if len(tools) == 0 {
 		return nil

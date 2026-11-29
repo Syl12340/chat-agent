@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -23,7 +24,7 @@ func exploreFixture(t *testing.T) (*Plugin, string) {
 <li><a href="/notice">教务公告</a></li>
 </ul>
 </body></html>`), false)
-	id := plugin.pages.put("", page)
+	id, _ := plugin.pages.put("", page)
 	if id == "" {
 		t.Fatal("a page handle should be allocated")
 	}
@@ -60,9 +61,16 @@ func TestReadPagesAnswersViewsOfOneObservation(t *testing.T) {
 		t.Fatalf("outline lost the headings: %v", outline["headings"])
 	}
 
-	tables := readView(t, plugin, map[string]any{"page_id": id, "view": "tables"})
-	if count, _ := tables["table_count"].(float64); count != 1 {
-		t.Fatalf("table count = %v", tables["table_count"])
+	outlineAgain := readView(t, plugin, map[string]any{"page_id": id, "view": "outline"})
+	if count, _ := outlineAgain["table_count"].(float64); count != 1 {
+		t.Fatalf("table count = %v", outlineAgain["table_count"])
+	}
+	refs, ok := outlineAgain["tables"].([]any)
+	if !ok || len(refs) != 1 {
+		t.Fatalf("outline should list the tables with references: %v", outlineAgain["tables"])
+	}
+	if r, _ := refs[0].(map[string]any)["ref"].(string); r == "" {
+		t.Fatal("a table reference must be issued")
 	}
 
 	links := readView(t, plugin, map[string]any{"page_id": id, "view": "links"})
@@ -118,13 +126,15 @@ func TestUnknownPageHandleIsReported(t *testing.T) {
 // of reading them feels the limit.
 func TestPageStoreDropsTheOldestHandle(t *testing.T) {
 	store := newPageStore()
-	page := webtools.Page{URL: "https://example.edu/", Content: "x", Kind: webtools.KindArticle, Parse: "good"}
-	first := store.put("s", page)
+	// Distinct addresses on purpose: re-opening the same one reuses its handle
+	// instead of adding an entry, which is a different behaviour with its own test.
+	first, _ := store.put("s", webtools.Page{URL: "https://example.edu/0", Content: "x", Kind: webtools.KindArticle, Parse: "good"})
 	if first == "" {
 		t.Fatal("expected a handle")
 	}
 	for i := 0; i < maxPagesPerSession; i++ {
-		if store.put("s", page) == "" {
+		page := webtools.Page{URL: "https://example.edu/" + strconv.Itoa(i+1), Content: "x", Kind: webtools.KindArticle, Parse: "good"}
+		if id, _ := store.put("s", page); id == "" {
 			t.Fatal("expected a handle")
 		}
 	}
@@ -133,5 +143,141 @@ func TestPageStoreDropsTheOldestHandle(t *testing.T) {
 	}
 	if _, ok := store.get("other", first); ok {
 		t.Fatal("pages must not leak between conversations")
+	}
+}
+
+// A reference has to survive being written down and read back, or the model cannot
+// carry one between calls.
+func TestReferenceCarriesItsObservation(t *testing.T) {
+	value := ref("pabc", 3, "link-2")
+	pageID, revision, local, ok := splitRef(value)
+	if !ok || pageID != "pabc" || revision != 3 || local != "link-2" {
+		t.Fatalf("splitRef(%q) = %q/%d/%q ok=%v", value, pageID, revision, local, ok)
+	}
+	for _, bad := range []string{"", "pabc", "pabc@", "pabc@0.x", "pabc@x.y", "p@2.z", "pabc@2"} {
+		if _, _, _, ok := splitRef(bad); ok {
+			t.Fatalf("%q should not parse as a reference", bad)
+		}
+	}
+}
+
+// Re-opening the same address keeps the handle and bumps the revision. Two entries
+// for one address would let a reference to the old observation resolve against new
+// content.
+func TestReopeningAnAddressBumpsTheRevision(t *testing.T) {
+	store := newPageStore()
+	first := webtools.Page{URL: "https://example.edu/a", Content: "first", Kind: webtools.KindArticle}
+	id, revision := store.put("s", first)
+	if id == "" || revision != 1 {
+		t.Fatalf("first put = %q rev %d", id, revision)
+	}
+	second := webtools.Page{URL: "https://example.edu/a", Content: "second", Kind: webtools.KindArticle}
+	againID, againRevision := store.put("s", second)
+	if againID != id {
+		t.Fatalf("the same address got a new handle %q, want %q", againID, id)
+	}
+	if againRevision != 2 {
+		t.Fatalf("revision = %d, want 2", againRevision)
+	}
+	entry, _ := store.get("s", id)
+	if entry.page.Content != "second" {
+		t.Fatalf("the store still holds the old body: %q", entry.page.Content)
+	}
+}
+
+// A caller that assumed an older revision must be told, not answered from content
+// it never saw.
+func TestStaleRevisionIsRefused(t *testing.T) {
+	plugin, id := exploreFixture(t)
+	if _, err := plugin.pageFor("", id, 1); err != nil {
+		t.Fatalf("the current revision should be readable: %v", err)
+	}
+	_, err := plugin.pageFor("", id, 2)
+	if err == nil {
+		t.Fatal("a newer revision must not be readable")
+	}
+	if !strings.Contains(err.Error(), "STALE_REF") {
+		t.Fatalf("the refusal should name STALE_REF, got %v", err)
+	}
+	// Omitting the revision means "whatever is current", which stays allowed.
+	if _, err := plugin.pageFor("", id, 0); err != nil {
+		t.Fatalf("omitting the revision should read the current one: %v", err)
+	}
+}
+
+func TestFindReturnsHitsWithOffsets(t *testing.T) {
+	plugin, id := exploreFixture(t)
+	raw, _ := json.Marshal(map[string]any{"page_id": id, "query": "导数"})
+	result, err := plugin.findInPage(context.Background(), raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal([]byte(result.Output), &out); err != nil {
+		t.Fatal(err)
+	}
+	if count, _ := out["hit_count"].(float64); count < 1 {
+		t.Fatalf("expected a hit for 导数: %v", out)
+	}
+	hits, _ := out["matches"].([]any)
+	first, _ := hits[0].(map[string]any)
+	if text, _ := first["text"].(string); !strings.Contains(text, "导数") {
+		t.Fatalf("hit context = %v", first["text"])
+	}
+	if _, ok := first["offset"].(float64); !ok {
+		t.Fatal("a hit must carry the offset to read from")
+	}
+	// A phrase that is not there is an empty result, not an error.
+	raw, _ = json.Marshal(map[string]any{"page_id": id, "query": "不存在的词"})
+	result, err = plugin.findInPage(context.Background(), raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out = map[string]any{}
+	_ = json.Unmarshal([]byte(result.Output), &out)
+	if count, _ := out["hit_count"].(float64); count != 0 {
+		t.Fatalf("expected no hits, got %v", out)
+	}
+}
+
+// Following a reference from before the page changed would land on whatever is
+// there now, which is exactly the confusion the revision prevents.
+func TestFollowRefusesAStaleReference(t *testing.T) {
+	plugin, id := exploreFixture(t)
+	stale := ref(id, 1, "0")
+	// Re-open the same address so the observation advances.
+	page := webtools.Page{URL: "https://example.edu/courses", Content: "changed", Kind: webtools.KindArticle}
+	plugin.pages.put("", page)
+	raw, _ := json.Marshal(map[string]any{"ref": stale})
+	_, err := plugin.followLink(context.Background(), raw)
+	if err == nil || !strings.Contains(err.Error(), "STALE_REF") {
+		t.Fatalf("a reference from the previous revision must be refused, got %v", err)
+	}
+}
+
+// The table reference and the index must resolve to the same table.
+func TestTableResolvesByReferenceAndByIndex(t *testing.T) {
+	plugin, id := exploreFixture(t)
+	verse := ref(id, 1, "0")
+	raw, _ := json.Marshal(map[string]any{"ref": verse})
+	byRef, err := plugin.readTable(context.Background(), raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = json.Marshal(map[string]any{"page_id": id, "index": 0})
+	byIndex, err := plugin.readTable(context.Background(), raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if byRef.Output != byIndex.Output {
+		t.Fatalf("ref and index disagree:\n%s\n%s", byRef.Output, byIndex.Output)
+	}
+	if !strings.Contains(byIndex.Output, "数学分析") {
+		t.Fatalf("the table rows are missing: %s", byIndex.Output)
+	}
+	// A reference to a table that is not there is stale, not a crash.
+	raw, _ = json.Marshal(map[string]any{"page_id": id, "index": 9})
+	if _, err := plugin.readTable(context.Background(), raw); err == nil {
+		t.Fatal("a missing table must be reported")
 	}
 }
