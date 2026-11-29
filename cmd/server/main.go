@@ -67,6 +67,39 @@ func splitList(raw string) []string {
 	return out
 }
 
+// ecnuImageConfig wires the campus platform's image endpoint.
+//
+// It is off unless CHAT_IMAGE_ECNU is set, because the endpoint is a specific
+// platform contract rather than a generic OpenAI one: enabling it against some other
+// base URL would advertise a capability that answers 404. The credentials are the
+// same ones the chat model uses - the platform issues one token for all of them.
+func ecnuImageConfig() imagegen.ECNUConfig {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("CHAT_IMAGE_ECNU"))) {
+	case "1", "true", "yes":
+	default:
+		return imagegen.ECNUConfig{}
+	}
+	return imagegen.ECNUConfig{
+		BaseURL: os.Getenv("CHAT_BASE_URL"),
+		APIKey:  os.Getenv("CHAT_API_KEY"),
+		Model:   os.Getenv("CHAT_IMAGE_ECNU_MODEL"),
+		Timeout: ecnuImageTimeout(),
+	}
+}
+
+// ecnuImageTimeout lets a slow render finish. The platform draws on demand and the
+// default three minutes is what its own documentation suggests tolerating.
+func ecnuImageTimeout() time.Duration {
+	value := strings.TrimSpace(os.Getenv("CHAT_IMAGE_ECNU_TIMEOUT"))
+	if value == "" {
+		return 0
+	}
+	if seconds, err := strconv.Atoi(value); err == nil && seconds > 0 && seconds <= 600 {
+		return time.Duration(seconds) * time.Second
+	}
+	return 0
+}
+
 // decisionModel names the structured-decision model used by the decide tool.
 // It is separate from the chat model and refuses to inherit it: asking a chat
 // model to answer a decision request is a misconfiguration, not a fallback.
@@ -366,7 +399,7 @@ func run() error {
 		claimHash = hex.EncodeToString(decoded)
 		claimExpires = time.Unix(seconds, 0)
 	}
-	app, err := api.New(api.Config{Agent: c, ChatModels: chatModels, ThinkingMaxOutput: thinkingMax, Speech: api.SpeechConfig{Model: os.Getenv("CHAT_TTS_MODEL"), Voice: os.Getenv("CHAT_TTS_VOICE")}, DataDir: *data, RolesDir: *rolesDir, TimeZone: *timeZone, Web: webtools.Config{Enabled: *webEnabled, AllowedHosts: strings.Split(os.Getenv("CHAT_WEB_HOSTS"), ","), SearchURL: searchEngine(*webEnabled)}, AccessToken: accessToken, AndroidReleaseDir: os.Getenv("CHAT_ANDROID_RELEASE_DIR"), Semantic: semantic.Config{BaseURL: os.Getenv("CHAT_BASE_URL"), APIKey: os.Getenv("CHAT_API_KEY"), Model: os.Getenv("CHAT_RERANK_MODEL")}, Decision: decision.Config{BaseURL: os.Getenv("CHAT_BASE_URL"), APIKey: os.Getenv("CHAT_API_KEY"), Model: decisionModel()}, ImageRemote: imagegen.RemoteConfig{BaseURL: os.Getenv("CHAT_IMAGE_REMOTE"), Token: os.Getenv("CHAT_IMAGE_TOKEN")}, Images: imagegen.Config{Python: os.Getenv("CHAT_IMAGE_PYTHON"), Script: os.Getenv("CHAT_IMAGE_BRIDGE"), Profiles: splitList(os.Getenv("CHAT_IMAGE_PROFILES")), DefaultProfile: os.Getenv("CHAT_IMAGE_PROFILE")}, OneBot: onebotConfig, QQOfficial: qqOfficialConfig, AstrBot: astrBotConfig, Plugins: pluginPolicy, HostTools: api.HostToolsConfig{Sessions: splitList(os.Getenv("CHAT_HOST_TOOL_SESSIONS")), WorkspaceRoot: hostWorkspace, WorkspaceActions: workspaceActions, AutoGrant: *desktop, ServiceUnits: splitList(os.Getenv("CHAT_SERVICE_UNITS")), ServiceActions: os.Getenv("CHAT_SERVICE_ACTIONS")}, LocalAgent: api.LocalAgentConfig{Devices: api.ParseLocalAgentDevices(os.Getenv("CHAT_LOCAL_AGENT_DEVICES")), DefaultDevice: os.Getenv("CHAT_LOCAL_AGENT_DEVICE")}, DesktopLocal: *desktop, InstanceName: *instance, ClaimHash: claimHash, ClaimExpires: claimExpires})
+	app, err := api.New(api.Config{Agent: c, ChatModels: chatModels, ThinkingMaxOutput: thinkingMax, Speech: api.SpeechConfig{Model: os.Getenv("CHAT_TTS_MODEL"), Voice: os.Getenv("CHAT_TTS_VOICE")}, DataDir: *data, RolesDir: *rolesDir, TimeZone: *timeZone, Web: webtools.Config{Enabled: *webEnabled, AllowedHosts: strings.Split(os.Getenv("CHAT_WEB_HOSTS"), ","), SearchURL: searchEngine(*webEnabled)}, AccessToken: accessToken, AndroidReleaseDir: os.Getenv("CHAT_ANDROID_RELEASE_DIR"), Semantic: semantic.Config{BaseURL: os.Getenv("CHAT_BASE_URL"), APIKey: os.Getenv("CHAT_API_KEY"), Model: os.Getenv("CHAT_RERANK_MODEL")}, Decision: decision.Config{BaseURL: os.Getenv("CHAT_BASE_URL"), APIKey: os.Getenv("CHAT_API_KEY"), Model: decisionModel()}, ImageRemote: imagegen.RemoteConfig{BaseURL: os.Getenv("CHAT_IMAGE_REMOTE"), Token: os.Getenv("CHAT_IMAGE_TOKEN")}, ImageECNU: ecnuImageConfig(), Images: imagegen.Config{Python: os.Getenv("CHAT_IMAGE_PYTHON"), Script: os.Getenv("CHAT_IMAGE_BRIDGE"), Profiles: splitList(os.Getenv("CHAT_IMAGE_PROFILES")), DefaultProfile: os.Getenv("CHAT_IMAGE_PROFILE")}, OneBot: onebotConfig, QQOfficial: qqOfficialConfig, AstrBot: astrBotConfig, Plugins: pluginPolicy, HostTools: api.HostToolsConfig{Sessions: splitList(os.Getenv("CHAT_HOST_TOOL_SESSIONS")), WorkspaceRoot: hostWorkspace, WorkspaceActions: workspaceActions, AutoGrant: *desktop, ServiceUnits: splitList(os.Getenv("CHAT_SERVICE_UNITS")), ServiceActions: os.Getenv("CHAT_SERVICE_ACTIONS")}, LocalAgent: api.LocalAgentConfig{Devices: api.ParseLocalAgentDevices(os.Getenv("CHAT_LOCAL_AGENT_DEVICES")), DefaultDevice: os.Getenv("CHAT_LOCAL_AGENT_DEVICE")}, DesktopLocal: *desktop, InstanceName: *instance, ClaimHash: claimHash, ClaimExpires: claimExpires})
 	if err != nil {
 		return err
 	}

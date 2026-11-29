@@ -136,37 +136,53 @@ func (s *Server) toolCapabilities() pluginapi.Enablement {
 // the Generator interface would make it non-nil and defeat every later check, so
 // each branch tests the concrete value before assigning.
 func imageGenerator(config Config) imagegen.Generator {
-	if remote := imagegen.NewRemote(config.ImageRemote); remote != nil {
-		return remote
+	remote := imagegen.NewRemote(config.ImageRemote)
+	local := imagegen.New(config.Images)
+	var localGenerator imagegen.Generator
+	if local != nil && local.Enabled() {
+		localGenerator = local
 	}
-	if client := imagegen.New(config.Images); client != nil && client.Enabled() {
-		return client
+	// The tunnel is preferred: it renders through the user's own GPU, which is both
+	// free and more controllable. The campus endpoint is what keeps the capability
+	// working when that machine is asleep, which is the usual case.
+	preferred := localGenerator
+	if remote != nil {
+		preferred = remote
 	}
-	return nil
+	fallback := imagegen.NewECNU(config.ImageECNU)
+	// NewFallback returns a concrete *Fallback. Returning that straight into the
+	// Generator interface would wrap a nil pointer in a non-nil interface and defeat
+	// every later "is image generation configured" check, so nil is returned here as
+	// an untyped nil instead.
+	combined := imagegen.NewFallback(preferred, fallback)
+	if combined == nil {
+		return nil
+	}
+	return combined
 }
 
-// imageAvailable reports whether image generation can be used right now. A remote
+// imageAvailable reports whether image generation can be used right now. A tunnel
 // backend is only available while its health probe succeeds, so the page can stop
-// offering the capability the moment the tunnel drops.
+// offering the capability the moment it drops; when a second backend can still
+// answer, the capability stays.
 func (s *Server) imageAvailable() bool {
 	if s.imagegen == nil {
 		return false
 	}
-	if remote, ok := s.imagegen.(*imagegen.Remote); ok {
-		return remote.Healthy()
+	if probe, ok := s.imagegen.(interface{ Healthy() bool }); ok {
+		return probe.Healthy()
 	}
 	return true
 }
 
 // imageUnavailableReason explains a missing capability in words the page can show.
+// It must not block: it runs while rendering the status endpoint.
 func (s *Server) imageUnavailableReason() string {
 	if s.imagegen == nil {
 		return "未配置图像生成服务"
 	}
-	if remote, ok := s.imagegen.(*imagegen.Remote); ok {
-		if reason := remote.Reason(); reason != "" {
-			return reason
-		}
+	if explain, ok := s.imagegen.(interface{ Reason() string }); ok {
+		return explain.Reason()
 	}
 	return ""
 }

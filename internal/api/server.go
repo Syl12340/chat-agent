@@ -72,7 +72,11 @@ type Config struct {
 	Images            imagegen.Config
 	// ImageRemote, when set, replaces Images: the GPU lives on another machine
 	// and is reached through a tunnel.
-	ImageRemote            imagegen.RemoteConfig
+	ImageRemote imagegen.RemoteConfig
+	// ImageECNU is the campus platform's own image endpoint. It needs no tunnel, so
+	// it answers when the GPU machine is asleep; when both are configured the tunnel
+	// is preferred and this one covers its outages.
+	ImageECNU              imagegen.ECNUConfig
 	ChatModels             []ChatModel
 	ThinkingMaxOutput      int
 	TurnCompletionObserver TurnCompletionObserver

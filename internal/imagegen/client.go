@@ -60,6 +60,12 @@ type Image struct {
 	Data []byte
 	MIME string
 	Name string
+	// Width and Height are the size the renderer actually produced. A backend with
+	// a fixed set of sizes may return something other than what was asked for, and
+	// silently handing back a different picture size is the kind of surprise that
+	// only shows up later, so the real numbers travel with the bytes.
+	Width  int
+	Height int
 }
 
 type Result struct {
