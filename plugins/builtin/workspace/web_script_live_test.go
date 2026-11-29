@@ -13,6 +13,7 @@ import (
 	"chat-agent/internal/pluginapi"
 	"chat-agent/internal/probe"
 	"chat-agent/internal/webtools"
+	"chat-agent/plugins/builtin/search"
 )
 
 // TestLiveWebScriptPlan is the real end-to-end check: it goes through the loaded
@@ -45,13 +46,14 @@ func TestLiveWebScriptPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	plugin.SetWeb(client)
-	policy, err := pluginapi.NewPolicy(nil, []string{ID + ":" + Permission})
+	policy, err := pluginapi.NewPolicy(nil, []string{ID + ":" + Permission, search.PluginID + ":network:public-https"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	loader := pluginapi.NewLoader()
 	loader.SetPolicy(policy)
 	loader.Add(plugin)
+	loader.Add(search.New(client))
 	catalog, err := loader.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -72,6 +74,7 @@ func TestLiveWebScriptPlan(t *testing.T) {
 			{"op": "page.content", "from": "home", "limit": 1200, "as": "body"},
 			{"op": "page.links", "from": "home", "limit": 8, "as": "nav"},
 			{"op": "artifacts.export", "from": "nav", "name": "exports/live-links.csv", "format": "csv"},
+			{"op": "workspace.download", "url": target, "path": "inputs/page.html", "as": "original"},
 		},
 		"state": map[string]any{"phase": "live-verification"},
 	}
@@ -94,6 +97,46 @@ func TestLiveWebScriptPlan(t *testing.T) {
 	if !ok || home["page_id"] == "" || home["page_id"] == nil {
 		t.Fatalf("the page handle is missing: %+v", result.Results)
 	}
+	download := objectOf(objectOf(result.Results["original"])["artifact"])
+	digest, _ := download["sha256"].(string)
+	if digest == "" || download["path"] != "inputs/page.html" {
+		t.Fatalf("the original did not produce a file receipt: %v", download)
+	}
+	file, _, _, _, err := OpenDownload(root, "inputs/page.html", digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file.Close()
+	reader, exists := catalog.Tool("web_read")
+	if !exists {
+		t.Fatal("web_read is not registered")
+	}
+	readArgs, _ := json.Marshal(map[string]any{"page_id": home["page_id"], "revision": home["revision"], "view": "outline"})
+	view, err := reader.Tool.Handler(ctx, readArgs)
+	if err != nil || !strings.Contains(view.Output, webtools.PageCitation(home["page_id"].(string), asInt(t, home["revision"]))) {
+		t.Fatalf("web_read did not reuse the script observation: %v", err)
+	}
+	other := probe.ToolContext(context.Background(), "foreign-session", "role-live", "read", "op-foreign")
+	if _, err := reader.Tool.Handler(other, readArgs); err == nil {
+		t.Fatal("another conversation could see the observation")
+	}
+	defer func() {
+		opener, exists := catalog.Tool("web_open")
+		if !exists {
+			t.Fatal("web_open is not registered")
+		}
+		openArgs, _ := json.Marshal(map[string]any{"url": target})
+		if _, err := opener.Tool.Handler(ctx, openArgs); err != nil {
+			t.Fatal(err)
+		}
+		reuseArgs, _ := json.Marshal(map[string]any{"steps": []map[string]any{
+			{"op": "page.use", "page_id": home["page_id"], "revision": home["revision"]},
+		}})
+		reuse := callTool(t, loaded.Tool, probe.ToolContext(context.Background(), "session-live", "role-live", "read", "op-live-4"), string(reuseArgs))
+		if reuse.Error == nil || reuse.Error.Code != "STALE_REF" {
+			t.Fatalf("web_script accepted a stale observation after web_open: %+v", reuse.Error)
+		}
+	}()
 	body, ok := result.Results["body"].(map[string]any)
 	if !ok {
 		t.Fatalf("the content step produced nothing: %+v", result.Results)

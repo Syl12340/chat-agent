@@ -14,7 +14,7 @@ import (
 
 func exploreFixture(t *testing.T) (*Plugin, string) {
 	t.Helper()
-	plugin := &Plugin{pages: newPageStore()}
+	plugin := &Plugin{pages: new(webtools.ObservationStore)}
 	page := webtools.ParsePage("https://example.edu/courses", []byte(`<html><head><title>课程目录</title></head><body>
 <h1>课程目录</h1>
 <p>按学期排列。</p>
@@ -28,7 +28,7 @@ func exploreFixture(t *testing.T) (*Plugin, string) {
 </body></html>`), false)
 	page.RequestedURL = page.URL
 	page.FetchedAt = "2026-11-29T12:00:00Z"
-	id, _ := plugin.pages.put("", page)
+	id, _ := plugin.pages.Put("", page)
 	if id == "" {
 		t.Fatal("a page handle should be allocated")
 	}
@@ -119,7 +119,7 @@ func TestReadContentPagesThroughTheText(t *testing.T) {
 // A handle from another conversation, or one already dropped, is not silently
 // re-fetched: the caller named something this conversation does not hold.
 func TestUnknownPageHandleIsReported(t *testing.T) {
-	plugin := &Plugin{pages: newPageStore()}
+	plugin := &Plugin{pages: new(webtools.ObservationStore)}
 	_, err := plugin.readPage(context.Background(), json.RawMessage(`{"page_id":"pdeadbeef","view":"outline"}`))
 	if err == nil || !strings.Contains(err.Error(), "again") {
 		t.Fatalf("unknown handle = %v, want a message telling the caller to open it again", err)
@@ -129,23 +129,23 @@ func TestUnknownPageHandleIsReported(t *testing.T) {
 // The per-conversation budget exists so a model that keeps opening pages instead
 // of reading them feels the limit.
 func TestPageStoreDropsTheOldestHandle(t *testing.T) {
-	store := newPageStore()
+	store := new(webtools.ObservationStore)
 	// Distinct addresses on purpose: re-opening the same one reuses its handle
 	// instead of adding an entry, which is a different behaviour with its own test.
-	first, _ := store.put("s", webtools.Page{URL: "https://example.edu/0", Content: "x", Kind: webtools.KindArticle, Parse: "good"})
+	first, _ := store.Put("s", webtools.Page{URL: "https://example.edu/0", Content: "x", Kind: webtools.KindArticle, Parse: "good"})
 	if first == "" {
 		t.Fatal("expected a handle")
 	}
-	for i := 0; i < maxPagesPerSession; i++ {
+	for i := 0; i < webtools.MaxObservationsPerSession; i++ {
 		page := webtools.Page{URL: "https://example.edu/" + strconv.Itoa(i+1), Content: "x", Kind: webtools.KindArticle, Parse: "good"}
-		if id, _ := store.put("s", page); id == "" {
+		if id, _ := store.Put("s", page); id == "" {
 			t.Fatal("expected a handle")
 		}
 	}
-	if _, ok := store.get("s", first); ok {
+	if _, ok := store.Get("s", first); ok {
 		t.Fatal("the oldest page should have been dropped")
 	}
-	if _, ok := store.get("other", first); ok {
+	if _, ok := store.Get("other", first); ok {
 		t.Fatal("pages must not leak between conversations")
 	}
 }
@@ -153,13 +153,13 @@ func TestPageStoreDropsTheOldestHandle(t *testing.T) {
 // A reference has to survive being written down and read back, or the model cannot
 // carry one between calls.
 func TestReferenceCarriesItsObservation(t *testing.T) {
-	value := ref("pabc", 3, "link-2")
-	pageID, revision, local, ok := splitRef(value)
+	value := webtools.PageReference("pabc", 3, "link-2")
+	pageID, revision, local, ok := webtools.SplitPageReference(value)
 	if !ok || pageID != "pabc" || revision != 3 || local != "link-2" {
-		t.Fatalf("splitRef(%q) = %q/%d/%q ok=%v", value, pageID, revision, local, ok)
+		t.Fatalf("webtools.SplitPageReference(%q) = %q/%d/%q ok=%v", value, pageID, revision, local, ok)
 	}
 	for _, bad := range []string{"", "pabc", "pabc@", "pabc@0.x", "pabc@x.y", "p@2.z", "pabc@2"} {
-		if _, _, _, ok := splitRef(bad); ok {
+		if _, _, _, ok := webtools.SplitPageReference(bad); ok {
 			t.Fatalf("%q should not parse as a reference", bad)
 		}
 	}
@@ -169,23 +169,23 @@ func TestReferenceCarriesItsObservation(t *testing.T) {
 // for one address would let a reference to the old observation resolve against new
 // content.
 func TestReopeningAnAddressBumpsTheRevision(t *testing.T) {
-	store := newPageStore()
+	store := new(webtools.ObservationStore)
 	first := webtools.Page{URL: "https://example.edu/a", Content: "first", Kind: webtools.KindArticle}
-	id, revision := store.put("s", first)
+	id, revision := store.Put("s", first)
 	if id == "" || revision != 1 {
 		t.Fatalf("first put = %q rev %d", id, revision)
 	}
 	second := webtools.Page{URL: "https://example.edu/a", Content: "second", Kind: webtools.KindArticle}
-	againID, againRevision := store.put("s", second)
+	againID, againRevision := store.Put("s", second)
 	if againID != id {
 		t.Fatalf("the same address got a new handle %q, want %q", againID, id)
 	}
 	if againRevision != 2 {
 		t.Fatalf("revision = %d, want 2", againRevision)
 	}
-	entry, _ := store.get("s", id)
-	if entry.page.Content != "second" {
-		t.Fatalf("the store still holds the old body: %q", entry.page.Content)
+	entry, _ := store.Get("s", id)
+	if entry.Content != "second" {
+		t.Fatalf("the store still holds the old body: %q", entry.Content)
 	}
 }
 
@@ -248,10 +248,10 @@ func TestFindReturnsHitsWithOffsets(t *testing.T) {
 // there now, which is exactly the confusion the revision prevents.
 func TestFollowRefusesAStaleReference(t *testing.T) {
 	plugin, id := exploreFixture(t)
-	stale := ref(id, 1, "0")
+	stale := webtools.PageReference(id, 1, "0")
 	// Re-open the same address so the observation advances.
 	page := webtools.Page{URL: "https://example.edu/courses", Content: "changed", Kind: webtools.KindArticle}
-	plugin.pages.put("", page)
+	plugin.pages.Put("", page)
 	raw, _ := json.Marshal(map[string]any{"page_id": id, "view": "links", "ref": stale})
 	_, err := plugin.readPage(context.Background(), raw)
 	if err == nil || !strings.Contains(err.Error(), "STALE_REF") {
@@ -262,7 +262,7 @@ func TestFollowRefusesAStaleReference(t *testing.T) {
 // The table reference and the index must resolve to the same table.
 func TestTableResolvesByReferenceAndByIndex(t *testing.T) {
 	plugin, id := exploreFixture(t)
-	verse := ref(id, 1, "0")
+	verse := webtools.PageReference(id, 1, "0")
 	raw, _ := json.Marshal(map[string]any{"page_id": id, "view": "table", "ref": verse})
 	byRef, err := plugin.readPage(context.Background(), raw)
 	if err != nil {
@@ -374,10 +374,10 @@ func TestContentPastTheEndIsEmptyNotACrash(t *testing.T) {
 
 // A slice must not split a multi-byte character: both halves would lose it.
 func TestContentPagingNeverSplitsACharacter(t *testing.T) {
-	store := newPageStore()
+	store := new(webtools.ObservationStore)
 	// Four-byte runes are the case where a naive byte limit lands mid-character.
 	content := strings.Repeat("🐟", 400)
-	id, _ := store.put("", webtools.Page{URL: "https://example.edu/emoji", Content: content, Kind: webtools.KindArticle})
+	id, _ := store.Put("", webtools.Page{URL: "https://example.edu/emoji", Content: content, Kind: webtools.KindArticle})
 	plugin := &Plugin{pages: store}
 	seen := strings.Builder{}
 	offset := 0

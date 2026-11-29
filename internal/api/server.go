@@ -52,10 +52,10 @@ import (
 	preferencesplugin "chat-agent/plugins/builtin/preferences"
 	roleprofileplugin "chat-agent/plugins/builtin/roleprofile"
 	"chat-agent/plugins/builtin/search"
-	"chat-agent/plugins/builtin/workspace"
 	skillplugin "chat-agent/plugins/builtin/skill"
 	tasksplugin "chat-agent/plugins/builtin/tasks"
 	topicplugin "chat-agent/plugins/builtin/topic"
+	"chat-agent/plugins/builtin/workspace"
 	"chat-agent/web"
 )
 
@@ -73,17 +73,17 @@ type Config struct {
 	// no automatic consumer; it exists so a caller that wants vectors has a checked
 	// path to them instead of hand-rolling one.
 	Embedding embedding.Config
-	Decision          decision.Config
-	Images            imagegen.Config
+	Decision  decision.Config
+	Images    imagegen.Config
 	// ImageRemote, when set, replaces Images: the GPU lives on another machine
 	// and is reached through a tunnel.
 	ImageRemote imagegen.RemoteConfig
 	// ImageECNU is the campus platform's own image endpoint. It needs no tunnel, so
 	// it answers when the GPU machine is asleep; when both are configured the tunnel
 	// is preferred and this one covers its outages.
-	ImageECNU              imagegen.ECNUConfig
-	ChatModels             []ChatModel
-	ThinkingMaxOutput      int
+	ImageECNU         imagegen.ECNUConfig
+	ChatModels        []ChatModel
+	ThinkingMaxOutput int
 	// ContextWindow is the prompt capacity every chat model shares on this
 	// deployment, in tokens. Zero means the deployment does not state one, and
 	// the page shows a token count without a percentage.
@@ -686,7 +686,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 // version is the service version reported by /api/status.
-const version = "0.7.68"
+const version = "0.7.69"
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	model := s.config.Agent.Model

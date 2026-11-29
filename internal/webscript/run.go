@@ -99,14 +99,15 @@ func (l Limits) withDefaults() Limits {
 // runs in flight. It is process-lifetime state keyed by conversation; nothing in it
 // is a capability, and nothing in it survives a restart on purpose.
 type Runtime struct {
-	pages *pageStore
-	ops   *operationStore
-	now   func() time.Time
+	pages         *webtools.ObservationStore
+	ops           *operationStore
+	now           func() time.Time
+	downloadSlots chan struct{}
 }
 
 func NewRuntime() *Runtime {
 	now := time.Now
-	return &Runtime{pages: newPageStore(), ops: newOperationStore(now), now: now}
+	return &Runtime{pages: new(webtools.ObservationStore), ops: newOperationStore(now), now: now, downloadSlots: make(chan struct{}, 2)}
 }
 
 // Close joins operations before the owning plugin closes its workspace.
@@ -134,6 +135,7 @@ type Environment struct {
 	Runtime *Runtime
 	Source  WebSource
 	Files   *WorkspaceFS
+	Pages   *webtools.ObservationStore
 	// Session scopes page handles and operations to one conversation.
 	Session string
 	// HostOperationID is the harness's durable identity for this tool call. When it
@@ -151,6 +153,13 @@ func (e *Environment) runtime() *Runtime {
 		return e.Runtime
 	}
 	return Shared()
+}
+
+func (e *Environment) pages() *webtools.ObservationStore {
+	if e.Pages != nil {
+		return e.Pages
+	}
+	return e.runtime().pages
 }
 
 func (e *Environment) now() time.Time {
@@ -280,7 +289,7 @@ func (e *Environment) runPlan(ctx context.Context, request Request, limits Limit
 	out.Status = StatusRunning
 	out.OperationID = operationID
 	out.Budget = &Budget{StepsLimit: len(request.Steps), FetchesLimit: limits.MaxFetches, DeadlineMS: int64(deadlineFor(request, limits, true).Milliseconds())}
-	out.Pages = &PagesView{Kept: runtime.pages.count(e.Session), Limit: maxPagesPerSession}
+	out.Pages = &PagesView{Kept: e.pages().Count(e.Session), Limit: webtools.MaxObservationsPerSession}
 	out.Next = "this plan is running in the background; call web_script with action=status and this operation_id. Do not start it again while it is running, and do not assume it succeeded."
 	return out, nil
 }
@@ -310,7 +319,7 @@ func (e *Environment) execute(ctx context.Context, request Request, operationID 
 		FetchesUsed: call.fetches, FetchesLimit: limits.MaxFetches,
 		ElapsedMS: e.now().Sub(started).Milliseconds(), DeadlineMS: deadline.Milliseconds(),
 	}
-	envelope.Pages = &PagesView{Kept: e.runtime().pages.count(e.Session), Limit: maxPagesPerSession}
+	envelope.Pages = &PagesView{Kept: e.pages().Count(e.Session), Limit: webtools.MaxObservationsPerSession}
 	return envelope
 }
 

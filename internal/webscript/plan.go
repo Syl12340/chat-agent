@@ -35,6 +35,7 @@ const (
 	OpArtifacts     = "artifacts.list"
 	OpWorkspaceRead = "workspace.read"
 	OpWorkspaceList = "workspace.list"
+	OpDownload      = "workspace.download"
 	OpStateSet      = "state.set"
 )
 
@@ -45,7 +46,7 @@ var OpNames = []string{
 	OpLocator,
 	OpDataFilter, OpDataSort, OpDataProject, OpDataTake, OpDataCount,
 	OpExport, OpArtifacts,
-	OpWorkspaceRead, OpWorkspaceList,
+	OpWorkspaceRead, OpWorkspaceList, OpDownload,
 	OpStateSet,
 }
 
@@ -74,7 +75,7 @@ func stepProducedKind(op string) string {
 		return kindSearch
 	case OpPageOpen, OpPageUse, OpPageFollow:
 		return kindPage
-	case OpPageOutline, OpExport, OpArtifacts, OpWorkspaceRead, OpWorkspaceList, OpStateSet, OpWebInfo:
+	case OpPageOutline, OpExport, OpArtifacts, OpWorkspaceRead, OpWorkspaceList, OpDownload, OpStateSet, OpWebInfo:
 		return kindObject
 	case OpPageTable:
 		return kindRows
@@ -196,6 +197,8 @@ func producedKindExists(op string) (string, bool) {
 // sourceKindAllowed is the static half of "this step reads that value".
 func sourceKindAllowed(op, kind string) bool {
 	switch op {
+	case OpPageOpen, OpDownload:
+		return kind == kindSearch
 	case OpPageOutline, OpPageContent, OpPageLinks, OpPageTable, OpPageFind, OpPageFollow:
 		return kind == kindPage
 	case OpLocator:
@@ -214,6 +217,8 @@ func sourceKindAllowed(op, kind string) bool {
 
 func sourceKindHint(op string) string {
 	switch op {
+	case OpPageOpen, OpDownload:
+		return "use the alias of web.search and the zero-based index of the result"
 	case OpPageOutline, OpPageContent, OpPageLinks, OpPageTable, OpPageFind, OpPageFollow:
 		return "it needs a page: open or restore one with page.open, page.use or page.follow"
 	case OpLocator:
@@ -251,11 +256,23 @@ func validateStepFields(index int, step Step, limits Limits) *Failure {
 		return checkLimit(20)
 	case OpWebInfo, OpArtifacts:
 		return nil
-	case OpPageOpen:
-		if bad := needs(strings.TrimSpace(step.URL) != "", "url is required"); bad != nil {
-			return bad
+	case OpPageOpen, OpDownload:
+		hasURL := strings.TrimSpace(step.URL) != ""
+		if hasURL == (step.From != "") {
+			return stepError(index, step, "provide either a url or a web.search alias in from with a zero-based index")
 		}
-		return needs(len(step.URL) <= 2048, "url is longer than 2048 bytes")
+		if step.From != "" && step.Index < 0 {
+			return stepError(index, step, "index cannot be negative")
+		}
+		if hasURL && (len(step.URL) > 2048 || step.Index != 0) {
+			return stepError(index, step, "url accepts an address of up to 2048 bytes without a result index")
+		}
+		if step.Op == OpDownload {
+			if step.Path == "" || len(step.Path) > 200 {
+				return stepError(index, step, "download requires a relative workspace path up to 200 bytes")
+			}
+		}
+		return nil
 	case OpPageUse:
 		return needs(strings.TrimSpace(step.PageID) != "", "page_id is required; take it from an earlier page.open result or from state")
 	case OpPageOutline:

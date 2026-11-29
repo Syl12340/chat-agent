@@ -55,7 +55,11 @@ type Client struct {
 	sources  []*url.URL
 	http     *http.Client
 	resolver Resolver
+	pages    ObservationStore
 }
+
+// Observations is shared by the page tools attached to this client's exit.
+func (c *Client) Observations() *ObservationStore { return &c.pages }
 
 var domain = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$`)
 var deny = []netip.Prefix{}

@@ -143,8 +143,8 @@ func TestObservationNamesItsRevision(t *testing.T) {
 		t.Fatal("the citation of a new observation must differ from the old one")
 	}
 	// The store itself holds the numbered observation, so a later view can name it.
-	entry, ok := plugin.pages.get("session", first.Page.PageID)
-	if !ok || entry.revision != 2 || entry.page.PageID != first.Page.PageID || entry.page.Revision != 2 {
+	entry, ok := plugin.pages.Get("session", first.Page.PageID)
+	if !ok || entry.Revision != 2 || entry.PageID != first.Page.PageID {
 		t.Fatalf("stored observation is not labelled: %+v", entry)
 	}
 }

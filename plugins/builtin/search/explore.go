@@ -2,13 +2,10 @@ package search
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"chat-agent/internal/pluginapi"
@@ -28,12 +25,8 @@ import (
 // just saw, which is the difference between quoting a search result and exploring a
 // site.
 const (
-	maxPagesPerSession = 8
-	openExcerptLimit   = 1600
-	readContentLimit   = 8000
-	// A page handle belongs to one conversation. Cookies and credentials are never
-	// involved, so this is a scope boundary, not an identity.
-	pageHandleLimit = 200
+	openExcerptLimit = 1600
+	readContentLimit = 8000
 	// findContext is how much text either side of a match is shown.
 	findContext = 160
 	maxFindHits = 12
@@ -44,106 +37,8 @@ const (
 // reference pointed at may no longer be there or may mean something else.
 var errStaleRef = errors.New("STALE_REF: 这个引用来自该页面更早的一次抓取；内容可能已经变了。请重新 web_open，再用新的 page_id 与引用")
 
-type observed struct {
-	page     webtools.Page
-	revision int
-}
-
-type pageStore struct {
-	mu    sync.Mutex
-	pages map[string]map[string]observed
-	order map[string][]string
-}
-
-func newPageStore() *pageStore {
-	return &pageStore{pages: map[string]map[string]observed{}, order: map[string][]string{}}
-}
-
-// put keeps the observation and returns its handle and revision.
-//
-// Re-opening an address this conversation already holds reuses the handle and bumps
-// the revision instead of creating a second entry. Two entries for one address would
-// let a reference to the old observation resolve against the new content, which is
-// exactly the confusion a revision is meant to prevent.
-func (s *pageStore) put(session string, page webtools.Page) (string, int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.pages[session] == nil {
-		s.pages[session] = map[string]observed{}
-	}
-	for id, entry := range s.pages[session] {
-		if entry.page.URL != "" && entry.page.URL == page.URL {
-			entry.revision++
-			// The observation carries its own identity, so a view read later can name
-			// the version it came from without a second lookup.
-			page.PageID, page.Revision = id, entry.revision
-			entry.page = page
-			s.pages[session][id] = entry
-			return id, entry.revision
-		}
-	}
-	var random [8]byte
-	if _, err := rand.Read(random[:]); err != nil {
-		return "", 0
-	}
-	id := "p" + hex.EncodeToString(random[:])
-	page.PageID, page.Revision = id, 1
-	s.pages[session][id] = observed{page: page, revision: 1}
-	s.order[session] = append(s.order[session], id)
-	// The oldest page of the same conversation is dropped once the bound is reached,
-	// because a model that keeps opening pages instead of reading them should feel
-	// the budget.
-	for len(s.order[session]) > maxPagesPerSession {
-		oldest := s.order[session][0]
-		s.order[session] = s.order[session][1:]
-		delete(s.pages[session], oldest)
-	}
-	return id, 1
-}
-
-func (s *pageStore) get(session, id string) (observed, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	entry, ok := s.pages[session][id]
-	return entry, ok
-}
-
 // probeSession is the conversation a page handle belongs to.
 func probeSession(ctx context.Context) string { return probe.ToolSessionID(ctx) }
-
-// citation names the observation a quote came from. It is page-wide; a link or table
-// reference carries the same head plus the local part ("<page>@<revision>.<local>").
-func citation(pageID string, revision int) string {
-	return pageID + "@" + strconv.Itoa(revision)
-}
-
-// ref builds a reference that carries the observation it came from.
-//
-// "<page>@<revision>.<local>" is deliberately opaque: the model copies it, never
-// constructs one, and a reference from before a re-fetch cannot be mistaken for a
-// current one. The separators are ones a page id can never contain.
-func ref(pageID string, revision int, local string) string {
-	return pageID + "@" + strconv.Itoa(revision) + "." + local
-}
-
-// splitRef returns the page, revision and local part of a reference.
-func splitRef(value string) (string, int, string, bool) {
-	at := strings.Index(value, "@")
-	if at < 2 {
-		return "", 0, "", false
-	}
-	pageID := value[:at]
-	rest := value[at+1:]
-	dot := strings.Index(rest, ".")
-	if dot <= 0 {
-		return "", 0, "", false
-	}
-	revision, err := strconv.Atoi(rest[:dot])
-	if err != nil || revision <= 0 {
-		return "", 0, "", false
-	}
-	return pageID, revision, rest[dot+1:], true
-}
 
 func (p *Plugin) exploreTools() []pluginapi.Tool {
 	return []pluginapi.Tool{p.openTool(), p.readTool()}
@@ -208,7 +103,7 @@ func (p *Plugin) openPage(ctx context.Context, data json.RawMessage) (pluginapi.
 	if err != nil {
 		return pluginapi.Result{}, err
 	}
-	id, revision := p.pages.put(probe.ToolSessionID(ctx), page)
+	id, revision := p.pages.Put(probe.ToolSessionID(ctx), page)
 	if id == "" {
 		return pluginapi.Result{}, errors.New("could not allocate a page handle")
 	}
@@ -219,7 +114,7 @@ func (p *Plugin) openPage(ctx context.Context, data json.RawMessage) (pluginapi.
 	return encode(map[string]any{
 		"untrusted":     true,
 		"evidence":      "page_text",
-		"citation":      citation(id, revision),
+		"citation":      webtools.PageCitation(id, revision),
 		"page_id":       id,
 		"page_revision": revision,
 		"url":           page.URL,
@@ -241,15 +136,15 @@ func (p *Plugin) openPage(ctx context.Context, data json.RawMessage) (pluginapi.
 }
 
 // pageFor resolves a handle and refuses a caller that assumed an older revision.
-func (p *Plugin) pageFor(session, pageID string, revision int) (observed, error) {
-	entry, ok := p.pages.get(session, pageID)
+func (p *Plugin) pageFor(session, pageID string, revision int) (webtools.Page, error) {
+	entry, ok := p.pages.Get(session, pageID)
 	if !ok {
 		// A handle that no longer exists is not a reason to fetch again silently: the
 		// model named a page this conversation does not hold.
-		return observed{}, errors.New("page handle is unknown or no longer kept in this conversation; open the page again with web_open")
+		return webtools.Page{}, errors.New("page handle is unknown or no longer kept in this conversation; open the page again with web_open")
 	}
-	if revision > 0 && revision != entry.revision {
-		return observed{}, errStaleRef
+	if revision > 0 && revision != entry.Revision {
+		return webtools.Page{}, errStaleRef
 	}
 	return entry, nil
 }
@@ -273,13 +168,13 @@ func (p *Plugin) readPage(ctx context.Context, data json.RawMessage) (pluginapi.
 	if err != nil {
 		return pluginapi.Result{}, err
 	}
-	page := entry.page
+	page := entry
 	out := map[string]any{
 		"untrusted":     true,
 		"evidence":      "page_text",
-		"citation":      citation(args.PageID, entry.revision),
+		"citation":      webtools.PageCitation(args.PageID, entry.Revision),
 		"page_id":       args.PageID,
-		"page_revision": entry.revision,
+		"page_revision": entry.Revision,
 		"url":           page.URL,
 		"observed_at":   page.FetchedAt,
 		"view":          args.View,
@@ -291,7 +186,7 @@ func (p *Plugin) readPage(ctx context.Context, data json.RawMessage) (pluginapi.
 		out["headings"] = page.Headings
 		out["text_bytes"] = page.TextBytes
 		out["table_count"] = page.TableCount
-		out["tables"] = versionTableSummaries(page.Tables, args.PageID, entry.revision)
+		out["tables"] = versionTableSummaries(page.Tables, args.PageID, entry.Revision)
 	case "links":
 		if strings.TrimSpace(args.Ref) != "" {
 			// A reference with view=links means "go here", which is how following
@@ -299,7 +194,7 @@ func (p *Plugin) readPage(ctx context.Context, data json.RawMessage) (pluginapi.
 			return p.followRef(ctx, args.Ref)
 		}
 		out["link_count"] = page.LinkCount
-		out["links"] = versionLinks(filterLinks(page.Links, args.Filter), args.PageID, entry.revision)
+		out["links"] = versionLinks(filterLinks(page.Links, args.Filter), args.PageID, entry.Revision)
 	case "content":
 		limit := args.Limit
 		if limit <= 0 {
@@ -346,7 +241,7 @@ func versionTableSummaries(tables []webtools.Table, pageID string, revision int)
 	out := make([]map[string]any, 0, len(tables))
 	for i, table := range tables {
 		out = append(out, map[string]any{
-			"ref":       ref(pageID, revision, strconv.Itoa(i)),
+			"ref":       webtools.PageReference(pageID, revision, strconv.Itoa(i)),
 			"caption":   table.Caption,
 			"row_count": len(table.Rows),
 		})
@@ -358,7 +253,7 @@ func versionTableSummaries(tables []webtools.Table, pageID string, revision int)
 func versionLinks(links []webtools.Link, pageID string, revision int) []webtools.Link {
 	out := make([]webtools.Link, 0, len(links))
 	for _, link := range links {
-		link.Ref = ref(pageID, revision, link.Ref)
+		link.Ref = webtools.PageReference(pageID, revision, link.Ref)
 		out = append(out, link)
 	}
 	return out
@@ -391,10 +286,10 @@ func filterLinks(links []webtools.Link, filter string) []webtools.Link {
 func isUTF8Start(b byte) bool { return b&0xC0 != 0x80 }
 
 // tableFrom returns one table's rows, by reference or by index.
-func (p *Plugin) tableFrom(session string, entry observed, pageID, ref string, index int) (pluginapi.Result, error) {
+func (p *Plugin) tableFrom(session string, entry webtools.Page, pageID, ref string, index int) (pluginapi.Result, error) {
 	local := strconv.Itoa(index)
 	if strings.TrimSpace(ref) != "" {
-		refPage, revision, refLocal, ok := splitRef(strings.TrimSpace(ref))
+		refPage, revision, refLocal, ok := webtools.SplitPageReference(strings.TrimSpace(ref))
 		if !ok {
 			return pluginapi.Result{}, errors.New("ref is not a reference this tool issued")
 		}
@@ -404,7 +299,7 @@ func (p *Plugin) tableFrom(session string, entry observed, pageID, ref string, i
 		}
 		entry, local, pageID = current, refLocal, refPage
 	}
-	for i, table := range entry.page.Tables {
+	for i, table := range entry.Tables {
 		// Compare on the index the reference carries: versionTableSummaries hands out
 		// index-based references, so the two ways in must land on the same table.
 		if strconv.Itoa(i) != local {
@@ -413,13 +308,13 @@ func (p *Plugin) tableFrom(session string, entry observed, pageID, ref string, i
 		return encode(map[string]any{
 			"untrusted":     true,
 			"evidence":      "page_text",
-			"citation":      citation(pageID, entry.revision),
+			"citation":      webtools.PageCitation(pageID, entry.Revision),
 			"page_id":       pageID,
-			"page_revision": entry.revision,
-			"observed_at":   entry.page.FetchedAt,
+			"page_revision": entry.Revision,
+			"observed_at":   entry.FetchedAt,
 			"caption":       table.Caption,
 			"rows":          table.Rows,
-			"truncated":     entry.page.Truncated,
+			"truncated":     entry.Truncated,
 			"row_count":     len(table.Rows),
 		})
 	}
@@ -427,12 +322,12 @@ func (p *Plugin) tableFrom(session string, entry observed, pageID, ref string, i
 }
 
 // findFrom locates a phrase and reports where to read from.
-func (p *Plugin) findFrom(entry observed, pageID, query string) (pluginapi.Result, error) {
+func (p *Plugin) findFrom(entry webtools.Page, pageID, query string) (pluginapi.Result, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return pluginapi.Result{}, errors.New("query cannot be empty")
 	}
-	haystack := strings.ToLower(entry.page.Content)
+	haystack := strings.ToLower(entry.Content)
 	needle := strings.ToLower(query)
 	hits := make([]map[string]any, 0, maxFindHits)
 	from := 0
@@ -447,19 +342,19 @@ func (p *Plugin) findFrom(entry observed, pageID, query string) (pluginapi.Resul
 		if left < 0 {
 			left = 0
 		}
-		if right > len(entry.page.Content) {
-			right = len(entry.page.Content)
+		if right > len(entry.Content) {
+			right = len(entry.Content)
 		}
-		hits = append(hits, map[string]any{"offset": start, "text": entry.page.Content[left:right]})
+		hits = append(hits, map[string]any{"offset": start, "text": entry.Content[left:right]})
 		from = end
 	}
 	return encode(map[string]any{
 		"untrusted":     true,
 		"evidence":      "page_text",
-		"citation":      citation(pageID, entry.revision),
+		"citation":      webtools.PageCitation(pageID, entry.Revision),
 		"page_id":       pageID,
-		"page_revision": entry.revision,
-		"observed_at":   entry.page.FetchedAt,
+		"page_revision": entry.Revision,
+		"observed_at":   entry.FetchedAt,
 		"query":         query,
 		"matches":       hits,
 		"hit_count":     len(hits),
@@ -469,7 +364,7 @@ func (p *Plugin) findFrom(entry observed, pageID, query string) (pluginapi.Resul
 
 // followRef opens whatever a link reference points at.
 func (p *Plugin) followRef(ctx context.Context, value string) (pluginapi.Result, error) {
-	pageID, revision, local, ok := splitRef(strings.TrimSpace(value))
+	pageID, revision, local, ok := webtools.SplitPageReference(strings.TrimSpace(value))
 	if !ok {
 		return pluginapi.Result{}, errors.New("ref is not a reference this tool issued; take one from view=links")
 	}
@@ -477,7 +372,7 @@ func (p *Plugin) followRef(ctx context.Context, value string) (pluginapi.Result,
 	if err != nil {
 		return pluginapi.Result{}, err
 	}
-	for _, link := range entry.page.Links {
+	for _, link := range entry.Links {
 		if link.Ref != local {
 			continue
 		}

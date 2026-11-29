@@ -197,7 +197,7 @@ func exportPayload(source *value) any {
 		if source.page == nil {
 			return map[string]any{}
 		}
-		page := source.page.page
+		page := source.page
 		return map[string]any{"url": page.URL, "title": page.Title, "kind": page.Kind, "text": page.Content}
 	case kindText, kindObject, kindNumber:
 		return source.data
@@ -333,7 +333,7 @@ func textOf(source *value) string {
 		}
 	case kindPage:
 		if source.page != nil {
-			return source.page.page.Content
+			return source.page.Content
 		}
 	}
 	if object, ok := source.data.(map[string]any); ok {

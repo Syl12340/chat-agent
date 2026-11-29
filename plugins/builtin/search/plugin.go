@@ -35,7 +35,7 @@ const (
 type Plugin struct {
 	client   *webtools.Client
 	manifest pluginapi.Manifest
-	pages    *pageStore
+	pages    *webtools.ObservationStore
 }
 
 // New builds the plugin from a configured client. It returns nil when the client
@@ -66,7 +66,7 @@ func New(client *webtools.Client) pluginapi.Plugin {
 	}
 	return &Plugin{
 		client: client,
-		pages:  newPageStore(),
+		pages:  client.Observations(),
 		manifest: pluginapi.Manifest{
 			APIVersion: pluginapi.APIVersion,
 			Kind:       pluginapi.Kind,
@@ -326,7 +326,7 @@ func (p *Plugin) fetchTool() pluginapi.Tool {
 // the same path web_open uses, so a page read once and a page opened for further
 // reading are the same kind of evidence.
 func (p *Plugin) observe(session string, page webtools.Page) (pageEnvelope, error) {
-	id, revision := p.pages.put(session, page)
+	id, revision := p.pages.Put(session, page)
 	if id == "" {
 		return pageEnvelope{}, errors.New("could not allocate a page handle")
 	}
@@ -334,7 +334,7 @@ func (p *Plugin) observe(session string, page webtools.Page) (pageEnvelope, erro
 	return pageEnvelope{
 		Untrusted: true,
 		Evidence:  "page_text",
-		Citation:  citation(id, revision),
+		Citation:  webtools.PageCitation(id, revision),
 		Page:      page,
 		Next:      "this observation is kept for this conversation: web_read(page_id, view=...) answers further questions about it without fetching again",
 	}, nil

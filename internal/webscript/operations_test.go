@@ -143,7 +143,7 @@ func TestPageStoreDropsTheOldestHandle(t *testing.T) {
 	env, _, _ := newEnv(t)
 	env.Limits = Limits{MaxFetches: 12}
 	var steps []Step
-	for index := 0; index < maxPagesPerSession+1; index++ {
+	for index := 0; index < webtools.MaxObservationsPerSession+1; index++ {
 		url := "https://example.com/page/" + string(rune('a'+index))
 		env.Source.(*fakeSource).mu.Lock()
 		env.Source.(*fakeSource).pages[url] = homeHTML
@@ -184,7 +184,7 @@ func TestDataStepsFilterSortAndCount(t *testing.T) {
 		{Op: OpWebSearch, Query: "课程 目录", As: "hits"},
 		{Op: OpDataFilter, From: "hits", Field: "title", Filter: "课程", As: "courses"},
 		{Op: OpDataCount, From: "courses", As: "total"},
-		{Op: OpPageOpen, URL: homeURL, As: "home"},
+		{Op: OpPageOpen, From: "hits", Index: 0, As: "home"},
 		{Op: OpPageTable, From: "home", Index: 0, As: "rows"},
 		{Op: OpDataSort, From: "rows", Field: "1", Desc: true, As: "sorted"},
 		{Op: OpDataTake, From: "sorted", Offset: 0, Limit: 2, As: "top"},

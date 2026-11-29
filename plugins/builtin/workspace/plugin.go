@@ -828,6 +828,7 @@ func (p *Plugin) webScript(ctx context.Context, raw json.RawMessage) (pluginapi.
 	}
 	environment := webscript.Environment{
 		Runtime:         p.webRuntime,
+		Pages:           p.web.Observations(),
 		Source:          p.web,
 		Files:           webscript.NewWorkspaceFS(p.root, allowedPath, &p.writeMu),
 		Session:         probe.ToolSessionID(ctx),

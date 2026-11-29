@@ -197,7 +197,14 @@ func (w *WorkspaceFS) Export(path string, data []byte, expected string, maxBytes
 	if err != nil {
 		return "", failure(StageWorkspace, CodeExportFailed, "the export could not be written")
 	}
-	if err := w.root.Rename(temporary, path); err != nil {
+	if errors.Is(statErr, os.ErrNotExist) {
+		if err := w.root.Link(temporary, path); err != nil {
+			if errors.Is(err, os.ErrExist) {
+				return "", failure(StageWorkspace, CodeExportExists, "a file appeared at that path before publication")
+			}
+			return "", failure(StageWorkspace, CodeExportFailed, "the export could not be published")
+		}
+	} else if err := w.root.Rename(temporary, path); err != nil {
 		return "", failure(StageWorkspace, CodeExportFailed, "the export could not be published")
 	}
 	return digest, nil
