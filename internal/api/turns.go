@@ -433,6 +433,21 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 				return
 			}
 			if status != "completed" {
+				// A correction the person sent while this turn was running never reached
+				// the step that would have written it into the transcript. Keep it there
+				// anyway: the turn record already holds the text, but a conversation that
+				// does not contain it tells the next turn the person never typed it.
+				// Read under the server lock, then release it: this goroutine already
+				// holds the session lock for the whole turn, and taking s.mu across an
+				// append would invert the order every other path uses.
+				s.mu.Lock()
+				agent := state.agent
+				s.mu.Unlock()
+				if agent != nil {
+					if flushErr := agent.FlushSupplements(); flushErr != nil {
+						log.Printf("supplement could not be written into the transcript")
+					}
+				}
 				// The queue is not replayed into a failed turn: a provider outage or a
 				// rejected tool schema would fail the next message the same way, and
 				// running them one after another turns one failure into a pile of them.

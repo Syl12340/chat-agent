@@ -322,6 +322,32 @@ func (a *Agent) applySupplements(items []pendingSupplement) error {
 	return a.session.append(messages...)
 }
 
+// FlushSupplements writes a correction still waiting into the transcript when the
+// turn ends without reaching a step that would apply it.
+//
+// The words are already durable in the turn record, so nothing is lost either way.
+// What the transcript adds is that the model knows they were said: without it the
+// next turn continues from a conversation where the person never sent that message,
+// while the turn list shows they did.
+func (a *Agent) FlushSupplements() error {
+	a.supplementMu.Lock()
+	items := a.supplements
+	a.supplements = nil
+	a.supplementMu.Unlock()
+	if len(items) == 0 {
+		return nil
+	}
+	// A user message may not follow a tool call that has no results yet: it would
+	// separate the call from its results and every later request would be malformed.
+	// The turn record still holds the text, so refusing here loses nothing.
+	if messages := a.session.Messages(); len(messages) > 0 {
+		if last := messages[len(messages)-1]; last.Role == "assistant" && len(last.ToolCalls) > 0 {
+			return nil
+		}
+	}
+	return a.applySupplements(items)
+}
+
 func New(c Config, sess *Session) (*Agent, error) {
 	if !c.Demo && c.Provider == nil {
 		u, err := url.Parse(c.BaseURL)

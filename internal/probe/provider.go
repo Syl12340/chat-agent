@@ -96,17 +96,18 @@ func (a *Agent) stream(ctx context.Context, step int, assembly PromptAssembly, e
 	}
 	var response Message
 	var runErr error
-	recordingEmit := emit
 	var partialText, partialReasoning strings.Builder
-	if a.config.Recorder != nil {
-		recordingEmit = func(event Event) {
-			if event.Type == EventTextDelta {
-				partialText.WriteString(event.Text)
-			} else if event.Type == EventReasoningDelta {
-				partialReasoning.WriteString(event.Text)
-			}
-			emit(event)
+	// Tracking the delivered prefix is not bookkeeping for the recorder: the caller
+	// needs it whenever a stream stops, and a run without a recorder is common
+	// enough (tests, tool-free utility calls) that hanging it off one would make a
+	// stopped answer survive only in the configurations that happen to log.
+	recordingEmit := func(event Event) {
+		if event.Type == EventTextDelta {
+			partialText.WriteString(event.Text)
+		} else if event.Type == EventReasoningDelta {
+			partialReasoning.WriteString(event.Text)
 		}
+		emit(event)
 	}
 	if a.config.Demo {
 		response, runErr = a.demoStream(ctx, assembly.Tools, recordingEmit)
