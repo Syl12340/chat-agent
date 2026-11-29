@@ -190,7 +190,8 @@ func (p *Plugin) Register(registry *pluginapi.Registry) error {
 		// public-HTTPS policy as any page read, then publishes the bytes into the
 		// workspace where the shell can work on them.
 		tools = append(tools, pluginapi.Tool{
-			Name: "workspace_download",
+			Name:      "workspace_download",
+			Available: webFacingTool,
 			Description: "Download one public HTTPS file into the server workspace and return its path, size and SHA-256. " +
 				"Use it because the shell has no network: fetch here first, then process the file with workspace_shell. " +
 				"Private and reserved destinations, redirects and oversized bodies are refused, so some addresses will fail; report that plainly.",
@@ -661,6 +662,13 @@ func resolveShellMode(mode, permissions, justification string) (string, error) {
 // same public-HTTPS policy applies as for reading a page. The destination is
 // written through a private temporary file and then renamed into place, so a
 // half-finished download can never become a file the shell picks up and treats as
+// webFacingTool gates the two tools here that reach the internet on the same facts
+// as the search plugin's: an address in what the person said, or a web tool already
+// used this turn.
+func webFacingTool(facts pluginapi.TurnFacts) bool {
+	return webtools.AvailableForTurn(facts.UsedTools, facts.ContainsURL)
+}
+
 // webExecTool fetches a page and hands it to a confined command.
 //
 // The split is the whole point: the network is done by the host through the same
@@ -674,6 +682,7 @@ func (p *Plugin) webExecTool() pluginapi.Tool {
 		Kind:       "edit",
 		Order:      205,
 		Timeout:    30 * time.Second,
+		Available:  webFacingTool,
 		Usage: "use when a page needs processing rather than reading: pull one field out of a big document, filter rows, count things. Write the shell command and put {page} where the file goes. The fetch is done by the host under the same rules as web_fetch; the command runs in the restricted shell with no network.",
 		Description: "Fetch one public HTTPS page, save it into the workspace, and run a shell command over it with {page} replaced by the saved path. " +
 			"Returns the command's output. This is how a model processes a page it cannot read in full: the file never leaves the workspace, and the command cannot reach the network.",

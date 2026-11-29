@@ -230,6 +230,9 @@ type Agent struct {
 	// the same turn may still be recording a tool it just ran.
 	usedMu    sync.Mutex
 	usedTools []string
+	// turnHasURL records that the person supplied an address this turn. It is set
+	// once when the turn starts and read by every step of it.
+	turnHasURL bool
 }
 
 // noteUsedTool records one call for the rest of the turn.
@@ -380,6 +383,9 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 	if size > 64<<10 || imageCount > 3 {
 		return errors.New("prompt exceeds 64 KiB limit")
 	}
+	// Decided once, from what the person actually wrote, and held for the whole turn
+	// so a tool does not appear on step one and vanish on step three.
+	a.turnHasURL = mentionsURL(inputs)
 	if !a.session.mu.TryLock() {
 		return errors.New("session is busy")
 	}

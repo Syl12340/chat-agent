@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 )
 
 // StepContext is trusted host state, never decoded from model arguments.
@@ -22,6 +23,9 @@ type StepContext struct {
 	// turns are short and answering into a conversation nobody opened with a
 	// workspace shell is worse than not offering it.
 	Proactive bool `json:"proactive,omitempty"`
+	// ContainsURL means the person put an address in what they said this turn, so a
+	// tool that opens one is answering the question rather than guessing at it.
+	ContainsURL bool `json:"contains_url,omitempty"`
 }
 
 // StepState refreshes dynamic reference and the effective-history boundary.
@@ -164,5 +168,23 @@ func (a *Agent) stepContext(number, calls int, allowed bool) StepContext {
 	if a.config.MaxToolCalls > 0 {
 		callsLeft = max(0, a.config.MaxToolCalls-calls)
 	}
-	return StepContext{RoleID: a.config.RoleID, SessionID: a.config.SessionID, Number: number, ResponsesLeft: responsesLeft, CallsLeft: callsLeft, ToolsAllowed: allowed, UsedTools: a.usedToolNames(), Proactive: a.config.Proactive}
+	return StepContext{RoleID: a.config.RoleID, SessionID: a.config.SessionID, Number: number, ResponsesLeft: responsesLeft, CallsLeft: callsLeft, ToolsAllowed: allowed, UsedTools: a.usedToolNames(), Proactive: a.config.Proactive, ContainsURL: a.turnHasURL}
+}
+
+// mentionsURL reports whether a person put an address in the message.
+//
+// Only an explicit scheme counts. Bare hostnames look identical to file names and
+// version strings, and a condition that fires on "v2.0" would hand web tools to
+// conversations that have nothing to fetch.
+func mentionsURL(messages []Message) bool {
+	for _, message := range messages {
+		if message.Role != "user" {
+			continue
+		}
+		lowered := strings.ToLower(message.Content)
+		if strings.Contains(lowered, "https://") || strings.Contains(lowered, "http://") {
+			return true
+		}
+	}
+	return false
 }

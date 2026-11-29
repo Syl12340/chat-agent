@@ -93,6 +93,22 @@ func (s *Server) pluginTools(enable pluginapi.Enablement, sessionID, roleID stri
 			ApprovalWhen:     tool.ApprovalWhen,
 			Receipt:          probe.ReceiptCapability(tool.Receipt),
 			Parameters:       tool.Parameters,
+			// A plugin decides per step whether its tool is worth offering. The
+			// conversion is the only place the host's step context becomes something a
+			// plugin may read, so a condition cannot reach the session or the model.
+			Available: func(_ context.Context, step probe.StepContext) (bool, error) {
+				if tool.Available == nil {
+					return true, nil
+				}
+				return tool.Available(pluginapi.TurnFacts{
+					RoleID:      step.RoleID,
+					SessionID:   step.SessionID,
+					Number:      step.Number,
+					UsedTools:   step.UsedTools,
+					Proactive:   step.Proactive,
+					ContainsURL: step.ContainsURL,
+				}), nil
+			},
 			Guard: func(_ context.Context, _ probe.ToolExecution) error {
 				if !s.hostToolAllowed(loaded.PluginID, tool.Name, sessionID, applicationTurn) {
 					return errors.New("当前会话的工具权限已撤销")

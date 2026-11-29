@@ -80,6 +80,22 @@ var (
 	ErrWriteContextUnavailable = errors.New("write refused: role context boundaries unavailable")
 )
 
+// TurnFacts is what one step knows about the conversation, in the terms a plugin is
+// allowed to read. It is deliberately not the host's step context: a plugin gets
+// facts about the turn, never the session, the registry, or the model selection.
+type TurnFacts struct {
+	RoleID    string
+	SessionID string
+	// Number is the step index within the turn, zero-based.
+	Number int
+	// UsedTools names the tools already called this turn.
+	UsedTools []string
+	// Proactive is true when the host started the turn rather than a person.
+	Proactive bool
+	// ContainsURL is true when the person put an address in what they said.
+	ContainsURL bool
+}
+
 // Tool is one callable capability offered to the model.
 type Tool struct {
 	Name        string
@@ -114,7 +130,15 @@ type Tool struct {
 	// Capability is the manifest capability this tool needs. The core exposes the
 	// tool only when that capability is enabled for the current turn.
 	Capability string
-	Handler    Handler
+	// Available decides whether this step offers the tool at all. Nil offers it
+	// whenever its capability is granted.
+	//
+	// A tool that is not offered is not declared and not dispatchable: the model
+	// neither sees its schema nor can call it, so a condition returning false is the
+	// only honest way to say "not this turn". It is not a hint, and it must not
+	// depend on the arguments - those are not known yet.
+	Available func(TurnFacts) bool
+	Handler   Handler
 }
 
 // Handler is the plugin side of a tool call. Authorization already happened

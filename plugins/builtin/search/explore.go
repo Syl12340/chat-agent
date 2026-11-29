@@ -142,6 +142,7 @@ func (p *Plugin) openTool() pluginapi.Tool {
 		Kind:       "read",
 		Capability: CapabilityFetch,
 		Order:      215,
+		Available:  availableForWebTool,
 		Timeout:    10 * time.Second,
 		Usage: "use instead of web_fetch when you expect to keep looking at the page: a directory, a long article, a results table. " +
 			"It returns a page handle plus how much is there, then the other web_ tools answer one question at a time. " +
@@ -160,6 +161,7 @@ func (p *Plugin) readTool() pluginapi.Tool {
 		Kind:       "read",
 		Capability: CapabilityFetch,
 		Order:      216,
+		Available:  availableForWebTool,
 		Timeout:    5 * time.Second,
 		Usage: "ask the open page one question at a time: outline for the shape and its tables, links to find where to go next, content to read further, " +
 			"table for exact rows, find to locate a passage. To follow a link, pass its ref with view=links and the result opens the target as a new page. " +
