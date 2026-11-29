@@ -133,7 +133,7 @@ func splitRef(value string) (string, int, string, bool) {
 }
 
 func (p *Plugin) exploreTools() []pluginapi.Tool {
-	return []pluginapi.Tool{p.openTool(), p.readTool(), p.followTool(), p.tableTool(), p.findTool()}
+	return []pluginapi.Tool{p.openTool(), p.readTool()}
 }
 
 func (p *Plugin) openTool() pluginapi.Tool {
@@ -161,78 +161,21 @@ func (p *Plugin) readTool() pluginapi.Tool {
 		Capability: CapabilityFetch,
 		Order:      216,
 		Timeout:    5 * time.Second,
-		Usage: "ask the open page one question at a time: outline to see the shape, links to find where to go next (optionally filtered), content to read further. " +
+		Usage: "ask the open page one question at a time: outline for the shape and its tables, links to find where to go next, content to read further, " +
+			"table for exact rows, find to locate a passage. To follow a link, pass its ref with view=links and the result opens the target as a new page. " +
 			"Pass revision when you have it: if the page was fetched again since, the call fails with STALE_REF instead of answering from different content.",
-		Description: "Read one view of an opened page. view=outline returns the headings, view=links returns the links with a reference and their text (filter matches text or address), " +
-			"view=content returns text starting at offset. An unknown page handle means the page is no longer kept: open it again.",
+		Description: "Read one view of an opened page. outline returns headings and the tables with their references; links returns the links with a reference and their text; " +
+			"content returns text starting at offset; table returns one table's rows by ref or index; find returns the passages matching query with their offsets. " +
+			"An unknown page handle means the page is no longer kept: open it again.",
 		Parameters: json.RawMessage(`{"type":"object","properties":{` +
 			`"page_id":{"type":"string","minLength":2,"maxLength":40},` +
 			`"view":{"type":"string","enum":["outline","links","content"]},` +
 			`"revision":{"type":"integer","minimum":1,"description":"The page_revision this call assumes. Omit to read the current one."},` +
-			`"filter":{"type":"string","maxLength":120},` +
+			`"filter":{"type":"string","maxLength":120,"description":"Substring to narrow view=links by."},` +
 			`"offset":{"type":"integer","minimum":0},` +
 			`"limit":{"type":"integer","minimum":200,"maximum":8000}` +
 			`},"required":["page_id","view"],"additionalProperties":false}`),
 		Handler: p.readPage,
-	}
-}
-
-func (p *Plugin) followTool() pluginapi.Tool {
-	return pluginapi.Tool{
-		Name:       "web_follow",
-		Kind:       "read",
-		Capability: CapabilityFetch,
-		Order:      217,
-		Timeout:    10 * time.Second,
-		Usage: "go where a link on an open page points, using the ref that web_read view=links returned. " +
-			"It opens the target as a new page; never type an address you have not seen on a page.",
-		Description: "Follow a link reference from an opened page and open its target, as if you had run web_open on that address. " +
-			"The reference carries the revision it came from, so a link observed before the page changed is reported as STALE_REF rather than followed to something else.",
-		Parameters: json.RawMessage(`{"type":"object","properties":{` +
-			`"ref":{"type":"string","minLength":3,"maxLength":200}` +
-			`},"required":["ref"],"additionalProperties":false}`),
-		Handler: p.followLink,
-	}
-}
-
-func (p *Plugin) tableTool() pluginapi.Tool {
-	return pluginapi.Tool{
-		Name:       "web_table",
-		Kind:       "read",
-		Capability: CapabilityFetch,
-		Order:      218,
-		Timeout:    5 * time.Second,
-		Usage: "get one table's rows exactly as they appear, by ref from web_read view=links or by the table reference web_open reported. " +
-			"Use this instead of reading a table out of the text when the numbers matter.",
-		Description: "Return one table from an opened page as rows. Give either the table reference or the page handle plus its zero-based index. " +
-			"Long tables are truncated by rows with a flag, so a partial table is never presented as the whole one.",
-		Parameters: json.RawMessage(`{"type":"object","properties":{` +
-			`"ref":{"type":"string","minLength":3,"maxLength":200,"description":"A table reference from this page."},` +
-			`"page_id":{"type":"string","minLength":2,"maxLength":40},` +
-			`"index":{"type":"integer","minimum":0,"description":"Zero-based table index on that page."},` +
-			`"revision":{"type":"integer","minimum":1}` +
-			`},"additionalProperties":false}`),
-		Handler: p.readTable,
-	}
-}
-
-func (p *Plugin) findTool() pluginapi.Tool {
-	return pluginapi.Tool{
-		Name:       "web_find",
-		Kind:       "read",
-		Capability: CapabilityFetch,
-		Order:      219,
-		Timeout:    5 * time.Second,
-		Usage: "locate a passage inside a page you already opened, instead of paging through the whole text. " +
-			"Give a short distinctive phrase; the result shows each hit with its surroundings and the offset to read from.",
-		Description: "Search the text of an opened page for a phrase and return its matches with surrounding context and byte offsets. " +
-			"Use the offset with web_read view=content to read further from a hit.",
-		Parameters: json.RawMessage(`{"type":"object","properties":{` +
-			`"page_id":{"type":"string","minLength":2,"maxLength":40},` +
-			`"query":{"type":"string","minLength":1,"maxLength":120},` +
-			`"revision":{"type":"integer","minimum":1}` +
-			`},"required":["page_id","query"],"additionalProperties":false}`),
-		Handler: p.findInPage,
 	}
 }
 
@@ -295,6 +238,9 @@ func (p *Plugin) readPage(ctx context.Context, data json.RawMessage) (pluginapi.
 		Filter   string `json:"filter"`
 		Offset   int    `json:"offset"`
 		Limit    int    `json:"limit"`
+		Ref      string `json:"ref"`
+		Index    int    `json:"index"`
+		Query    string `json:"query"`
 	}
 	if err := decode(data, &args); err != nil {
 		return pluginapi.Result{}, err
@@ -314,6 +260,11 @@ func (p *Plugin) readPage(ctx context.Context, data json.RawMessage) (pluginapi.
 		out["table_count"] = page.TableCount
 		out["tables"] = versionTableSummaries(page.Tables, args.PageID, entry.revision)
 	case "links":
+		if strings.TrimSpace(args.Ref) != "" {
+			// A reference with view=links means "go here", which is how following
+			// stays one tool instead of two.
+			return p.followRef(ctx, args.Ref)
+		}
 		out["link_count"] = page.LinkCount
 		out["links"] = versionLinks(filterLinks(page.Links, args.Filter), args.PageID, entry.revision)
 	case "content":
@@ -338,149 +289,16 @@ func (p *Plugin) readPage(ctx context.Context, data json.RawMessage) (pluginapi.
 		out["next_offset"] = end
 		out["more"] = end < len(page.Content)
 		out["content"] = slice
+	case "table":
+		return p.tableFrom(probe.ToolSessionID(ctx), entry, args.PageID, args.Ref, args.Index)
+	case "find":
+		return p.findFrom(entry, args.Query)
 	default:
-		return pluginapi.Result{}, errors.New("view must be outline, links or content")
+		return pluginapi.Result{}, errors.New("view must be outline, links, content, table or find")
 	}
 	return encode(out)
 }
 
-func (p *Plugin) followLink(ctx context.Context, data json.RawMessage) (pluginapi.Result, error) {
-	var args struct {
-		Ref string `json:"ref"`
-	}
-	if err := decode(data, &args); err != nil {
-		return pluginapi.Result{}, err
-	}
-	pageID, revision, local, ok := splitRef(strings.TrimSpace(args.Ref))
-	if !ok {
-		return pluginapi.Result{}, errors.New("ref is not a reference this tool issued; take one from web_read view=links")
-	}
-	entry, err := p.pageFor(probe.ToolSessionID(ctx), pageID, revision)
-	if err != nil {
-		return pluginapi.Result{}, err
-	}
-	for _, link := range entry.page.Links {
-		if link.Ref != local {
-			continue
-		}
-		if link.URL == "" {
-			return pluginapi.Result{}, errors.New("that link has no address on this page")
-		}
-		// Following is opening: the target is a new observation with its own handle.
-		return p.openPage(ctx, mustJSON(map[string]string{"url": link.URL}))
-	}
-	return pluginapi.Result{}, errors.New("STALE_REF: 这个链接不在该页面当前的内容里了；重新 web_read view=links")
-}
-
-func (p *Plugin) readTable(ctx context.Context, data json.RawMessage) (pluginapi.Result, error) {
-	var args struct {
-		Ref      string `json:"ref"`
-		PageID   string `json:"page_id"`
-		Index    int    `json:"index"`
-		Revision int    `json:"revision"`
-	}
-	if err := decode(data, &args); err != nil {
-		return pluginapi.Result{}, err
-	}
-	var (
-		entry  observed
-		err    error
-		local  string
-		pageID string
-	)
-	if strings.TrimSpace(args.Ref) != "" {
-		refPage, revision, refLocal, ok := splitRef(strings.TrimSpace(args.Ref))
-		if !ok {
-			return pluginapi.Result{}, errors.New("ref is not a reference this tool issued")
-		}
-		pageID = refPage
-		if entry, err = p.pageFor(probe.ToolSessionID(ctx), pageID, revision); err != nil {
-			return pluginapi.Result{}, err
-		}
-		local = refLocal
-	} else {
-		pageID = args.PageID
-		if entry, err = p.pageFor(probe.ToolSessionID(ctx), pageID, args.Revision); err != nil {
-			return pluginapi.Result{}, err
-		}
-		local = strconv.Itoa(args.Index)
-	}
-	for i, table := range entry.page.Tables {
-		// Compare on the index the reference carries, not on whatever the parser
-		// numbered the table: versionTableSummaries hands out index-based references.
-		if strconv.Itoa(i) != local {
-			continue
-		}
-		return encode(map[string]any{
-			"untrusted": true,
-			"page_id":   pageID,
-			"ref":       table.Ref,
-			"caption":   table.Caption,
-			"rows":      table.Rows,
-			"truncated": entry.page.Truncated,
-			"row_count": len(table.Rows),
-		})
-	}
-	return pluginapi.Result{}, errors.New("STALE_REF: 这张表不在该页面当前的内容里了；重新读取该页面")
-}
-
-func (p *Plugin) findInPage(ctx context.Context, data json.RawMessage) (pluginapi.Result, error) {
-	var args struct {
-		PageID   string `json:"page_id"`
-		Query    string `json:"query"`
-		Revision int    `json:"revision"`
-	}
-	if err := decode(data, &args); err != nil {
-		return pluginapi.Result{}, err
-	}
-	entry, err := p.pageFor(probe.ToolSessionID(ctx), args.PageID, args.Revision)
-	if err != nil {
-		return pluginapi.Result{}, err
-	}
-	query := strings.TrimSpace(args.Query)
-	if query == "" {
-		return pluginapi.Result{}, errors.New("query cannot be empty")
-	}
-	haystack := strings.ToLower(entry.page.Content)
-	needle := strings.ToLower(query)
-	hits := make([]map[string]any, 0, maxFindHits)
-	from := 0
-	for len(hits) < maxFindHits {
-		at := strings.Index(haystack[from:], needle)
-		if at < 0 {
-			break
-		}
-		start := from + at
-		end := start + len(needle)
-		left, right := start-findContext, end+findContext
-		if left < 0 {
-			left = 0
-		}
-		if right > len(entry.page.Content) {
-			right = len(entry.page.Content)
-		}
-		hits = append(hits, map[string]any{
-			"offset": start,
-			"text":   entry.page.Content[left:right],
-		})
-		from = end
-	}
-	return encode(map[string]any{
-		"untrusted":     true,
-		"page_id":       args.PageID,
-		"page_revision": entry.revision,
-		"query":         query,
-		"matches":       hits,
-		"hit_count":     len(hits),
-		"more":          len(hits) == maxFindHits,
-	})
-}
-
-// versionTableSummaries lists the tables with the reference readTable resolves.
-//
-// The index is used as the local part rather than whatever the parser happened to
-// number them: a caller that passes index=N and a caller that passes the reference
-// must land on the same table.
 func versionTableSummaries(tables []webtools.Table, pageID string, revision int) []map[string]any {
 	out := make([]map[string]any, 0, len(tables))
 	for i, table := range tables {
@@ -528,3 +346,96 @@ func filterLinks(links []webtools.Link, filter string) []webtools.Link {
 }
 
 func isUTF8Start(b byte) bool { return b&0xC0 != 0x80 }
+
+// tableFrom returns one table's rows, by reference or by index.
+func (p *Plugin) tableFrom(session string, entry observed, pageID, ref string, index int) (pluginapi.Result, error) {
+	local := strconv.Itoa(index)
+	if strings.TrimSpace(ref) != "" {
+		refPage, revision, refLocal, ok := splitRef(strings.TrimSpace(ref))
+		if !ok {
+			return pluginapi.Result{}, errors.New("ref is not a reference this tool issued")
+		}
+		current, err := p.pageFor(session, refPage, revision)
+		if err != nil {
+			return pluginapi.Result{}, err
+		}
+		entry, local, pageID = current, refLocal, refPage
+	}
+	for i, table := range entry.page.Tables {
+		// Compare on the index the reference carries: versionTableSummaries hands out
+		// index-based references, so the two ways in must land on the same table.
+		if strconv.Itoa(i) != local {
+			continue
+		}
+		return encode(map[string]any{
+			"untrusted": true,
+			"page_id":   pageID,
+			"page_revision": entry.revision,
+			"caption":   table.Caption,
+			"rows":      table.Rows,
+			"truncated": entry.page.Truncated,
+			"row_count": len(table.Rows),
+		})
+	}
+	return pluginapi.Result{}, errors.New("STALE_REF: 这张表不在该页面当前的内容里了；重新读取该页面")
+}
+
+// findFrom locates a phrase and reports where to read from.
+func (p *Plugin) findFrom(entry observed, query string) (pluginapi.Result, error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return pluginapi.Result{}, errors.New("query cannot be empty")
+	}
+	haystack := strings.ToLower(entry.page.Content)
+	needle := strings.ToLower(query)
+	hits := make([]map[string]any, 0, maxFindHits)
+	from := 0
+	for len(hits) < maxFindHits {
+		at := strings.Index(haystack[from:], needle)
+		if at < 0 {
+			break
+		}
+		start := from + at
+		end := start + len(needle)
+		left, right := start-findContext, end+findContext
+		if left < 0 {
+			left = 0
+		}
+		if right > len(entry.page.Content) {
+			right = len(entry.page.Content)
+		}
+		hits = append(hits, map[string]any{"offset": start, "text": entry.page.Content[left:right]})
+		from = end
+	}
+	return encode(map[string]any{
+		"untrusted":     true,
+		"page_revision": entry.revision,
+		"query":         query,
+		"matches":       hits,
+		"hit_count":     len(hits),
+		"more":          len(hits) == maxFindHits,
+	})
+}
+
+// followRef opens whatever a link reference points at.
+func (p *Plugin) followRef(ctx context.Context, value string) (pluginapi.Result, error) {
+	pageID, revision, local, ok := splitRef(strings.TrimSpace(value))
+	if !ok {
+		return pluginapi.Result{}, errors.New("ref is not a reference this tool issued; take one from view=links")
+	}
+	entry, err := p.pageFor(probe.ToolSessionID(ctx), pageID, revision)
+	if err != nil {
+		return pluginapi.Result{}, err
+	}
+	for _, link := range entry.page.Links {
+		if link.Ref != local {
+			continue
+		}
+		if link.URL == "" {
+			return pluginapi.Result{}, errors.New("that link has no address on this page")
+		}
+		return p.openPage(ctx, mustJSON(map[string]string{"url": link.URL}))
+	}
+	return pluginapi.Result{}, errors.New("STALE_REF: 这个链接不在该页面当前的内容里了；重新读取 view=links")
+}
+

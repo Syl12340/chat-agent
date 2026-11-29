@@ -418,6 +418,16 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 				return
 			}
 			if status != "completed" {
+				// The queue is not replayed into a failed turn: a provider outage or a
+				// rejected tool schema would fail the next message the same way, and
+				// running them one after another turns one failure into a pile of them.
+				// Pausing is what the queue already expects — but it has to actually
+				// happen here, because messages that arrived while this turn was running
+				// are waiting for a worker that is about to exit. Without it the
+				// conversation stays queued forever with nothing running.
+				if pauseErr := s.turns.Pause(id, true); pauseErr != nil {
+					log.Printf("chat turn pause after failure failed")
+				}
 				return
 			}
 			if observer := s.turnObserver; observer != nil {

@@ -1,6 +1,8 @@
 package workspace
 
 import (
+	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -90,5 +92,54 @@ func TestEscalatedLevelIsWhatGetsReported(t *testing.T) {
 	}
 	if effective == "read-only" {
 		t.Fatal("the reported level must be the escalated one, not the requested one")
+	}
+}
+
+// The command has to name the file it is meant to process, or it runs blind against
+// whatever the shell happens to find.
+func TestWebExecRequiresThePagePlaceholder(t *testing.T) {
+	plugin := &Plugin{}
+	_, err := plugin.webExec(context.Background(), json.RawMessage(`{"url":"https://example.com/a","command":"wc -c"}`))
+	if err == nil || !strings.Contains(err.Error(), "{page}") {
+		t.Fatalf("a command without {page} must be refused, got %v", err)
+	}
+}
+
+func TestWebExecRejectsAnUnknownMode(t *testing.T) {
+	plugin := &Plugin{}
+	raw := json.RawMessage(`{"url":"https://example.com/a","command":"wc -c {page}","mode":"danger-full-access"}`)
+	if _, err := plugin.webExec(context.Background(), raw); err == nil {
+		t.Fatal("web_exec must not accept an escalated level: the fetch is the host's job")
+	}
+}
+
+// A path handed to a shell is a path that will be split on spaces unless it is
+// quoted, and this one is generated, not chosen.
+func TestShellQuoteSurvivesAwkwardPaths(t *testing.T) {
+	cases := map[string]string{
+		"plain":        "'plain'",
+		"with space":   "'with space'",
+		"it's":         `'it'\''s'`,
+		"$(rm -rf /)":  "'$(rm -rf /)'",
+	}
+	for input, want := range cases {
+		if got := shellQuote(input); got != want {
+			t.Fatalf("shellQuote(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
+// A command that prints the whole page back has not processed it.
+func TestWebExecOutputIsBounded(t *testing.T) {
+	long := strings.Repeat("x", 20<<10)
+	out := cappedWebExecOutput(long)
+	if len(out) <= 16<<10 {
+		t.Fatalf("bounded output = %d bytes, expected the notice to be added", len(out))
+	}
+	if !strings.Contains(out, "truncated") {
+		t.Fatal("a truncated output must say so")
+	}
+	if got := cappedWebExecOutput("short"); got != "short" {
+		t.Fatalf("short output was altered: %q", got)
 	}
 }

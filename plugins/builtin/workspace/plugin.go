@@ -116,7 +116,7 @@ func (p *Plugin) Manifest() pluginapi.Manifest {
 	// that lists the tool without one would promise a capability the plugin cannot
 	// deliver.
 	if p.web != nil && p.web.FetchEnabled() {
-		tools = append(tools, "workspace_download")
+		tools = append(tools, "workspace_download", "web_exec")
 	}
 	return pluginapi.Manifest{
 		APIVersion: pluginapi.APIVersion, Kind: pluginapi.Kind,
@@ -200,9 +200,15 @@ func (p *Plugin) Register(registry *pluginapi.Registry) error {
 			Risk:       string(probe.RiskMedium),
 			Handler:    p.download,
 		})
+		if webExec := p.webExecTool(); webExec.Name != "" {
+			tools = append(tools, webExec)
+		}
 	}
 	for i, tool := range tools {
-		tool.Capability, tool.Order, tool.Timeout = "workspace.server", 710+i, 12*time.Second
+		if tool.Timeout <= 0 {
+			tool.Timeout = 12 * time.Second
+		}
+		tool.Capability, tool.Order = "workspace.server", 710+i
 		if err := registry.Tool(tool); err != nil {
 			return err
 		}
@@ -655,6 +661,115 @@ func resolveShellMode(mode, permissions, justification string) (string, error) {
 // same public-HTTPS policy applies as for reading a page. The destination is
 // written through a private temporary file and then renamed into place, so a
 // half-finished download can never become a file the shell picks up and treats as
+// webExecTool fetches a page and hands it to a confined command.
+//
+// The split is the whole point: the network is done by the host through the same
+// egress policy every other web tool uses, and the processing happens inside the
+// restricted shell with no network at all. That is what "reuse the sandbox shell"
+// means here - a model can pipe a page through sed, regex or a script without ever
+// holding a socket.
+func (p *Plugin) webExecTool() pluginapi.Tool {
+	return pluginapi.Tool{
+		Name:       "web_exec",
+		Kind:       "edit",
+		Order:      205,
+		Timeout:    30 * time.Second,
+		Usage: "use when a page needs processing rather than reading: pull one field out of a big document, filter rows, count things. Write the shell command and put {page} where the file goes. The fetch is done by the host under the same rules as web_fetch; the command runs in the restricted shell with no network.",
+		Description: "Fetch one public HTTPS page, save it into the workspace, and run a shell command over it with {page} replaced by the saved path. " +
+			"Returns the command's output. This is how a model processes a page it cannot read in full: the file never leaves the workspace, and the command cannot reach the network.",
+		Parameters: json.RawMessage(`{"type":"object","properties":{` +
+			`"url":{"type":"string","minLength":8,"maxLength":2048},` +
+			`"command":{"type":"string","minLength":1,"maxLength":2000,"description":"Shell command to run in the restricted shell. Use {page} for the fetched file, for example: python3 -c 'import sys,re;t=open(sys.argv[1]).read();print(len(re.findall(r\"<h2\",t)))' {page}"},` +
+			`"mode":{"type":"string","enum":["read-only","workspace-write"],"description":"read-only reads the page and writes nothing; workspace-write may also leave derived files."}` +
+			`},"required":["url","command"],"additionalProperties":false}`),
+		Handler: p.webExec,
+	}
+}
+
+func (p *Plugin) webExec(ctx context.Context, raw json.RawMessage) (pluginapi.Result, error) {
+	var args struct {
+		URL     string `json:"url"`
+		Command string `json:"command"`
+		Mode    string `json:"mode"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return pluginapi.Result{}, errors.New("invalid web_exec arguments")
+	}
+	mode := args.Mode
+	if mode == "" {
+		mode = "read-only"
+	}
+	if mode != "read-only" && mode != "workspace-write" {
+		return pluginapi.Result{}, errors.New("mode must be read-only or workspace-write")
+	}
+	if !strings.Contains(args.Command, "{page}") {
+		return pluginapi.Result{}, errors.New("command must reference {page} for the fetched content")
+	}
+	data, mediaType, err := p.web.Download(ctx, args.URL, downloadLimit)
+	if err != nil {
+		return pluginapi.Result{}, err
+	}
+	if len(data) == 0 {
+		return pluginapi.Result{}, errors.New("the address returned an empty body")
+	}
+	// The file lives under a per-call name so two concurrent calls cannot read each
+	// other's page, and it is removed when the call ends either way.
+	var random [8]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return pluginapi.Result{}, errors.New("could not allocate a scratch name")
+	}
+	scratch := filepath.Join(".ca-web", hex.EncodeToString(random[:])+".dat")
+	parent := filepath.Dir(scratch)
+	if err := p.root.MkdirAll(parent, 0o700); err != nil {
+		return pluginapi.Result{}, errors.New("could not prepare the scratch directory")
+	}
+	if err := p.root.WriteFile(scratch, data, 0o600); err != nil {
+		return pluginapi.Result{}, errors.New("could not save the page for processing")
+	}
+	defer func() { _ = p.root.Remove(scratch) }()
+	// Command lines are joined with spaces, so a path with spaces has to be quoted.
+	command := strings.ReplaceAll(args.Command, "{page}", shellQuote(scratch))
+	// The command runs from the workspace root: {page} is a workspace-relative path,
+	// so any other working directory would make it point somewhere that does not
+	// exist.
+	p.writeMu.Lock()
+	output, result, runErr := runShell(ctx, p.root.Name(), p.root.Name(), command, mode)
+	p.writeMu.Unlock()
+	if runErr != nil {
+		return pluginapi.Result{}, runErr
+	}
+	out, err := json.Marshal(map[string]any{
+		"untrusted":   true,
+		"url":         args.URL,
+		"media_type":  mediaType,
+		"bytes":       len(data),
+		"status":      result,
+		"output":      cappedWebExecOutput(output),
+		"mode":        mode,
+		"network":     "none: the command ran confined; the fetch was done by the host",
+		"unavailable": result == "SANDBOX_UNAVAILABLE",
+	})
+	if err != nil {
+		return pluginapi.Result{}, errors.New("web_exec result was not encodable")
+	}
+	return pluginapi.Result{Output: string(out)}, nil
+}
+
+// cappedWebExecOutput bounds what comes back to the model. A command that prints a
+// whole page back has not processed it.
+func cappedWebExecOutput(output string) string {
+	const limit = 16 << 10
+	if len(output) <= limit {
+		return output
+	}
+	return output[:limit] + "\n[truncated: the command printed more than 16 KiB]"
+}
+
+// shellQuote makes a path safe to paste into a command line.
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+}
+
 // validSHA256 reports a lowercase hex digest of the right length. The schema can
 // only bound the length, because the parameter validator has no pattern support.
 func validSHA256(value string) bool {

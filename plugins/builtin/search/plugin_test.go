@@ -91,7 +91,7 @@ func TestRegistersThroughLoader(t *testing.T) {
 	}
 	// Exploration belongs to the same capability: opening a page and reading views
 	// of it are how a model keeps looking instead of quoting one fetch.
-	for _, name := range []string{"web_open", "web_read", "web_follow", "web_table", "web_find"} {
+	for _, name := range []string{"web_open", "web_read"} {
 		if _, found := catalog.Tool(name); !found {
 			t.Fatalf("%s should be registered with the page reader", name)
 		}
@@ -103,10 +103,10 @@ func TestRegistersThroughLoader(t *testing.T) {
 	if admitted := catalog.Admit(pluginapi.Select(CapabilitySearch)); len(admitted.Tools) != 1 {
 		t.Fatalf("only the enabled capability may be admitted: %+v", admitted.Tools)
 	}
-	if admitted := catalog.Admit(pluginapi.AllowAll()); len(admitted.Tools) != 7 {
+	if admitted := catalog.Admit(pluginapi.AllowAll()); len(admitted.Tools) != 4 {
 		t.Fatalf("AllowAll should admit every tool: %+v", admitted.Tools)
 	}
-	if len(catalog.Tools()) != 7 {
+	if len(catalog.Tools()) != 4 {
 		t.Fatal("filtering the admission must not remove tools from the catalog")
 	}
 }

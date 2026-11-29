@@ -207,8 +207,8 @@ func TestStaleRevisionIsRefused(t *testing.T) {
 
 func TestFindReturnsHitsWithOffsets(t *testing.T) {
 	plugin, id := exploreFixture(t)
-	raw, _ := json.Marshal(map[string]any{"page_id": id, "query": "导数"})
-	result, err := plugin.findInPage(context.Background(), raw)
+	raw, _ := json.Marshal(map[string]any{"page_id": id, "view": "find", "query": "导数"})
+	result, err := plugin.readPage(context.Background(), raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,8 +228,8 @@ func TestFindReturnsHitsWithOffsets(t *testing.T) {
 		t.Fatal("a hit must carry the offset to read from")
 	}
 	// A phrase that is not there is an empty result, not an error.
-	raw, _ = json.Marshal(map[string]any{"page_id": id, "query": "不存在的词"})
-	result, err = plugin.findInPage(context.Background(), raw)
+	raw, _ = json.Marshal(map[string]any{"page_id": id, "view": "find", "query": "不存在的词"})
+	result, err = plugin.readPage(context.Background(), raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,8 +248,8 @@ func TestFollowRefusesAStaleReference(t *testing.T) {
 	// Re-open the same address so the observation advances.
 	page := webtools.Page{URL: "https://example.edu/courses", Content: "changed", Kind: webtools.KindArticle}
 	plugin.pages.put("", page)
-	raw, _ := json.Marshal(map[string]any{"ref": stale})
-	_, err := plugin.followLink(context.Background(), raw)
+	raw, _ := json.Marshal(map[string]any{"page_id": id, "view": "links", "ref": stale})
+	_, err := plugin.readPage(context.Background(), raw)
 	if err == nil || !strings.Contains(err.Error(), "STALE_REF") {
 		t.Fatalf("a reference from the previous revision must be refused, got %v", err)
 	}
@@ -259,13 +259,13 @@ func TestFollowRefusesAStaleReference(t *testing.T) {
 func TestTableResolvesByReferenceAndByIndex(t *testing.T) {
 	plugin, id := exploreFixture(t)
 	verse := ref(id, 1, "0")
-	raw, _ := json.Marshal(map[string]any{"ref": verse})
-	byRef, err := plugin.readTable(context.Background(), raw)
+	raw, _ := json.Marshal(map[string]any{"page_id": id, "view": "table", "ref": verse})
+	byRef, err := plugin.readPage(context.Background(), raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, _ = json.Marshal(map[string]any{"page_id": id, "index": 0})
-	byIndex, err := plugin.readTable(context.Background(), raw)
+	raw, _ = json.Marshal(map[string]any{"page_id": id, "view": "table", "index": 0})
+	byIndex, err := plugin.readPage(context.Background(), raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,8 +276,8 @@ func TestTableResolvesByReferenceAndByIndex(t *testing.T) {
 		t.Fatalf("the table rows are missing: %s", byIndex.Output)
 	}
 	// A reference to a table that is not there is stale, not a crash.
-	raw, _ = json.Marshal(map[string]any{"page_id": id, "index": 9})
-	if _, err := plugin.readTable(context.Background(), raw); err == nil {
+	raw, _ = json.Marshal(map[string]any{"page_id": id, "view": "table", "index": 9})
+	if _, err := plugin.readPage(context.Background(), raw); err == nil {
 		t.Fatal("a missing table must be reported")
 	}
 }
