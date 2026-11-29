@@ -23,6 +23,9 @@ type Session struct {
 	dataMu   sync.RWMutex
 	messages []Message
 	file     *os.File
+	// log owns the durable writes. The file stays here because opening, stat,
+	// rewrite and close all need it, but no caller writes through it directly.
+	log      *Log
 	lockPath string
 	closed   bool
 	failure  error
@@ -185,6 +188,7 @@ func openSessionFile(path, lockPath string) (_ *Session, openErr error) {
 			return nil, errors.New("session ends with an incomplete record; recovery required")
 		}
 	}
+	s.log = NewLog(s.file)
 	return s, nil
 }
 
@@ -225,27 +229,29 @@ func (s *Session) commit(record sessionRecord) error {
 	for _, message := range record.Messages {
 		record.Version = max(record.Version, messageFormat(message))
 	}
+	if err := s.log.Failure(); err != nil {
+		s.failure = err
+		return s.failure
+	}
+	// Encode here, not in the writer: the bytes are then immutable and the writer
+	// never reads a slice the session may still be appending to.
+	var data []byte
 	if s.file != nil {
-		data, err := json.Marshal(record)
+		encoded, err := json.Marshal(record)
 		if err != nil {
 			return err
 		}
-		data = append(data, '\n')
-		if len(data) >= 16<<20 {
+		encoded = append(encoded, '\n')
+		if len(encoded) >= 16<<20 {
 			return errors.New("session record exceeds 16 MiB limit")
 		}
-		n, err := s.file.Write(data)
-		if err == nil && n != len(data) {
-			err = io.ErrShortWrite
-		}
-		if err == nil {
-			err = s.file.Sync()
-		}
-		if err != nil {
-			s.failure = fmt.Errorf("persist session: %w", err)
-			return s.failure
-		}
+		data = encoded
 	}
+	// Publish to memory before handing the record over. The write is asynchronous
+	// now, so a reader that arrives in between must see the message rather than miss
+	// it entirely. What this gives up is the guarantee that an accepted append
+	// reached the disk when it returns; a failed write is reported on the next call
+	// and marks the session failing, and Close flushes what is still queued.
 	s.dataMu.Lock()
 	s.format = record.Version
 	if record.Reset {
@@ -259,6 +265,13 @@ func (s *Session) commit(record sessionRecord) error {
 		s.messages = append(s.messages, record.Messages...)
 	}
 	s.dataMu.Unlock()
+	if len(data) == 0 {
+		return nil
+	}
+	if err := s.log.Notify(data); err != nil {
+		s.failure = err
+		return err
+	}
 	return nil
 }
 
@@ -431,10 +444,16 @@ func (s *Session) DropTail(count int) (int, error) {
 		os.Remove(temporary)
 		return 0, err
 	}
-	if err := s.file.Close(); err != nil {
+	// The writer owns the file now. Stop it and let it drain before the file is
+	// closed and replaced, or the records still queued would be written into a file
+	// that no longer exists under this name.
+	if closeErr := s.log.Close(); closeErr != nil {
 		os.Remove(temporary)
-		return 0, err
+		return 0, closeErr
 	}
+	s.log = nil
+	// Log.Close closed the file as part of draining it, so there is nothing left to
+	// close here before the swap.
 	if err := os.Rename(temporary, path); err != nil {
 		os.Remove(temporary)
 		return 0, err
@@ -443,6 +462,7 @@ func (s *Session) DropTail(count int) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	s.log = NewLog(s.file)
 	s.dataMu.Lock()
 	s.messages = keep
 	s.summary = summary
@@ -457,10 +477,10 @@ func (s *Session) Close() error {
 		return nil
 	}
 	s.closed = true
-	var err error
-	if s.file != nil {
-		err = s.file.Close()
-	}
+	// Close drains every queued record and closes the file. Closing the file
+	// directly would abandon whatever the writer had not reached yet.
+	err := s.log.Close()
+	s.log = nil
 	if s.lockPath != "" {
 		err = errors.Join(err, os.Remove(s.lockPath))
 	}
