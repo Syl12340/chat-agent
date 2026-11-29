@@ -452,7 +452,7 @@ func (s *Server) runCare(r *http.Request, role, id string, automatic bool, now t
 	}
 	var settled companion.CareItem
 	settledOK := false
-	_, _, persisted, generateErr := s.runProactive(ctx, role, preferred, "care", claimed.ID, trigger, careFollowupPrompt, 160, timeout, sourceCheck, func(sessionID string, response probe.Message, messageIndex int) (probe.Message, bool, error) {
+	_, _, persisted, generateErr := s.runProactive(ctx, role, preferred, "care", claimed.ID, trigger, careFollowupPrompt, 160, timeout, nil, sourceCheck, func(sessionID string, response probe.Message, messageIndex int) (probe.Message, bool, error) {
 		if strings.TrimSpace(response.Content) == "[沉默]" {
 			item, finishErr := s.life.SilenceCare(role, id, claimed.Revision)
 			if finishErr != nil {

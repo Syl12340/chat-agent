@@ -133,5 +133,82 @@ func (s *Server) imageTools(role, sessionID string, requests ...string) []probe.
 		tools[0].Description = "Submit one job to the configured image renderer and return its durable job_id immediately. Use image_status to query it and image_cancel only on the user's request."
 		tools = append(tools, s.imageControlTools(sessionID)...)
 	}
+	if editor, ok := s.imagegen.(interface{ EditingCapable() bool }); ok && editor.EditingCapable() {
+		tools = append(tools, s.imageEditTool(role, sessionID))
+	}
 	return tools
+}
+
+// imageEditTool changes a picture that already exists in this conversation.
+//
+// The source is named by image id and read from the session's own media store,
+// never by path: the model can only edit pictures the host already accepted, and it
+// still cannot touch the filesystem.
+func (s *Server) imageEditTool(role, sessionID string) probe.Tool {
+	return probe.Tool{
+		Name:  "image_edit",
+		Order: 661,
+		Usage: "use when the user asks to change a picture that is already in this conversation — recolor, restyle, remove or add something. Give the image_id of that picture and describe the change. The instruction is passed through as written, so say exactly what should change.",
+		Description: "Edit an existing image from this conversation and attach the result as a new image. " +
+			"Returns a new image reference; the original is untouched. " +
+			"The edit keeps the source's proportions. If the backend refuses the instruction, the refusal is reported as-is — repeat it to the user instead of rephrasing and trying again.",
+		Parameters: json.RawMessage(`{"type":"object","properties":{` +
+			`"image_id":{"type":"string","minLength":1,"maxLength":64,"description":"Id of an image already in this conversation, as returned by a previous image call or attached by the user."},` +
+			`"prompt":{"type":"string","minLength":1,"maxLength":1024,"description":"What to change, stated plainly. It is not rewritten before reaching the renderer."}` +
+			`},"required":["image_id","prompt"],"additionalProperties":false}`),
+		Timeout: 4 * 60 * 1e9,
+		Execute: func(ctx context.Context, data json.RawMessage) (probe.ToolResult, error) {
+			if err := ctx.Err(); err != nil {
+				return probe.ToolResult{}, err
+			}
+			var args struct {
+				ImageID string `json:"image_id"`
+				Prompt  string `json:"prompt"`
+			}
+			if err := toolInput(data, &args); err != nil {
+				return probe.ToolResult{}, err
+			}
+			source, bytesOfSource, err := s.images.Get(role, sessionID, args.ImageID)
+			if err != nil {
+				return probe.ToolResult{}, errors.New("这张图片不在当前会话里；确认 image_id 来自本轮对话")
+			}
+			editor, ok := s.imagegen.(imagegen.ImageEditor)
+			if !ok {
+				return probe.ToolResult{}, errors.New("当前配置的图像后端不支持编辑")
+			}
+			result, err := editor.Edit(ctx, imagegen.EditRequest{
+				Image:  bytesOfSource,
+				Prompt: args.Prompt,
+				Width:  source.Width,
+				Height: source.Height,
+			})
+			if err != nil {
+				return probe.ToolResult{}, err
+			}
+			if result == nil || len(result.Images) == 0 {
+				return probe.ToolResult{}, errors.New("图像编辑没有产出图片")
+			}
+			item, err := s.images.Upload(role, sessionID, bytes.NewReader(result.Images[0].Data))
+			if err != nil {
+				return probe.ToolResult{}, errors.New("编辑后的图片无法保存到会话")
+			}
+			out, err := json.Marshal(struct {
+				ImageID string `json:"image_id"`
+				URL     string `json:"url"`
+				Source  string `json:"source_image_id"`
+				Profile string `json:"profile"`
+				Note    string `json:"note"`
+			}{
+				ImageID: item.ID,
+				URL:     fmt.Sprintf("/api/sessions/%s/images/%s", sessionID, item.ID),
+				Source:  args.ImageID,
+				Profile: result.Profile,
+				Note:    "编辑结果已作为新图片附加到本会话；原图未改动。不要粘贴这个 URL。",
+			})
+			if err != nil {
+				return probe.ToolResult{}, errors.New("图像结果无法编码")
+			}
+			return probe.ToolResult{Output: string(out)}, nil
+		},
+	}
 }

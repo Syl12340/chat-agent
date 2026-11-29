@@ -25,6 +25,7 @@ import (
 	"chat-agent/internal/courseware"
 	"chat-agent/internal/decision"
 	"chat-agent/internal/deviceauth"
+	"chat-agent/internal/embedding"
 	"chat-agent/internal/imagegen"
 	"chat-agent/internal/interactive"
 	"chat-agent/internal/media"
@@ -68,6 +69,10 @@ type Config struct {
 	AndroidReleaseDir string
 	Speech            SpeechConfig
 	Semantic          semantic.Config
+	// Embedding is the platform's vector endpoint. It is optional and currently has
+	// no automatic consumer; it exists so a caller that wants vectors has a checked
+	// path to them instead of hand-rolling one.
+	Embedding embedding.Config
 	Decision          decision.Config
 	Images            imagegen.Config
 	// ImageRemote, when set, replaces Images: the GPU lives on another machine
@@ -147,6 +152,10 @@ type Server struct {
 	// offer costs the model a call that can only fail.
 	decisionDown atomic.Bool
 	imagegen     imagegen.Generator
+	// embedder is the platform's vector client. It is stored rather than rebuilt so
+	// the status endpoint reports the capability that actually exists, not the one
+	// the configuration asked for.
+	embedder *embedding.Client
 
 	plugins *pluginapi.Catalog
 	// pluginPolicy is the host's grant for the loaded catalog. Capability
@@ -241,6 +250,7 @@ func New(c Config) (*Server, error) {
 	if reranker := semantic.New(c.Semantic); reranker != nil {
 		mem.SetReranker(reranker)
 	}
+	embedder := embedding.New(c.Embedding)
 	taskStore, err := tasks.Open(filepath.Join(path, "tasks"))
 	if err != nil {
 		mem.Close()
@@ -358,7 +368,7 @@ func New(c Config) (*Server, error) {
 		webClient.Close()
 		return nil, errors.Join(err, images.Close(), push.close(), topicStore.Close(), deviceStore.Close(), activityStore.Close(), turnStore.Close(), runtimeStore.Close(), lifeStore.Close(), companionStore.Close(), taskStore.Close(), mem.Close())
 	}
-	s := &Server{decision: decision.New(c.Decision), imagegen: imageGen, localQueue: newLocalQueue(filepath.Join(path, "local-agent", "operations.json")), approvals: probe.NewApprovalStore(), devices: deviceStore, activities: activityStore, courseware: coursewareStore, life: lifeStore, turns: turnStore, runtime: runtimeStore, workCtx: workCtx, workCancel: workCancel, careSlots: make(chan struct{}, 1), hostGrants: hostGrants, config: c, tokenHash: sha256.Sum256([]byte(c.AccessToken)), sessions: map[string]*probe.Session{}, runs: map[string]*runState{}, roles: roleManager, memory: mem, companion: companionStore, tasks: taskStore, web: webClient, location: location, transportGeneration: hex.EncodeToString(transportBytes[:]), transportStartedAt: time.Now().UTC()}
+	s := &Server{decision: decision.New(c.Decision), imagegen: imageGen, embedder: embedder, localQueue: newLocalQueue(filepath.Join(path, "local-agent", "operations.json")), approvals: probe.NewApprovalStore(), devices: deviceStore, activities: activityStore, courseware: coursewareStore, life: lifeStore, turns: turnStore, runtime: runtimeStore, workCtx: workCtx, workCancel: workCancel, careSlots: make(chan struct{}, 1), hostGrants: hostGrants, config: c, tokenHash: sha256.Sum256([]byte(c.AccessToken)), sessions: map[string]*probe.Session{}, runs: map[string]*runState{}, roles: roleManager, memory: mem, companion: companionStore, tasks: taskStore, web: webClient, location: location, transportGeneration: hex.EncodeToString(transportBytes[:]), transportStartedAt: time.Now().UTC()}
 	s.modelConfigs = modelConfigs
 	// Built-in plugins: each one is a Go value registered statically. A plugin
 	// whose dependencies are missing lands in Catalog.Unavailable instead of
@@ -669,7 +679,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 // version is the service version reported by /api/status.
-const version = "0.7.53"
+const version = "0.7.54"
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	model := s.config.Agent.Model
@@ -677,7 +687,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		model = "chat-agent Demo"
 	}
 	identity := currentAuth(r)
-	status := map[string]any{"name": "chat-agent", "version": version, "auth_method": identity.Method, "device_id": identity.Device.ID, "device_admin": identity.Method == "owner" || identity.Device.Admin, "desktop_local": s.config.DesktopLocal, "speech_enabled": s.speechEnabled(), "speech_max_chars": 1200, "model": model, "demo": s.config.Agent.Demo, "max_output": s.config.Agent.MaxOutputTokens, "thinking_max_output": s.config.ThinkingMaxOutput, "max_turns": s.config.Agent.MaxTurns, "max_tools": s.config.Agent.MaxToolCalls, "continuous_loop": s.config.Agent.MaxTurns == 0 && s.config.Agent.MaxToolCalls == 0, "timeout_seconds": s.config.Agent.Timeout.Seconds(), "time_zone": s.location.String(), "web_fetch": s.web.FetchEnabled(), "web_search": s.web.SearchEnabled(), "image_generation": s.imageAvailable(), "image_reason": s.imageUnavailableReason(), "reminder_delivery": "inbox", "scheduler_ok": s.schedulerOK.Load(), "onebot_enabled": s.onebot != nil, "qq_official_enabled": s.qqofficial != nil, "astrbot_enabled": s.astrbot != nil, "semantic_rerank": s.config.Semantic.Model, "speech_model": s.config.Speech.Model, "transport": s.transportInfo(r)}
+	status := map[string]any{"name": "chat-agent", "version": version, "auth_method": identity.Method, "device_id": identity.Device.ID, "device_admin": identity.Method == "owner" || identity.Device.Admin, "desktop_local": s.config.DesktopLocal, "speech_enabled": s.speechEnabled(), "speech_max_chars": 1200, "model": model, "demo": s.config.Agent.Demo, "max_output": s.config.Agent.MaxOutputTokens, "thinking_max_output": s.config.ThinkingMaxOutput, "max_turns": s.config.Agent.MaxTurns, "max_tools": s.config.Agent.MaxToolCalls, "continuous_loop": s.config.Agent.MaxTurns == 0 && s.config.Agent.MaxToolCalls == 0, "timeout_seconds": s.config.Agent.Timeout.Seconds(), "time_zone": s.location.String(), "web_fetch": s.web.FetchEnabled(), "web_search": s.web.SearchEnabled(), "image_generation": s.imageAvailable(), "image_reason": s.imageUnavailableReason(), "reminder_delivery": "inbox", "scheduler_ok": s.schedulerOK.Load(), "onebot_enabled": s.onebot != nil, "qq_official_enabled": s.qqofficial != nil, "astrbot_enabled": s.astrbot != nil, "semantic_rerank": s.config.Semantic.Model, "semantic_rerank_multimodal": s.config.Semantic.ModelMultimodal, "embedding_model": embeddingModel(s.embedder), "speech_model": s.config.Speech.Model, "transport": s.transportInfo(r)}
 	if s.config.InstanceName != "" {
 		status["account"] = map[string]string{"id": s.devices.ServerID(), "name": s.config.InstanceName}
 	}
@@ -1077,6 +1087,14 @@ func (s *Server) reset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// embeddingModel names the vector model in use, or empty when vectors are off.
+func embeddingModel(client *embedding.Client) string {
+	if client == nil {
+		return ""
+	}
+	return client.Model()
 }
 
 // Close cancels runs, joins them, then releases session files and writer locks.

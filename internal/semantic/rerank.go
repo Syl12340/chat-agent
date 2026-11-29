@@ -21,14 +21,18 @@ type Config struct {
 	BaseURL string
 	APIKey  string
 	Model   string
-	Timeout time.Duration
+	// ModelMultimodal is the model used when a candidate carries a picture, for
+	// example ecnu-rerank-vl. Empty disables multimodal ranking.
+	ModelMultimodal string
+	Timeout         time.Duration
 }
 
 type Client struct {
-	endpoint string
-	key      string
-	model    string
-	http     *http.Client
+	endpoint        string
+	key             string
+	model           string
+	multimodalModel string
+	http            *http.Client
 
 	mu       sync.Mutex
 	failures int
@@ -60,10 +64,11 @@ func New(c Config) *Client {
 		timeout = 2500 * time.Millisecond
 	}
 	return &Client{
-		endpoint: base + "/rerank",
-		key:      c.APIKey,
-		model:    c.Model,
-		http:     &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		endpoint:        base + "/rerank",
+		key:             c.APIKey,
+		model:           c.Model,
+		multimodalModel: strings.TrimSpace(c.ModelMultimodal),
+		http:            &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 }
 

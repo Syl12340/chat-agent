@@ -30,7 +30,12 @@ type Config struct {
 	MaxTurns, MaxToolCalls, MaxOutputTokens int
 	Timeout                                 time.Duration
 	TokenParameter                          string
-	Demo                                    bool
+	// ResponseFormat asks the provider to constrain decoding to a schema instead of
+	// hoping the prompt was followed. It is a raw OpenAI-style response_format
+	// object, so a caller opts in per run rather than globally: a model that does not
+	// support constrained decoding must still work for everything else.
+	ResponseFormat json.RawMessage
+	Demo           bool
 	SystemPrompt, HostPrompt, Reference     string
 	Tools                                   []Tool
 	DisableBuiltinClock                     bool

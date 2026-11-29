@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -16,6 +17,25 @@ import (
 	"strings"
 	"time"
 )
+
+// EditRequest asks a backend to change a picture it is given.
+//
+// It is separate from Request because editing starts from bytes that already exist
+// rather than from a description, and a backend that can draw may still be unable
+// to edit. Callers must check for ImageEditor before promising the capability.
+type EditRequest struct {
+	Image  []byte
+	Prompt string
+	// Width and Height describe the source, so the result can report the size it
+	// actually kept.
+	Width  int
+	Height int
+}
+
+// ImageEditor is implemented by backends that can modify an existing picture.
+type ImageEditor interface {
+	Edit(context.Context, EditRequest) (*Result, error)
+}
 
 // ECNU talks to the campus platform's own image endpoint.
 //
@@ -25,11 +45,12 @@ import (
 // at all - the local renderer is better when it is reachable, and this one is
 // reachable when the laptop is asleep.
 type ECNU struct {
-	endpoint string
-	key      string
-	model    string
-	client   *http.Client
-	maxBytes int64
+	endpoint     string
+	editEndpoint string
+	key          string
+	model        string
+	client       *http.Client
+	maxBytes     int64
 }
 
 type ECNUConfig struct {
@@ -74,11 +95,12 @@ func NewECNU(c ECNUConfig) *ECNU {
 		timeout = 3 * time.Minute
 	}
 	return &ECNU{
-		endpoint: base + "/images/generations",
-		key:      key,
-		model:    model,
-		client:   &http.Client{Timeout: timeout},
-		maxBytes: ecnuMaxBytes,
+		endpoint:     base + "/images/generations",
+		editEndpoint: base + "/images/edits",
+		key:          key,
+		model:        model,
+		client:       &http.Client{Timeout: timeout},
+		maxBytes:     ecnuMaxBytes,
 	}
 }
 
@@ -199,6 +221,79 @@ func (e *ECNU) Generate(ctx context.Context, req Request) (*Result, error) {
 		// the status is all that can honestly be reported.
 		return nil, fmt.Errorf("图像接口返回 HTTP %d", resp.StatusCode)
 	}
+	return e.decodePayload(raw, width, height)
+}
+
+// Edit changes an existing picture instead of drawing a new one.
+//
+// The endpoint takes the source as multipart, and unlike generation the prompt is
+// passed through untouched: no expansion, no translation. What comes back is the
+// same payload shape, so the decoding is shared.
+func (e *ECNU) Edit(ctx context.Context, req EditRequest) (*Result, error) {
+	if e == nil {
+		return nil, ErrUnavailable
+	}
+	prompt := strings.TrimSpace(req.Prompt)
+	if prompt == "" {
+		return nil, errors.New("编辑指令不能为空")
+	}
+	if len([]rune(prompt)) > ecnuMaxPrompt {
+		return nil, fmt.Errorf("编辑指令超过 %d 个字符，校园平台接口不接受", ecnuMaxPrompt)
+	}
+	if len(req.Image) == 0 {
+		return nil, errors.New("缺少要编辑的图片")
+	}
+	sourceMIME, ok := sniffImageMIME(req.Image)
+	if !ok {
+		return nil, errors.New("要编辑的内容不是可识别的图片")
+	}
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	if err := writer.WriteField("model", e.model); err != nil {
+		return nil, errors.New("无法构造图像编辑请求")
+	}
+	if err := writer.WriteField("prompt", prompt); err != nil {
+		return nil, errors.New("无法构造图像编辑请求")
+	}
+	if err := writer.WriteField("response_format", "b64_json"); err != nil {
+		return nil, errors.New("无法构造图像编辑请求")
+	}
+	part, err := writer.CreateFormFile("image", "source."+extensionFor(sourceMIME))
+	if err != nil {
+		return nil, errors.New("无法构造图像编辑请求")
+	}
+	if _, err := part.Write(req.Image); err != nil {
+		return nil, errors.New("无法构造图像编辑请求")
+	}
+	if err := writer.Close(); err != nil {
+		return nil, errors.New("无法构造图像编辑请求")
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, e.editEndpoint, &body)
+	if err != nil {
+		return nil, errors.New("无法构造图像编辑请求")
+	}
+	httpReq.Header.Set("Content-Type", writer.FormDataContentType())
+	httpReq.Header.Set("Authorization", "Bearer "+e.key)
+	resp, err := e.client.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("%w：%v", ErrUnavailable, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, e.maxBytes))
+	if err != nil {
+		return nil, fmt.Errorf("%w：读取响应失败", ErrUnavailable)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("图像编辑接口返回 HTTP %d", resp.StatusCode)
+	}
+	// The edit keeps the source's shape, so the caller is told the source size
+	// rather than a size it never chose.
+	return e.decodePayload(raw, req.Width, req.Height)
+}
+
+// decodePayload turns one response body into a Result, refusing all the ways it can
+// quietly not be a picture.
+func (e *ECNU) decodePayload(raw []byte, width, height int) (*Result, error) {
 	var payload struct {
 		Created int `json:"created"`
 		// ErrMessage carries the refusal. The endpoint answers 200 with this set
@@ -433,6 +528,60 @@ func (f *Fallback) Generate(ctx context.Context, req Request) (*Result, error) {
 		return nil, firstErr
 	}
 	return nil, ErrUnavailable
+}
+
+// EditingCapable reports whether any backend can edit. The tool is only offered
+// when this is true, so the model is never handed a capability that would answer
+// "not supported" for every call.
+func (f *Fallback) EditingCapable() bool {
+	if f == nil {
+		return false
+	}
+	for _, backend := range []Generator{f.Primary, f.Backup} {
+		if backend == nil {
+			continue
+		}
+		if _, ok := backend.(ImageEditor); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// Edit forwards to a backend that can actually edit. A backend that only draws is
+// skipped rather than asked to do something it cannot.
+func (f *Fallback) Edit(ctx context.Context, req EditRequest) (*Result, error) {
+	if f == nil {
+		return nil, ErrUnavailable
+	}
+	var unreachable error
+	for _, backend := range []Generator{f.Primary, f.Backup} {
+		if backend == nil {
+			continue
+		}
+		if probe, ok := backend.(interface{ Healthy() bool }); ok && !probe.Healthy() {
+			continue
+		}
+		editor, ok := backend.(ImageEditor)
+		if !ok {
+			continue
+		}
+		result, err := editor.Edit(ctx, req)
+		if err == nil {
+			return result, nil
+		}
+		if errors.Is(err, ErrUnavailable) {
+			if unreachable == nil {
+				unreachable = err
+			}
+			continue
+		}
+		return nil, err
+	}
+	if unreachable != nil {
+		return nil, unreachable
+	}
+	return nil, errors.New("当前配置的图像后端不支持编辑")
 }
 
 // errBackendUnreachable marks a failure that says nothing about the request.

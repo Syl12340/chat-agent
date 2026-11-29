@@ -137,7 +137,7 @@ func proactiveRequestID(kind, id string) (string, error) {
 	return value, nil
 }
 
-func (s *Server) runProactive(parent context.Context, role, preferred, kind, triggerID string, trigger any, instruction string, outputLimit int, timeout time.Duration, sourceCheck proactiveSourceCheck, finalize proactiveFinalizer) (targetID string, message probe.Message, persisted bool, runErr error) {
+func (s *Server) runProactive(parent context.Context, role, preferred, kind, triggerID string, trigger any, instruction string, outputLimit int, timeout time.Duration, responseFormat json.RawMessage, sourceCheck proactiveSourceCheck, finalize proactiveFinalizer) (targetID string, message probe.Message, persisted bool, runErr error) {
 	encoded, err := json.Marshal(trigger)
 	if err != nil || len(encoded) > 16<<10 || !json.Valid(encoded) || finalize == nil {
 		return "", probe.Message{}, false, errors.New("invalid proactive trigger")
@@ -186,6 +186,9 @@ func (s *Server) runProactive(parent context.Context, role, preferred, kind, tri
 		c.Timeout = min(c.Timeout, timeout)
 		c.Thinking = ""
 		c.ReasoningEffort = ""
+		// Only the caller that parses JSON strictly asks for constrained decoding.
+		// A run whose answer is prose must not be forced into a schema.
+		c.ResponseFormat = responseFormat
 		c.RequestID = requestID
 		c.Recorder = recorder
 		c.Reference = string(encoded)

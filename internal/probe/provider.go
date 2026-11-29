@@ -30,7 +30,9 @@ type ModelRequest struct {
 	TokenParameter  string       `json:"token_parameter"`
 	Thinking        string       `json:"thinking,omitempty"`
 	ReasoningEffort string       `json:"reasoning_effort,omitempty"`
-	HistoryFloor    int          `json:"history_floor"`
+	// ResponseFormat is passed through untouched when set.
+	ResponseFormat json.RawMessage `json:"response_format,omitempty"`
+	HistoryFloor   int             `json:"history_floor"`
 	HostStep        StepContext  `json:"host_step"`
 }
 
@@ -85,6 +87,7 @@ func (a *Agent) stream(ctx context.Context, step int, assembly PromptAssembly, e
 	}
 	request := ModelRequest{Model: a.config.Model, System: assembly.System,
 		Messages: modelVisibleMessages(messages), Tools: assembly.Tools.Schemas(), Thinking: a.config.Thinking, ReasoningEffort: a.config.ReasoningEffort,
+		ResponseFormat: a.config.ResponseFormat,
 		MaxOutputTokens: a.config.MaxOutputTokens, TokenParameter: a.config.TokenParameter, HistoryFloor: assembly.HistoryFloor, HostStep: assembly.Step}
 	if a.config.Recorder != nil {
 		if err := a.config.Recorder.ModelRequested(ctx, step, request); err != nil {
@@ -218,6 +221,12 @@ func (p *ChatCompletionsProvider) Stream(ctx context.Context, input ModelRequest
 	}
 	if input.ReasoningEffort != "" {
 		body["reasoning_effort"] = input.ReasoningEffort
+	}
+	if len(input.ResponseFormat) > 0 {
+		// Constrained decoding: the provider rejects output that does not match the
+		// schema, which is the only way "return only JSON" becomes a guarantee rather
+		// than a request.
+		body["response_format"] = input.ResponseFormat
 	}
 	if len(input.Tools) > 0 {
 		tools := make([]any, 0, len(input.Tools))

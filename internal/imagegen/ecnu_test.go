@@ -255,6 +255,88 @@ func TestFallbackFlattensTypedNils(t *testing.T) {
 	}
 }
 
+func TestECNUEditSendsMultipartAndKeepsTheSourceShape(t *testing.T) {
+	var gotField map[string]string
+	var gotImageBytes int
+	client, server := newTestECNU(t, func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(8 << 20); err != nil {
+			t.Errorf("edit must be multipart: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		gotField = map[string]string{
+			"model":           r.FormValue("model"),
+			"prompt":          r.FormValue("prompt"),
+			"response_format": r.FormValue("response_format"),
+		}
+		if file, _, err := r.FormFile("image"); err == nil {
+			buf := make([]byte, 4096)
+			n, _ := file.Read(buf)
+			gotImageBytes = n
+			file.Close()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"created":2,"data":[{"b64_json":"` + base64.StdEncoding.EncodeToString(pngBytes) + `"}]}`))
+	})
+	client.editEndpoint = server.URL + "/images/edits"
+	result, err := client.Edit(context.Background(), EditRequest{Image: pngBytes, Prompt: "改成黑色", Width: 768, Height: 768})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotField["model"] != "ecnu-image" || gotField["prompt"] != "改成黑色" {
+		t.Fatalf("multipart fields = %v", gotField)
+	}
+	// Base64 is requested here too: the URL variant expires.
+	if gotField["response_format"] != "b64_json" {
+		t.Fatalf("response_format = %q, want b64_json", gotField["response_format"])
+	}
+	if gotImageBytes == 0 {
+		t.Fatal("the source image was not uploaded")
+	}
+	if len(result.Images) != 1 || result.Images[0].Width != 768 || result.Images[0].Height != 768 {
+		t.Fatalf("result = %+v, want the source shape reported", result.Images)
+	}
+}
+
+func TestECNUEditRejectsANonImageSource(t *testing.T) {
+	client, _ := newTestECNU(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("a non-image source should not reach the network")
+	})
+	if _, err := client.Edit(context.Background(), EditRequest{Image: []byte("plain text"), Prompt: "x"}); err == nil {
+		t.Fatal("expected a rejection")
+	}
+	if _, err := client.Edit(context.Background(), EditRequest{Image: pngBytes, Prompt: "  "}); err == nil {
+		t.Fatal("an empty instruction must be refused")
+	}
+}
+
+// A backend that only draws must not advertise editing.
+func TestFallbackReportsEditingOnlyWhenABackendCanEdit(t *testing.T) {
+	drawOnly := &stubGenerator{profile: "comfy", healthy: true}
+	if NewFallback(drawOnly, nil).EditingCapable() {
+		t.Fatal("a draw-only backend cannot edit")
+	}
+	editing := &stubEditor{stubGenerator: stubGenerator{profile: "ecnu-image", healthy: true}}
+	combined := NewFallback(editing, nil)
+	if !combined.EditingCapable() {
+		t.Fatal("an editing backend should be reported as such")
+	}
+	result, err := combined.Edit(context.Background(), EditRequest{Image: pngBytes, Prompt: "改"})
+	if err != nil || result == nil {
+		t.Fatalf("edit through the editor: %v", err)
+	}
+}
+
+type stubEditor struct {
+	stubGenerator
+	edits int
+}
+
+func (s *stubEditor) Edit(_ context.Context, _ EditRequest) (*Result, error) {
+	s.edits++
+	return &Result{Profile: s.profile, Images: []Image{{Data: pngBytes, MIME: "image/png", Width: 512, Height: 512}}}, nil
+}
+
 func TestECNUSizesAreTheOnesTheEndpointAccepts(t *testing.T) {
 	want := map[string]bool{"512x512": true, "768x768": true, "1024x1024": true, "1280x720": true, "720x1280": true}
 	if len(ecnuSizes) != len(want) {
