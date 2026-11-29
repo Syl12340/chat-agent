@@ -193,6 +193,9 @@ func (s *Server) runProactive(parent context.Context, role, preferred, kind, tri
 		c.Recorder = recorder
 		c.Reference = string(encoded)
 		c.HostPrompt = proactiveHostPolicy + "\n" + instruction
+		// This turn was started by the host, not by the person. Tool availability can
+		// see that and decline the ones that only make sense when asked for.
+		c.Proactive = true
 	})
 	if err != nil {
 		return target.id, probe.Message{}, false, err

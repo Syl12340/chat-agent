@@ -14,6 +14,14 @@ type StepContext struct {
 	ResponsesLeft int    `json:"responses_left"`
 	CallsLeft     int    `json:"calls_left"`
 	ToolsAllowed  bool   `json:"tools_allowed"`
+	// UsedTools names the tools called earlier in this turn, so an availability
+	// condition can keep a capability that is already in use instead of making the
+	// model rediscover it on the next step.
+	UsedTools []string `json:"used_tools,omitempty"`
+	// Proactive marks a turn the host started rather than one a person sent. Those
+	// turns are short and answering into a conversation nobody opened with a
+	// workspace shell is worse than not offering it.
+	Proactive bool `json:"proactive,omitempty"`
 }
 
 // StepState refreshes dynamic reference and the effective-history boundary.
@@ -156,5 +164,5 @@ func (a *Agent) stepContext(number, calls int, allowed bool) StepContext {
 	if a.config.MaxToolCalls > 0 {
 		callsLeft = max(0, a.config.MaxToolCalls-calls)
 	}
-	return StepContext{RoleID: a.config.RoleID, SessionID: a.config.SessionID, Number: number, ResponsesLeft: responsesLeft, CallsLeft: callsLeft, ToolsAllowed: allowed}
+	return StepContext{RoleID: a.config.RoleID, SessionID: a.config.SessionID, Number: number, ResponsesLeft: responsesLeft, CallsLeft: callsLeft, ToolsAllowed: allowed, UsedTools: a.usedToolNames(), Proactive: a.config.Proactive}
 }

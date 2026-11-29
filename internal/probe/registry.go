@@ -71,42 +71,28 @@ type ToolRegistry struct{ tools []registeredTool }
 // ToolSet is a step-owned admission snapshot shared by the assembler and
 // executor. Its maps and definitions are private; callers only get copies.
 type ToolSet struct {
-	step    StepContext
-	ordered []registeredTool
-	byName  map[string]registeredTool
+	step     StepContext
+	ordered  []registeredTool
+	byName   map[string]registeredTool
+	deferred []string
 }
 
-// MaxTools bounds the catalog offered to one step. The limit exists because
-// selection quality falls as the list grows, not because of a storage cost, so
-// raising it needs a reason beyond "one more capability arrived".
+// MaxTools bounds the tools offered to one step, not the number of capabilities a
+// deployment may install. Selection quality falls as the list grows, which is a
+// statement about one request; a catalog that grows past it is not a fault.
 //
-// It has now been raised three times, and the third raise is the instructive one.
-// The second raise assumed host tools were the whole story: they are admitted only to
-// conversations the operator named, so a larger ceiling applied to a narrow case. Then
-// local_workspace and a maintenance action were added, and every conversation in the
-// granted session went over the limit — including plain "how is the server doing".
-//
-// The refusal is logged as "turn agent unavailable: too many tools", but the turn's
-// category says generation_failed, which reads like an upstream fault. It is not; the
-// request never left the host.
-//
-// The real answer remains per-turn scoping. Until then this is generous, and the
-// refusal names every tool it saw.
+// It used to be checked in NewToolRegistry, so one more installed capability failed
+// the assembly of every conversation at once, including "how is the server doing".
+// The limit now applies where it belongs: Resolve keeps at most MaxTools of the
+// tools that are available to this step, and reports the ones it left out.
 const MaxTools = 48
 
-// ErrTooManyTools marks a registry that refused to build. Callers wrap it so the
-// failure is not mistaken for a model-side problem: the request never leaves the
-// host, and reporting it as a generation failure sends the reader to the wrong place.
+// ErrTooManyTools is kept for callers that recognized the old registry refusal.
+// A catalog is no longer rejected for its size; a step that cannot fit its
+// available tools is reported on the ToolSet instead.
 var ErrTooManyTools = errors.New("too many tools")
 
 func NewToolRegistry(definitions []Tool) (*ToolRegistry, error) {
-	if len(definitions) > MaxTools {
-		names := make([]string, 0, len(definitions))
-		for _, tool := range definitions {
-			names = append(names, tool.Name)
-		}
-		return nil, fmt.Errorf("%w: %d registered, limit %d: %s", ErrTooManyTools, len(definitions), MaxTools, strings.Join(names, ", "))
-	}
 	r := &ToolRegistry{}
 	names := map[string]bool{}
 	for _, tool := range definitions {
@@ -145,6 +131,7 @@ func (r *ToolRegistry) Resolve(ctx context.Context, step StepContext) (*ToolSet,
 	if !step.ToolsAllowed {
 		return set, ctx.Err()
 	}
+	admitted := make([]registeredTool, 0, len(r.tools))
 	for _, tool := range r.tools {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -158,10 +145,56 @@ func (r *ToolRegistry) Resolve(ctx context.Context, step StepContext) (*ToolSet,
 				continue
 			}
 		}
-		set.ordered = append(set.ordered, tool)
+		admitted = append(admitted, tool)
+	}
+	// A step that cannot hold everything available has to choose, and the same
+	// request has to choose the same way twice. Tools already called in this turn
+	// keep their place; the rest is taken in catalog order. Anything left out is
+	// recorded and reported, because a capability that quietly disappears is
+	// indistinguishable to the model from one that was never installed.
+	if len(admitted) > MaxTools {
+		used := make(map[string]bool, len(step.UsedTools))
+		for _, name := range step.UsedTools {
+			used[name] = true
+		}
+		keep := make(map[string]bool, MaxTools)
+		for _, tool := range admitted {
+			if len(keep) >= MaxTools {
+				break
+			}
+			if used[tool.definition.Name] {
+				keep[tool.definition.Name] = true
+			}
+		}
+		for _, tool := range admitted {
+			if len(keep) >= MaxTools {
+				break
+			}
+			keep[tool.definition.Name] = true
+		}
+		kept := make([]registeredTool, 0, MaxTools)
+		for _, tool := range admitted {
+			if keep[tool.definition.Name] {
+				kept = append(kept, tool)
+				continue
+			}
+			set.deferred = append(set.deferred, tool.definition.Name)
+		}
+		admitted = kept
+	}
+	set.ordered = admitted
+	for _, tool := range admitted {
 		set.byName[tool.definition.Name] = tool
 	}
 	return set, nil
+}
+
+// Deferred names the available tools this step could not offer, in catalog order.
+//
+// The executor refuses a call to anything in here - it was never declared - but the
+// model is told, so the absence reads as a budget rather than a missing capability.
+func (s *ToolSet) Deferred() []string {
+	return append([]string(nil), s.deferred...)
 }
 
 func (s *ToolSet) Schemas() []ToolSchema {
@@ -184,6 +217,11 @@ func (s *ToolSet) guidance() string {
 		if d.Usage != "" {
 			fmt.Fprintf(&b, "- %s — %s\n", d.Name, d.Usage)
 		}
+	}
+	if len(s.deferred) > 0 {
+		// Naming them is the point: the model should read this as "not this turn"
+		// and say so, not conclude the deployment has no such capability.
+		fmt.Fprintf(&b, "\nInstalled but not offered in this turn because the tool budget is full: %s. They are not callable now; ask the person to narrow the task rather than claiming the capability is unavailable.\n", strings.Join(s.deferred, ", "))
 	}
 	return b.String()
 }

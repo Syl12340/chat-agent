@@ -36,6 +36,10 @@ type Config struct {
 	// support constrained decoding must still work for everything else.
 	ResponseFormat json.RawMessage
 	Demo           bool
+	// Proactive marks a turn this host started: a care follow-up, a topic share, a
+	// reminder. It reaches tool availability so an unattended turn is not offered a
+	// shell, and so conditions can tell "the person asked" from "we spoke first".
+	Proactive bool
 	SystemPrompt, HostPrompt, Reference     string
 	Tools                                   []Tool
 	DisableBuiltinClock                     bool
@@ -222,6 +226,29 @@ type Agent struct {
 	// mid-turn deadlocks the writer against itself.
 	supplementMu sync.Mutex
 	supplements  []pendingSupplement
+	// usedMu guards usedTools, which the step's availability conditions read while
+	// the same turn may still be recording a tool it just ran.
+	usedMu    sync.Mutex
+	usedTools []string
+}
+
+// noteUsedTool records one call for the rest of the turn.
+func (a *Agent) noteUsedTool(name string) {
+	a.usedMu.Lock()
+	defer a.usedMu.Unlock()
+	for _, seen := range a.usedTools {
+		if seen == name {
+			return
+		}
+	}
+	a.usedTools = append(a.usedTools, name)
+}
+
+// usedToolNames copies the turn's calls for a step context.
+func (a *Agent) usedToolNames() []string {
+	a.usedMu.Lock()
+	defer a.usedMu.Unlock()
+	return append([]string(nil), a.usedTools...)
 }
 
 // pendingSupplement is a correction waiting for a legal point in the transcript.
@@ -486,6 +513,10 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 				result = normalizeToolResult(toolFailure("TOOL_LIMIT", "tool invocation limit reached"))
 			} else {
 				calls++
+				// Remembered for the next step's availability conditions: a tool this
+				// turn already used should not lose its place to the budget, and a
+				// capability in active use is evidence that it is needed.
+				a.noteUsedTool(call.Function.Name)
 				var recordErr error
 				var notifyApproval func(ToolResult)
 				if a.config.InteractiveApproval {
