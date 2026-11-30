@@ -150,8 +150,17 @@ func validState(state diskState) bool {
 			return false
 		}
 		switch record.State {
-		case "accepted", "needs_attention":
+		case "accepted":
+			// Nothing has consumed it yet, so the replayable envelope must be here.
 			if record.Envelope == nil || record.Envelope.Validate() != nil {
+				return false
+			}
+		case "needs_attention":
+			// Reachable from accepted (envelope kept) and from queued (the envelope is
+			// dropped on the way into queued), so it may be absent. Requiring it here
+			// rejected state this store had written itself: the process kept the file
+			// in memory and only failed on the next restart.
+			if record.Envelope != nil && record.Envelope.Validate() != nil {
 				return false
 			}
 		case "queued", "completed", "failed":

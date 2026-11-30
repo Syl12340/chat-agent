@@ -97,3 +97,43 @@ func TestStoreStatusAndRevocationStopPendingPrivateDelivery(t *testing.T) {
 		t.Fatalf("delivery after revoke = %+v", failed)
 	}
 }
+
+// Reaching needs_attention from queued is a valid transition, and queued drops the
+// envelope. Reopening such a store used to reject the file it had just written:
+// the running process held the state in memory, so the damage only appeared on the
+// next restart, as a service that would not start at all.
+func TestStoreReopensAttentionRecordWithoutEnvelope(t *testing.T) {
+	dir := t.TempDir()
+	store, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	envelope := Envelope{Version: ContractVersion, EventID: "event-attention", Platform: "onebot-v11", Adapter: "test", AccountID: "10001", Conversation: Conversation{Kind: "private", ID: "20002"}, Sender: Sender{ID: "20002"}, Message: Message{ID: "9", Text: "late"}, OccurredAt: now, ReceivedAt: now, PayloadSHA256: PayloadDigest([]byte("late"))}
+	if _, _, err := store.Accept(envelope, envelope.EventID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetInboxState(envelope.EventID, "queued", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetInboxState(envelope.EventID, "needs_attention", ""); err != nil {
+		t.Fatal(err)
+	}
+	store.mu.Lock()
+	written := store.state.Inbox[envelope.EventID]
+	store.mu.Unlock()
+	if written.State != "needs_attention" || written.Envelope != nil {
+		t.Fatalf("expected needs_attention without envelope, got state=%q envelope=%v", written.State, written.Envelope != nil)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenStore(dir)
+	if err != nil {
+		t.Fatalf("reopening a store it wrote itself failed: %v", err)
+	}
+	defer func() { _ = reopened.Close() }()
+	if state := reopened.Stats().Inbox["needs_attention"]; state != 1 {
+		t.Fatalf("needs_attention count = %d", state)
+	}
+}
