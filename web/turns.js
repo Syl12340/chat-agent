@@ -45,21 +45,41 @@ export function createTurnsUI({ state, json, storage, onError, onHistory, onStat
     } catch {}
     return null;
   }
+  // Queue rows are keyed by request id and reused across polls. Rebuilding them
+  // every 600ms replaced the button under the pointer, so a click that started on
+  // "撤回" landed on a detached node and the focused control silently lost focus.
+  const queueRows = new Map();
   function cancelRead() { clearTimeout(timer); timer = null; readVersion++; flight?.controller.abort(); flight = null; }
   function renderQueue() {
     const turns = history?.turns || [], queued = turns.filter(item => item.status === 'queued');
     state.queuedCount = queued.length; state.queuePaused = Boolean(history?.queue_paused); state.submitUnknown = Boolean(pending && pending.phase !== 'submitting');
     ui['turn-queue'].hidden = !queued.length && !history?.active && !pending && !state.queuePaused;
     ui['turn-queue-label'].textContent = state.queuePaused ? queued.length ? `已暂停 · ${queued.length} 条等待继续` : '聊天已暂停，恢复后可发送新消息' : queued.length ? `${queued.length} 条等待发送` : history?.active ? '正在回复，你可以继续输入' : pending ? '上一条提交需要确认' : '消息队列';
-    ui['turn-queue-list'].replaceChildren();
+    const list = ui['turn-queue-list'], seen = new Set();
+    let cursor = 0;
     for (const item of queued) {
-      const row = document.createElement('div'); row.className = 'turn-queue-item'; row.dataset.requestId = item.id;
-      const label = document.createElement('span'), source = originLabel(item), content = answerLabel(item.content) || item.content || `图片消息 · ${item.images?.length || 0} 张`;
-      label.textContent = source ? `${source} · ${content}` : content; row.append(label);
-      const button = document.createElement('button'); button.type = 'button'; button.textContent = '撤回'; button.disabled = queueBusy || state.submitting;
-      button.addEventListener('click',() => queueAction(async sid => json(path(sid,`/turns/${encodeURIComponent(item.id)}`),{method:'DELETE'})));
-      row.append(button); ui['turn-queue-list'].append(row);
+      const key = String(item.id);
+      seen.add(key);
+      let entry = queueRows.get(key);
+      if (!entry) {
+        const row = document.createElement('div'); row.className = 'turn-queue-item'; row.dataset.requestId = key;
+        const label = document.createElement('span');
+        const button = document.createElement('button'); button.type = 'button'; button.textContent = '撤回';
+        button.addEventListener('click',() => queueAction(async sid => json(path(sid,`/turns/${encodeURIComponent(item.id)}`),{method:'DELETE'})));
+        row.append(label, button);
+        entry = {row, label, button, text: null};
+        queueRows.set(key, entry);
+      }
+      const source = originLabel(item), content = answerLabel(item.content) || item.content || `图片消息 · ${item.images?.length || 0} 张`;
+      const text = source ? `${source} · ${content}` : content;
+      if (entry.text !== text) { entry.text = text; entry.label.textContent = text; }
+      entry.button.disabled = queueBusy || state.submitting;
+      // Move only when the row is out of place, so normal polls touch no DOM here.
+      const at = list.children[cursor];
+      if (at !== entry.row) list.insertBefore(entry.row, at || null);
+      cursor++;
     }
+    for (const [key, entry] of queueRows) if (!seen.has(key)) { entry.row.remove(); queueRows.delete(key); }
     const checkpoint = history?.recovery;
     ui['turn-recovery'].hidden = !checkpoint;
     ui['turn-recovery-label'].textContent = checkpoint ? `已保存第 ${checkpoint.step} 步，继续后先核对已有结果` : '';

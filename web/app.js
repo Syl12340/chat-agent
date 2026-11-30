@@ -1302,41 +1302,9 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
     const note = ui.messages.querySelector(`[data-message-id="${CSS.escape(`${state.current}:turn:${root.id}`)}"] .message-status`);
     if (note) note.textContent = root.error;
   }
-  // Results the task produced, read from the server's projection rather than
-  // inferred from the reply text.
-  for (const root of roots) {
-    const task = state.contracts instanceof Map ? state.contracts.get(root.id) : null;
-    if (!task) continue;
-    const artifacts = [];
-    for (const run of task.runs || []) for (const operation of run.operations || []) for (const artifact of operation.artifacts || []) if (artifact.download) artifacts.push(artifact);
-    if (!artifacts.length) continue;
-    const card = ui.messages.querySelector(`[data-message-id="${CSS.escape(`${state.current}:turn:${root.id}`)}"]`);
-    const host = card?.querySelector('.message-content');
-    if (!host) continue;
-    const box = host.querySelector('.task-artifacts') || document.createElement('div');
-    const fingerprint = JSON.stringify(artifacts);
-    if (box.dataset.fingerprint === fingerprint) continue;
-    box.className = 'task-artifacts';
-    box.dataset.fingerprint = fingerprint;
-    box.replaceChildren();
-    for (const artifact of artifacts) {
-      // A plain anchor would be fetched without the bearer token and come back
-      // 401, so the bytes are pulled through the authenticated transport and handed
-      // to the browser as a local object URL.
-      const link = document.createElement('button');
-      link.type = 'button';
-      link.className = 'life-action task-artifact';
-      const label = artifact.kind === 'image' ? '查看图片' : '下载成果';
-      link.textContent = artifact.sha256 ? `${label} · ${artifact.sha256.slice(0, 8)}` : label;
-      link.addEventListener('click', () => openArtifact(artifact, link, label));
-      box.append(link);
-    }
-    // Deliverables sit in the turn tail, beside the cost line, the way DSH keeps
-    // them at the end of the turn instead of inside whichever tool produced them.
-    const tail = host.querySelector('.message-actions');
-    const before = host.querySelector('.turn-stats') || tail;
-    if (!box.isConnected) host.insertBefore(box, before);
-  }
+  // Results the task produced are appended below, from the server's projection
+  // rather than inferred from the reply text.
+  renderTurnArtifacts(turns);
   // What the turn cost and how fast it ran, from the numbers the provider and the
   // clock reported. An estimate computed here would sit next to real measurements
   // looking like the same kind of fact.
@@ -1402,6 +1370,51 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
     ui.conversation.scrollTop = replacement ? top + replacement.getBoundingClientRect().top - viewportTop - anchorOffset : top;
   }
   updateLatest(!state.follow);
+  lastRenderedTurns = turns;
+}
+
+// Deliverables come from the server's task projection, not from the reply text.
+// Kept off the render path on purpose: /tasks answering slower than one poll used
+// to hold the transcript hostage, because each newer snapshot bumped
+// historyRevision and the one waiting on /tasks was thrown away — the body stayed
+// at its initial content while progress kept arriving.
+let lastRenderedTurns = [];
+function renderTurnArtifacts(turns = []) {
+  if (!(state.contracts instanceof Map)) return;
+  for (const root of turns) {
+    if (!root || root.batch_id !== root.id || root.status === 'withdrawn') continue;
+    const task = state.contracts.get(root.id);
+    if (!task) continue;
+    const artifacts = [];
+    for (const run of task.runs || []) for (const operation of run.operations || []) for (const artifact of operation.artifacts || []) if (artifact.download) artifacts.push(artifact);
+    if (!artifacts.length) continue;
+    const card = ui.messages.querySelector(`[data-message-id="${CSS.escape(`${state.current}:turn:${root.id}`)}"]`);
+    const host = card?.querySelector('.message-content');
+    if (!host) continue;
+    const box = host.querySelector('.task-artifacts') || document.createElement('div');
+    const fingerprint = JSON.stringify(artifacts);
+    if (box.dataset.fingerprint === fingerprint) continue;
+    box.className = 'task-artifacts';
+    box.dataset.fingerprint = fingerprint;
+    box.replaceChildren();
+    for (const artifact of artifacts) {
+      // A plain anchor would be fetched without the bearer token and come back
+      // 401, so the bytes are pulled through the authenticated transport and handed
+      // to the browser as a local object URL.
+      const link = document.createElement('button');
+      link.type = 'button';
+      link.className = 'life-action task-artifact';
+      const label = artifact.kind === 'image' ? '查看图片' : '下载成果';
+      link.textContent = artifact.sha256 ? `${label} · ${artifact.sha256.slice(0, 8)}` : label;
+      link.addEventListener('click', () => openArtifact(artifact, link, label));
+      box.append(link);
+    }
+    // Deliverables sit in the turn tail, beside the cost line, the way DSH keeps
+    // them at the end of the turn instead of inside whichever tool produced them.
+    const tail = host.querySelector('.message-actions');
+    const before = host.querySelector('.turn-stats') || tail;
+    if (!box.isConnected) host.insertBefore(box, before);
+  }
 }
 
 // Persistent surfaces are host-stored views bound to one conversation. They are
@@ -1513,12 +1526,10 @@ async function applyTurnHistory(history) {
   uiFloor=history.ui_context_floor || 0;
   activitiesUI.context(history.activity || null);
   // Task state comes from the server's own projection, so the page does not
-  // re-derive which operations failed or where they ran. A failure here must not
-  // block the transcript: the turn fields are still enough to render it.
-  try {
-    const tasks = await json(`/api/sessions/${encodeURIComponent(state.current)}/tasks`);
-    state.contracts = new Map((Array.isArray(tasks) ? tasks : []).map(task => [task.id, task]));
-  } catch { state.contracts = state.contracts instanceof Map ? state.contracts : new Map(); }
+  // re-derive which operations failed or where they ran. It only feeds the
+  // deliverables at the turn tail, so it must never gate the transcript.
+  if (renderedSession !== state.current) state.contracts = new Map();
+  void syncContracts(session);
   if (revision !== historyRevision || epoch !== authEpoch || session !== state.current) return;
   const hashes=new Map();
   try {
@@ -1534,6 +1545,24 @@ async function applyTurnHistory(history) {
   for(const [key,entry] of richMessages)if(uiSourceMessages[entry.index]?.role!=='assistant' || uiSourceMessages[entry.index].content!==entry.raw)richMessages.delete(key);
   interactiveUI.retainSources([...hashes].map(([message_index,sha256])=>({message_index,sha256})));
   renderHistory(history.messages || [],history.turns || [],hashes);
+}
+// At most one /tasks read per session in flight. The transcript never waits for
+// it; when the projection lands the deliverables are patched in place, and the
+// fingerprint check makes a late answer a no-op instead of a rebuild.
+const contractsInFlight = new Map();
+function syncContracts(session) {
+  if (!state.token || !session) return Promise.resolve();
+  if (contractsInFlight.has(session)) return contractsInFlight.get(session);
+  const promise = (async () => {
+    let tasks;
+    try { tasks = await json(`/api/sessions/${encodeURIComponent(session)}/tasks`); }
+    catch { return; }
+    if (!state.token || session !== state.current) return;
+    state.contracts = new Map((Array.isArray(tasks) ? tasks : []).map(task => [task.id, task]));
+    renderTurnArtifacts(lastRenderedTurns);
+  })().finally(() => contractsInFlight.delete(session));
+  contractsInFlight.set(session, promise);
+  return promise;
 }
 async function refreshAfterTurn() {
   if (!state.token) return;
