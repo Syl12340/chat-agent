@@ -186,12 +186,13 @@ func (p *Plugin) Register(registry *pluginapi.Registry) error {
 			"justification":{"type":"string","minLength":1,"maxLength":500},
 			"operation_id":{"type":"string","maxLength":128},
 			"background":{"type":"boolean"},
+			"web_access":{"type":"boolean","description":"Request approval to search and fetch public web pages through the host for this command only. Use workspace_env for availability and syntax."},
 			"timeout_seconds":{"type":"integer","minimum":1,"maximum":120},
 			"offset":{"type":"integer","minimum":0,"maximum":262144}
 		},"required":["workspace"],"additionalProperties":false}`
 		tools = append(tools, pluginapi.Tool{
 			Name: "workspace_shell",
-			Description: "Run a confined shell command in the approved workspace. Choose read-only or workspace-write. The command has no network; use workspace_download for public files. " +
+			Description: "Run a confined shell command in the approved workspace. Choose read-only or workspace-write. The shell cannot open sockets. Optional web_access lets an approved command search and fetch through the existing public HTTPS policy; use workspace_download for public binary files. " +
 				"Use action=status with operation_id to read an existing job or page through captured output, and action=cancel to request cancellation.",
 			Usage:      "Use workspace_env to inspect the executor. Compose pipelines or scripts inside the workspace. Foreground runs allow up to 10 seconds; use background only if a task cgroup is available. Share generated files with workspace_share.",
 			Parameters: json.RawMessage(shell),
@@ -641,11 +642,19 @@ func shellApprovalReason(raw json.RawMessage) string {
 		Mode               string `json:"mode"`
 		SandboxPermissions string `json:"sandbox_permissions"`
 		Justification      string `json:"justification"`
+		WebAccess          bool   `json:"web_access"`
 	}
-	if json.Unmarshal(raw, &args) != nil || args.SandboxPermissions == "" || args.SandboxPermissions == args.Mode {
+	if json.Unmarshal(raw, &args) != nil {
 		return ""
 	}
-	return "把服务器 shell 从 " + args.Mode + " 升到 " + args.SandboxPermissions + "：" + strings.TrimSpace(args.Justification)
+	var reasons []string
+	if args.SandboxPermissions != "" && args.SandboxPermissions != args.Mode {
+		reasons = append(reasons, "把服务器 shell 从 "+args.Mode+" 升到 "+args.SandboxPermissions+"："+strings.TrimSpace(args.Justification))
+	}
+	if args.WebAccess {
+		reasons = append(reasons, "允许本次 shell 命令向公开网页服务提交搜索词或请求地址")
+	}
+	return strings.Join(reasons, "。")
 }
 
 // resolveShellMode returns the level one call actually runs at.
@@ -751,7 +760,7 @@ func (p *Plugin) webExec(ctx context.Context, raw json.RawMessage) (pluginapi.Re
 	}
 	command := strings.ReplaceAll(args.Command, "{page}", shellQuote(scratch))
 	p.writeMu.Lock()
-	shell, runErr := runShell(ctx, p.path, p.path, command, mode, stage, false)
+	shell, runErr := runShell(ctx, p.path, p.path, command, mode, stage, false, nil)
 	p.writeMu.Unlock()
 	if runErr != nil {
 		return pluginapi.Result{}, runErr
@@ -939,7 +948,7 @@ func (p *Plugin) shell(ctx context.Context, raw json.RawMessage) (pluginapi.Resu
 	switch args.Action {
 	case "status", "cancel":
 		if args.Command != "" || args.Mode != "" || args.Cwd != "" || args.Background ||
-			args.TimeoutSeconds != 0 || args.SandboxPermissions != "" || args.Justification != "" {
+			args.TimeoutSeconds != 0 || args.SandboxPermissions != "" || args.Justification != "" || args.WebAccess {
 			return pluginapi.Result{}, errors.New("status and cancel accept only an operation_id and output offset")
 		}
 		return p.shellStatus(ctx, args)

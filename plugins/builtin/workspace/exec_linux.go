@@ -86,7 +86,7 @@ func runAction(ctx context.Context, dir string, argv []string) (string, string) 
 // capability useful, and the boundary is the filesystem policy, not the
 // characters in the string. If confinement is unavailable the command does not
 // run at all -- an unconfined shell would be a different product.
-func runShell(ctx context.Context, root, dir, command, mode, input string, strong bool) (shellResult, error) {
+func runShell(ctx context.Context, root, dir, command, mode, input string, strong bool, web *shellWebAccess) (shellResult, error) {
 	if !sandboxReady() {
 		return unavailableShell(), nil
 	}
@@ -157,7 +157,16 @@ func runShell(ctx context.Context, root, dir, command, mode, input string, stron
 	cmd.WaitDelay = time.Second
 	stdout, stderr := cappedOutput{limit: shellCapture}, cappedOutput{limit: shellCapture}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	runErr := cmd.Run()
+	var runErr error
+	if web == nil {
+		runErr = cmd.Run()
+	} else {
+		setupErr, err := web.run(ctx, cmd, tmp)
+		if setupErr != nil {
+			return unavailableShell(), setupErr
+		}
+		runErr = err
+	}
 	out := shellResult{Status: "succeeded", Stdout: shellText(stdout.String()), Stderr: shellText(stderr.String()),
 		StdoutBytes: stdout.total, StderrBytes: stderr.total, Truncated: stdout.total > len(stdout.buf) || stderr.total > len(stderr.buf)}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -181,6 +190,9 @@ func runShell(ctx context.Context, root, dir, command, mode, input string, stron
 	}
 	if strings.HasPrefix(out.Stderr, "CA_SANDBOX_SETUP: ") && exitErr != nil && exitErr.ExitCode() == 70 {
 		out.Status = "SANDBOX_UNAVAILABLE"
+	}
+	if web != nil && cmd.Process != nil && out.Status != "SANDBOX_UNAVAILABLE" {
+		out.Network = "public_https_broker"
 	}
 	if group != nil {
 		out.ResourceScope = "task_cgroup"

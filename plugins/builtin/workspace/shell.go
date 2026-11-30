@@ -14,6 +14,7 @@ import (
 	"chat-agent/internal/pluginapi"
 	"chat-agent/internal/probe"
 	"chat-agent/internal/storage"
+	"chat-agent/internal/webtools"
 )
 
 const (
@@ -32,6 +33,7 @@ type shellResult struct {
 	ExitCode      *int   `json:"exit_code,omitempty"`
 	Truncated     bool   `json:"capture_truncated,omitempty"`
 	ResourceScope string `json:"resource_scope,omitempty"`
+	Network       string `json:"network,omitempty"`
 	Detail        string `json:"detail,omitempty"`
 }
 
@@ -49,7 +51,21 @@ type shellRequest struct {
 	OperationID        string `json:"operation_id"`
 	TimeoutSeconds     int    `json:"timeout_seconds"`
 	Background         bool   `json:"background"`
+	WebAccess          bool   `json:"web_access,omitempty"`
 	Offset             int    `json:"offset"`
+}
+
+type shellWebAccess struct {
+	client  *webtools.Client
+	session string
+}
+
+func (p *Plugin) shellWebEnabled() bool {
+	if !p.web.FetchEnabled() {
+		return false
+	}
+	python, err := os.Stat("/usr/bin/python3")
+	return err == nil && python.Mode().IsRegular() && python.Mode().Perm()&0111 != 0
 }
 
 type shellRecord struct {
@@ -138,24 +154,27 @@ func shellReply(id, cwd, mode string, out shellResult, offset int) (pluginapi.Re
 	stdout, nextOut, moreOut := pageShellOutput(out.Stdout, offset)
 	stderr, nextErr, moreErr := pageShellOutput(out.Stderr, offset)
 	out.Stdout, out.Stderr = stdout, stderr
+	out.Network = shellNetwork(out)
 	data, err := json.Marshal(struct {
 		shellResult
 		OperationID string `json:"operation_id,omitempty"`
 		Cwd         string `json:"cwd,omitempty"`
 		Mode        string `json:"mode"`
-		Network     string `json:"network,omitempty"`
 		NextStdout  int    `json:"next_stdout_offset"`
 		NextStderr  int    `json:"next_stderr_offset"`
 		More        bool   `json:"more"`
-	}{out, id, cwd, mode, shellNetwork(out), nextOut, nextErr, moreOut || moreErr})
+	}{out, id, cwd, mode, nextOut, nextErr, moreOut || moreErr})
 	return pluginapi.Result{Output: string(data)}, err
 }
 
 func shellNetwork(out shellResult) string {
-	if out.ResourceScope != "" && out.Status != "SANDBOX_UNAVAILABLE" {
-		return "none"
+	if out.ResourceScope == "" || out.Status == "SANDBOX_UNAVAILABLE" {
+		return ""
 	}
-	return ""
+	if out.Network != "" {
+		return out.Network
+	}
+	return "none"
 }
 
 func (p *Plugin) shellStatus(ctx context.Context, args shellRequest) (pluginapi.Result, error) {
@@ -190,6 +209,13 @@ func (p *Plugin) runShellJob(ctx context.Context, args shellRequest, cwd, dir, m
 	id, session := probe.ToolOperationID(ctx), probe.ToolSessionID(ctx)
 	if !storage.ValidID(id) || session == "" {
 		return pluginapi.Result{}, errors.New("shell requires a recorded conversation operation")
+	}
+	var web *shellWebAccess
+	if args.WebAccess {
+		if !p.shellWebEnabled() {
+			return pluginapi.Result{}, errors.New("WEB_BROKER_UNAVAILABLE: needs the configured web client and /usr/bin/python3")
+		}
+		web = &shellWebAccess{client: p.web, session: session}
 	}
 	timeout := 10 * time.Second
 	if args.Background {
@@ -239,7 +265,7 @@ func (p *Plugin) runShellJob(ctx context.Context, args shellRequest, cwd, dir, m
 		defer j.wg.Done()
 		defer cancel()
 		p.writeMu.Lock()
-		out, err := runShell(runCtx, p.path, dir, args.Command, mode, "", args.Background)
+		out, err := runShell(runCtx, p.path, dir, args.Command, mode, "", args.Background, web)
 		p.writeMu.Unlock()
 		if err != nil {
 			out.Detail = "executor could not start or apply its configured confinement"

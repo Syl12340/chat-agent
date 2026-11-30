@@ -37,6 +37,7 @@ type environmentDescription struct {
 	Home                 string            `json:"home"`
 	TempDir              string            `json:"temp_dir"`
 	Network              string            `json:"network"`
+	WebBroker            string            `json:"web_broker,omitempty"`
 	Filesystem           string            `json:"filesystem"`
 	Limits               map[string]string `json:"limits"`
 	Sandbox              sandbox.Status    `json:"sandbox"`
@@ -65,6 +66,9 @@ func (p *Plugin) environment(ctx context.Context, raw json.RawMessage) (pluginap
 		description.Home = "private to each execution"
 		description.TempDir = "private to each execution"
 		description.Network = "sockets denied; use the host download tool"
+		if p.shellWebEnabled() {
+			description.WebBroker = `Set web_access=true to request one-operation approval. Run "$TMPDIR/ca-web" fetch URL or "$TMPDIR/ca-web" search QUERY. Replies are JSON. Up to 6 requests per operation.`
+		}
 		description.Filesystem = "approved workspace and runtime paths; workspace writes require workspace-write"
 		description.Limits["foreground_seconds"] = "10"
 		description.Limits["background_seconds"] = "120 with a working task cgroup"

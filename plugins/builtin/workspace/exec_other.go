@@ -19,7 +19,7 @@ func runAction(context.Context, string, []string) (string, string) {
 	return "", "SANDBOX_UNAVAILABLE"
 }
 
-func runShell(context.Context, string, string, string, string, string, bool) (shellResult, error) {
+func runShell(context.Context, string, string, string, string, string, bool, *shellWebAccess) (shellResult, error) {
 	return unavailableShell(), nil
 }
 

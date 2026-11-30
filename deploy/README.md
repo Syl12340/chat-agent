@@ -147,7 +147,9 @@ go build -trimpath -buildvcs=false -ldflags '-s -w' -o bin/chat-agent-linux-amd6
 
 生产服务已加载工作区插件时，用管理员设备打开要授权的普通会话，在「连接信息 → 服务器运维」开启「允许当前会话查看和管理服务器」。保存后，下一轮开始时会根据该会话的授权装配服务器工具，无需重新部署或绑定电脑。当前开关同时授予工作区和已配置的主机运维工具，请只在预期的私聊会话开启。若看不到这项设置，先确认当前设备拥有管理员权限，并且连接的是云端 CA。
 
-将 `builtin.workspace:filesystem:workspace://server` 加入 `CHAT_PLUGIN_GRANTS` 并设置独立的 `CHAT_WORKSPACE_ROOT` 后，已信任设备可以在 App 或网页的私聊里直接使用服务器工作区。Linux amd64 以非 root 运行且支持 Landlock ABI 4 时，模型可调用 `workspace_shell`。用户在对话中确认准确的命令、路径和模式后，原轮次继续运行。只读模式仅可写临时目录，工作区写入模式也只能写工作区及临时目录。两种模式均禁用网络，隔离无法建立时终止执行。
+将 `builtin.workspace:filesystem:workspace://server` 加入 `CHAT_PLUGIN_GRANTS` 并设置独立的 `CHAT_WORKSPACE_ROOT` 后，已信任设备可以在 App 或网页的私聊里直接使用服务器工作区。Linux amd64 以非 root 运行且支持 Landlock ABI 4 时，模型可调用 `workspace_shell`。只读模式仅可写临时目录，工作区写入模式可写工作区及临时目录。沙箱禁止创建套接字，隔离无法建立时终止执行。
+
+配置网页抓取且存在 `/usr/bin/python3` 时，`workspace_env` 会公布脚本的网页入口。给 `workspace_shell` 传 `web_access: true` 会为这条命令申请一次授权。授权后可调用 `"$TMPDIR/ca-web" search QUERY` 或 `"$TMPDIR/ca-web" fetch URL`，处理它们返回的 JSON。每条命令最多提交 6 个请求，宿主沿用公开 HTTPS 出站规则，抓取成功的网页进入当前会话的引用库。任务结束或取消时关闭网页入口。二进制文件使用 `workspace_download`。
 
 服务器运维和预设动作仍由 `CHAT_HOST_TOOL_SESSIONS` 或当前会话的运维开关授权。将 `builtin.server:filesystem:diagnostics://host` 加入 `CHAT_PLUGIN_GRANTS` 可启用运维插件。停用插件可将对应 ID 加入 `CHAT_PLUGINS_DISABLED`。
 

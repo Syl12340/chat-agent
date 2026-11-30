@@ -76,6 +76,31 @@ func TestConfinedShellUsesActualEnvironmentAndPersistsResult(t *testing.T) {
 		}
 		defer client.Close()
 		p.SetWeb(client)
+		ctx = probe.ToolContext(context.Background(), "shell-session", "test-role", "shell-web-call", "shell-web-check")
+		request := shellRequest{Workspace: "server", Mode: "read-only", WebAccess: true, Command: `
+set -eu
+test -x "$TMPDIR/ca-web"
+if python3 -c 'import socket; socket.socket()' 2>/dev/null; then exit 50; fi
+"$TMPDIR/ca-web" fetch https://example.com/ | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["code"] == "OK"; print(r["result"]["page_id"]); assert "Example Domain" in r["result"]["content"]'
+for n in 1 2 3 4 5; do
+	if "$TMPDIR/ca-web" fetch https://example.net/ > "$TMPDIR/response"; then exit 51; fi
+	grep -q POLICY_DENIED "$TMPDIR/response"
+done
+if "$TMPDIR/ca-web" fetch https://example.com/ > "$TMPDIR/response"; then exit 52; fi
+grep -q WEB_BUDGET_EXHAUSTED "$TMPDIR/response"
+`}
+		raw, _ = json.Marshal(request)
+		if reason := shellApprovalReason(raw); reason == "" {
+			t.Fatal("outbound shell operation did not request approval")
+		}
+		out, err = p.shell(ctx, raw)
+		got := read(out.Output, err)
+		if got.Status != "succeeded" || got.Network != "public_https_broker" {
+			t.Fatalf("web broker failed: %+v", got)
+		}
+		if page, found := client.Observations().Get("shell-session", strings.TrimSpace(got.Stdout)); !found || !strings.Contains(page.Content, "Example Domain") {
+			t.Fatalf("broker observation was not stored for the conversation")
+		}
 		args := json.RawMessage(`{"workspace":"server","url":"https://example.com/","path":"input.html"}`)
 		if _, err := p.download(ctx, args); err != nil {
 			t.Fatal(err)
