@@ -132,7 +132,7 @@ var suggestions = map[string]string{
 	CodeUnsupportedType:    "该地址不是可读网页：换一个页面地址。",
 	CodeOutputTruncated:    "内容已被截断：用引用继续读取，或交付已经拿到的部分并说明截断。",
 	CodeNeedsRender:        "页面正文由脚本生成：只能说明静态读取拿不到正文，不要编造内容。",
-	CodeInvalidURL:         "地址不合法：只接受公开 HTTPS 页面地址。",
+	CodeInvalidURL:         "地址不合法：请输入公开 HTTP 或 HTTPS 网页地址。",
 }
 
 func suggestionFor(code string) string { return suggestions[code] }

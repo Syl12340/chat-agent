@@ -484,7 +484,7 @@ func inlineText(node *xhtml.Node) string {
 }
 
 // resultTarget turns one href from a results page into an address this tool could
-// actually open: absolute, HTTPS, without credentials, and without a fragment
+// actually open: absolute HTTP(S), without credentials or a fragment
 // (a fragment is a position inside a page, not a destination). The engine's own
 // tracking wrapper is unwrapped first.
 func resultTarget(base *url.URL, href string, unwrap func(*url.URL) string) (string, bool) {

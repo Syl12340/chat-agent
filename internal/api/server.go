@@ -263,6 +263,7 @@ func New(c Config) (*Server, error) {
 		mem.Close()
 		return nil, err
 	}
+	c.Web.AllowHTTP = c.Plugins.Grant(search.PluginID, search.PermissionHTTP)
 	webClient, err := webtools.New(c.Web)
 	if err != nil {
 		taskStore.Close()
@@ -686,7 +687,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 // version is the service version reported by /api/status.
-const version = "0.7.70"
+const version = "0.7.71"
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	model := s.config.Agent.Model

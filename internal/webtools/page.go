@@ -340,10 +340,11 @@ func resolveLink(base, href string) (string, bool) {
 		return "", false
 	}
 	resolved := absolute.ResolveReference(reference)
-	if resolved.Scheme != "https" {
+	target, err := parseURL(resolved.String())
+	if err != nil {
 		return "", false
 	}
-	return resolved.String(), true
+	return target.String(), true
 }
 
 func readTable(node *xhtml.Node, index int) (Table, bool) {

@@ -83,17 +83,27 @@ func TestPublicRedirectIsFollowed(t *testing.T) {
 	}
 }
 
-// The HTTPS-only boundary is not optional for a redirected request either.
-func TestRedirectOffHTTPSIsRefused(t *testing.T) {
+func TestPublicPageCanRedirectToHTTP(t *testing.T) {
 	client, fake := redirectClient(t, "origin.example")
-	fake.location = func(*http.Request) (int, string) { return http.StatusFound, "http://origin.example/plain" }
-	_, err := client.Fetch(context.Background(), "https://origin.example/")
-	failure := FailureOf(err)
-	if failure == nil || failure.Code != CodeRedirectBlocked {
-		t.Fatalf("an off-HTTPS hop must be refused: %v", err)
+	client.allowHTTP = true
+	fake.location = func(req *http.Request) (int, string) {
+		if req.URL.Scheme == "https" {
+			return http.StatusFound, "http://origin.example/plain"
+		}
+		return 0, ""
 	}
-	if len(fake.requests) != 1 {
-		t.Fatalf("the refused hop was requested anyway: %d", len(fake.requests))
+	fake.final = "<p>public page</p>"
+	page, err := client.Fetch(context.Background(), "https://origin.example/")
+	if err != nil || page.URL != "http://origin.example/plain" || len(fake.requests) != 2 {
+		t.Fatalf("public HTTP hop was not read: %+v %v", page, err)
+	}
+	u, err := parseURL("https://origin.example/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.get(context.Background(), u, requestSpec{policy: &requestPolicy{allowlist: false}})
+	if failure := FailureOf(err); failure == nil || failure.Code != CodeRedirectBlocked || len(fake.requests) != 3 {
+		t.Fatalf("search transport must refuse plain HTTP, got %v", err)
 	}
 }
 

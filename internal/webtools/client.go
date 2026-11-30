@@ -1,4 +1,4 @@
-// Package webtools provides opt-in, bounded HTTPS tools with pinned public DNS.
+// Package webtools provides bounded public web tools with pinned DNS.
 package webtools
 
 import (
@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -19,7 +20,10 @@ import (
 
 type Config struct {
 	Enabled      bool
+	AllowHTTP    bool
 	AllowedHosts []string
+	// AllowedOrigins adds exact public origins on nonstandard ports.
+	AllowedOrigins []string
 	// SearchURL is one or more public search engine results pages (HTML), for
 	// example https://cn.bing.com/search . Several may be listed, separated by
 	// commas or whitespace: they are the authorized sources a search may fall back
@@ -48,7 +52,9 @@ const pageLimit = 256 << 10
 const searchPageLimit = pageLimit
 
 type Client struct {
-	hosts map[string]bool
+	hosts     map[string]bool
+	origins   map[string]bool
+	allowHTTP bool
 	// searchURL keeps the first configured endpoint for callers that ask for one.
 	searchURL string
 	// sources are the configured result pages, in order of preference.
@@ -65,7 +71,7 @@ var domain = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$`)
 var deny = []netip.Prefix{}
 
 func init() {
-	for _, p := range []string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4", "2001::/23", "2001:db8::/32", "2002::/16"} {
+	for _, p := range []string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4", "2001::/23", "2001:db8::/32", "2002::/16", "3fff::/20"} {
 		deny = append(deny, netip.MustParsePrefix(p))
 	}
 }
@@ -92,18 +98,52 @@ func hostName(value string) bool {
 	return len(value) <= 253 && domain.MatchString(value) && strings.Contains(value, ".") && !strings.Contains(value, "..") && net.ParseIP(value) == nil
 }
 
+func publicHost(value string) (string, error) {
+	host := strings.TrimSuffix(strings.ToLower(value), ".")
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if ip.Zone() != "" || !public(ip.AsSlice()) {
+			return "", failure(StagePolicy, CodePrivateDestination, "the address is private or reserved")
+		}
+		return ip.Unmap().String(), nil
+	}
+	if !hostName(host) {
+		return "", failure(StagePolicy, CodeInvalidURL, "a DNS hostname or public IP address is required")
+	}
+	return host, nil
+}
+
 // parseURL accepts one page address. A fragment is deliberately not refused: "#part"
 // is a position inside a document, not a network destination, so rejecting the whole
 // request because a link carried one made ordinary pages unreachable. The fragment is
 // stripped before the request and kept as a locator where it is useful.
 func parseURL(value string) (*url.URL, error) {
-	u, err := url.Parse(value)
-	if err != nil || u.Scheme != "https" || u.User != nil || (u.Port() != "" && u.Port() != "443") {
-		return nil, failure(StagePolicy, CodeInvalidURL, "only HTTPS port 443 URLs without credentials are allowed")
+	if ip, err := netip.ParseAddr(strings.Trim(value, "[]")); err == nil {
+		host := ip.String()
+		if ip.Is6() {
+			host = "[" + host + "]"
+		}
+		value = "https://" + host
 	}
-	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
-	if !hostName(host) {
-		return nil, failure(StagePolicy, CodeInvalidURL, "a valid DNS hostname is required, not an address or a bare name")
+	u, err := url.Parse(value)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || strings.HasSuffix(u.Host, ":") {
+		return nil, failure(StagePolicy, CodeInvalidURL, "only HTTP and HTTPS addresses without credentials are allowed")
+	}
+	host, err := publicHost(u.Hostname())
+	if err != nil {
+		return nil, err
+	}
+	if port := u.Port(); port != "" {
+		number, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || number == 0 {
+			return nil, failure(StagePolicy, CodeInvalidURL, "the address has an invalid port")
+		}
+		if (u.Scheme == "http" && number != 80) || (u.Scheme == "https" && number != 443) {
+			u.Host = net.JoinHostPort(host, strconv.FormatUint(number, 10))
+			return u, nil
+		}
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
 	}
 	u.Host = host
 	return u, nil
@@ -121,20 +161,31 @@ func New(c Config) (*Client, error) {
 	if !c.Enabled {
 		return nil, nil
 	}
-	client := &Client{hosts: map[string]bool{}, resolver: net.DefaultResolver}
+	client := &Client{hosts: map[string]bool{}, origins: map[string]bool{}, allowHTTP: c.AllowHTTP, resolver: net.DefaultResolver}
 	for _, value := range c.AllowedHosts {
-		host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(value)), ".")
-		if host == "" {
+		value = strings.TrimSpace(value)
+		if value == "" {
 			continue
 		}
-		if !hostName(host) {
-			return nil, errors.New("web allowlist must contain exact DNS names")
+		host, err := publicHost(strings.Trim(value, "[]"))
+		if err != nil {
+			return nil, errors.New("web allowlist must contain exact DNS names or public IP addresses")
 		}
 		client.hosts[host] = true
 	}
+	for _, value := range c.AllowedOrigins {
+		u, err := parseURL(strings.TrimSpace(value))
+		if err != nil || u.Port() == "" || (u.Path != "" && u.Path != "/") || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
+			return nil, errors.New("web origins must be public HTTP(S) origins with an explicit nonstandard port and no path or query")
+		}
+		if u.Scheme == "http" && !client.allowHTTP {
+			return nil, errors.New("a plain HTTP origin requires the public HTTP grant")
+		}
+		client.origins[origin(u)] = true
+	}
 	for _, value := range splitSources(c.SearchURL) {
 		u, err := parseURL(value)
-		if err != nil || u.RawQuery != "" || u.Fragment != "" {
+		if err != nil || u.Scheme != "https" || u.Port() != "" || !hostName(u.Hostname()) || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
 			// A configured result page is an address to request, so a query string or
 			// a fragment in it is a configuration mistake rather than something to
 			// silently drop: the engine builds the request itself.
@@ -148,8 +199,8 @@ func New(c Config) (*Client, error) {
 	if len(client.sources) > 0 {
 		client.searchURL = client.sources[0].String()
 	}
-	if len(client.hosts) == 0 && len(client.sources) == 0 {
-		return nil, errors.New("enabled web tools require a search engine or allowed hosts")
+	if !client.FetchEnabled() {
+		return nil, errors.New("enabled web tools require a search engine, allowed hosts, or allowed origins")
 	}
 	client.http = client.publicHTTP()
 	return client, nil
@@ -221,7 +272,31 @@ func policyFrom(ctx context.Context) *requestPolicy {
 	if value, ok := ctx.Value(policyKey{}).(*requestPolicy); ok {
 		return value
 	}
-	return &requestPolicy{allowlist: true}
+	return &requestPolicy{}
+}
+
+func origin(u *url.URL) string { return u.Scheme + "://" + u.Host }
+
+func (c *Client) checkDestination(u *url.URL, page bool) *Failure {
+	if !page {
+		if u.Scheme != "https" || u.Port() != "" || !hostName(u.Hostname()) {
+			return &Failure{Stage: StagePolicy, Code: CodePolicyDenied, Message: "the search upstream must use a DNS name and HTTPS port 443", Host: u.Hostname()}
+		}
+		return nil
+	}
+	if u.Scheme == "http" && !c.allowHTTP {
+		return &Failure{Stage: StagePolicy, Code: CodePolicyDenied, Message: "plain HTTP is disabled on this host", Host: u.Hostname()}
+	}
+	if u.Port() != "" {
+		if !c.origins[origin(u)] {
+			return &Failure{Stage: StagePolicy, Code: CodePolicyDenied, Message: "the nonstandard port requires an exact allowlisted origin", Host: u.Hostname()}
+		}
+		return nil
+	}
+	if (len(c.hosts) > 0 || len(c.sources) == 0) && !c.hosts[u.Hostname()] {
+		return &Failure{Stage: StagePolicy, Code: CodePolicyDenied, Message: "this host is not in the fetch allowlist", Host: u.Hostname()}
+	}
+	return nil
 }
 
 // checkRedirect is the per-hop boundary: every redirect is a new destination and is
@@ -234,49 +309,43 @@ func (client *Client) checkRedirect(req *http.Request, via []*http.Request) erro
 	}
 	target, err := parseURL(req.URL.String())
 	if err != nil {
-		// Redirecting away from HTTPS is not a navigation this tool follows: the
-		// policy that makes every other request HTTPS-only would otherwise be one
-		// Location header away from being optional.
-		return &Failure{Stage: StagePolicy, Code: CodeRedirectBlocked, Message: "the page redirects to an address this tool does not follow (only public HTTPS on port 443)", Host: req.URL.Hostname()}
+		return &Failure{Stage: StagePolicy, Code: CodeRedirectBlocked, Message: "the redirect address is invalid, private or reserved", Host: req.URL.Hostname()}
 	}
 	policy := policyFrom(req.Context())
-	if policy.allowlist && len(client.hosts) > 0 && !client.hosts[target.Hostname()] {
-		return &Failure{Stage: StagePolicy, Code: CodeRedirectBlocked, Message: "the page redirects to a host outside the fetch allowlist", Host: target.Hostname()}
+	if denied := client.checkDestination(target, policy.allowlist); denied != nil {
+		denied.Code = CodeRedirectBlocked
+		return denied
 	}
 	// A fragment on a redirect target is a position in the next document: it is not a
 	// destination and must not be sent as one.
-	req.URL.Fragment, req.URL.RawFragment = "", ""
-	// A redirect to another site must not carry the previous site's credentials.
-	// net/http already drops the well-known ones, and this makes that explicit
-	// instead of depending on it.
-	previous := via[len(via)-1]
-	if !sameSite(previous.URL.Hostname(), target.Hostname()) {
+	withoutFragment(target)
+	req.URL = target
+	if origin(via[0].URL) != origin(target) {
 		req.Header.Del("Authorization")
 		req.Header.Del("Cookie")
 		req.Header.Del("Proxy-Authorization")
 	}
+	if origin(via[len(via)-1].URL) != origin(target) {
+		req.Header.Del("Referer")
+	}
 	req.Host = ""
 	if policy.hops != nil {
-		*policy.hops = append(*policy.hops, target.Hostname()+target.EscapedPath())
+		*policy.hops = append(*policy.hops, target.Host+target.EscapedPath())
 	}
 	return nil
 }
 
-// sameSite reports two hosts that are the same site for credential purposes.
-func sameSite(a, b string) bool {
-	a, b = strings.ToLower(a), strings.ToLower(b)
-	if a == b {
-		return true
-	}
-	return strings.HasSuffix(a, "."+b) || strings.HasSuffix(b, "."+a)
-}
-
 func (c *Client) dial(ctx context.Context, network, address string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
-	if err != nil || port != "443" {
-		return nil, failure(StagePolicy, CodePolicyDenied, "only port 443 is reachable")
+	if err != nil || (port != "443" && !policyFrom(ctx).allowlist) {
+		return nil, failure(StagePolicy, CodePolicyDenied, "the transport port is not permitted for this request")
 	}
-	addresses, err := c.resolver.LookupIPAddr(ctx, host)
+	var addresses []net.IPAddr
+	if ip := net.ParseIP(host); ip != nil {
+		addresses = []net.IPAddr{{IP: ip}}
+	} else {
+		addresses, err = c.resolver.LookupIPAddr(ctx, host)
+	}
 	if err != nil || len(addresses) == 0 || len(addresses) > 16 {
 		return nil, &Failure{Stage: StageTransport, Code: CodeDNSFailed, Message: "the host name did not resolve", Retryable: true, Host: host}
 	}
@@ -297,8 +366,11 @@ func (c *Client) dial(ctx context.Context, network, address string) (net.Conn, e
 	}
 	return nil, &Failure{Stage: StageTransport, Code: CodeConnectTimeout, Message: "could not open a connection to the site", Retryable: true, Host: host}
 }
-func (c *Client) FetchEnabled() bool  { return c != nil && (len(c.hosts) > 0 || len(c.sources) > 0) }
+func (c *Client) FetchEnabled() bool {
+	return c != nil && (len(c.hosts) > 0 || len(c.sources) > 0 || len(c.origins) > 0)
+}
 func (c *Client) SearchEnabled() bool { return c != nil && len(c.sources) > 0 }
+func (c *Client) HTTPEnabled() bool   { return c.FetchEnabled() && c.allowHTTP }
 
 // sourceHosts names the configured search sources, in order.
 func (c *Client) sourceHosts() []string {
@@ -343,6 +415,12 @@ func (c *Client) get(ctx context.Context, u *url.URL, spec requestSpec) (respons
 	policy := spec.policy
 	if policy == nil {
 		policy = &requestPolicy{allowlist: true}
+	}
+	if denied := c.checkDestination(u, policy.allowlist); denied != nil {
+		return out, denied
+	}
+	if spec.key != "" && u.Scheme != "https" {
+		return out, failure(StagePolicy, CodePolicyDenied, "credentials require HTTPS")
 	}
 	if policy.hops == nil {
 		policy.hops = &out.Hops
@@ -436,7 +514,7 @@ func bounded(text string, n int) string {
 
 // Fetch reads one page and returns it with the structure a next step can use.
 //
-// Redirects are followed, but each hop is re-checked: only public HTTPS on port 443,
+// Redirects are followed, but each hop is re-checked: only public HTTP(S),
 // inside the fetch allowlist when one is configured, at most five hops, and always
 // inside the client timeout. The page carries where it was requested from, where it
 // actually landed, when it was read, and the fragment the address carried — that is
@@ -450,12 +528,6 @@ func (c *Client) Fetch(ctx context.Context, value string) (Page, error) {
 		return Page{}, err
 	}
 	anchor := withoutFragment(u)
-	// An empty allowlist means the whole public HTTPS surface is readable; the
-	// transport still pins DNS and rejects private or reserved addresses. A configured
-	// list narrows that surface explicitly.
-	if len(c.hosts) > 0 && !c.hosts[u.Hostname()] {
-		return Page{}, &Failure{Stage: StagePolicy, Code: CodePolicyDenied, Message: "this host is not in the fetch allowlist", Host: u.Hostname()}
-	}
 	response, err := c.get(ctx, u, requestSpec{agent: "ChatAgent/0.3", limit: pageLimit, policy: &requestPolicy{allowlist: true}})
 	if err != nil {
 		return Page{}, err
@@ -516,7 +588,7 @@ func ResultURL(value string) (string, error) {
 	return u.String(), nil
 }
 
-// Download reads the raw bytes of one public HTTPS address.
+// Download reads the raw bytes of one public HTTP(S) address.
 //
 // It exists because the confined shell has no sockets: a task that needs a file
 // from the web must get it through the same egress checks as every other request,
@@ -533,9 +605,6 @@ func (c *Client) Download(ctx context.Context, value string, maxBytes int64) ([]
 		return nil, "", err
 	}
 	withoutFragment(u)
-	if len(c.hosts) > 0 && !c.hosts[u.Hostname()] {
-		return nil, "", &Failure{Stage: StagePolicy, Code: CodePolicyDenied, Message: "this host is not in the fetch allowlist", Host: u.Hostname()}
-	}
 	if maxBytes <= 0 || maxBytes > 64<<20 {
 		maxBytes = 16 << 20
 	}

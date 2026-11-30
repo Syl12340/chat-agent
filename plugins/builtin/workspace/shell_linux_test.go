@@ -70,7 +70,7 @@ func TestConfinedShellUsesActualEnvironmentAndPersistsResult(t *testing.T) {
 		t.Fatalf("a different conversation saw the receipt: %+v", other)
 	}
 	if os.Getenv("CA_SHELL_LIVE_CHECK") == "1" {
-		client, err := webtools.New(webtools.Config{Enabled: true, AllowedHosts: []string{"example.com"}})
+		client, err := webtools.New(webtools.Config{Enabled: true, AllowHTTP: true, AllowedHosts: []string{"example.com"}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -81,7 +81,7 @@ func TestConfinedShellUsesActualEnvironmentAndPersistsResult(t *testing.T) {
 set -eu
 test -x "$TMPDIR/ca-web"
 if python3 -c 'import socket; socket.socket()' 2>/dev/null; then exit 50; fi
-"$TMPDIR/ca-web" fetch https://example.com/ | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["code"] == "OK"; print(r["result"]["page_id"]); assert "Example Domain" in r["result"]["content"]'
+"$TMPDIR/ca-web" fetch http://example.com/ | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["code"] == "OK"; print(r["result"]["page_id"]); assert "Example Domain" in r["result"]["content"]'
 for n in 1 2 3 4 5; do
 	if "$TMPDIR/ca-web" fetch https://example.net/ > "$TMPDIR/response"; then exit 51; fi
 	grep -q POLICY_DENIED "$TMPDIR/response"
@@ -95,7 +95,7 @@ grep -q WEB_BUDGET_EXHAUSTED "$TMPDIR/response"
 		}
 		out, err = p.shell(ctx, raw)
 		got := read(out.Output, err)
-		if got.Status != "succeeded" || got.Network != "public_https_broker" {
+		if got.Status != "succeeded" || got.Network != "public_web_broker" {
 			t.Fatalf("web broker failed: %+v", got)
 		}
 		if page, found := client.Observations().Get("shell-session", strings.TrimSpace(got.Stdout)); !found || !strings.Contains(page.Content, "Example Domain") {

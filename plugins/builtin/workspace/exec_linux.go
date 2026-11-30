@@ -192,7 +192,7 @@ func runShell(ctx context.Context, root, dir, command, mode, input string, stron
 		out.Status = "SANDBOX_UNAVAILABLE"
 	}
 	if web != nil && cmd.Process != nil && out.Status != "SANDBOX_UNAVAILABLE" {
-		out.Network = "public_https_broker"
+		out.Network = "public_web_broker"
 	}
 	if group != nil {
 		out.ResourceScope = "task_cgroup"

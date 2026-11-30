@@ -192,7 +192,7 @@ func (p *Plugin) Register(registry *pluginapi.Registry) error {
 		},"required":["workspace"],"additionalProperties":false}`
 		tools = append(tools, pluginapi.Tool{
 			Name: "workspace_shell",
-			Description: "Run a confined shell command in the approved workspace. Choose read-only or workspace-write. The shell cannot open sockets. Optional web_access lets an approved command search and fetch through the existing public HTTPS policy; use workspace_download for public binary files. " +
+			Description: "Run a confined shell command in the approved workspace. Choose read-only or workspace-write. The shell cannot open sockets. Optional web_access lets an approved command search and fetch through the host's public web policy; use workspace_download for public binary files. " +
 				"Use action=status with operation_id to read an existing job or page through captured output, and action=cancel to request cancellation.",
 			Usage:      "Use workspace_env to inspect the executor. Compose pipelines or scripts inside the workspace. Foreground runs allow up to 10 seconds; use background only if a task cgroup is available. Share generated files with workspace_share.",
 			Parameters: json.RawMessage(shell),
@@ -204,12 +204,12 @@ func (p *Plugin) Register(registry *pluginapi.Registry) error {
 	if p.web != nil && p.web.FetchEnabled() {
 		// The confined shell has no sockets, so a task that needs a file from the web
 		// has no way to get one. This is that way: the host fetches under the same
-		// public-HTTPS policy as any page read, then publishes the bytes into the
+		// public web policy as any page read, then publishes the bytes into the
 		// workspace where the shell can work on them.
 		tools = append(tools, pluginapi.Tool{
 			Name:      "workspace_download",
 			Available: webFacingTool,
-			Description: "Download one public HTTPS file into the server workspace and return its path, size and SHA-256. " +
+			Description: "Download one public HTTP or HTTPS file into the server workspace and return its path, size and SHA-256. " +
 				"Use it because the shell has no network: fetch here first, then process the file with workspace_shell. " +
 				"Private and reserved destinations, redirects and oversized bodies are refused, so some addresses will fail; report that plainly.",
 			Usage:      "use when the task needs a file that already exists at a public address. Give the destination path inside the workspace, never an absolute host path, and pass expected_sha256 when the source publishes one.",
@@ -712,7 +712,7 @@ func (p *Plugin) webExecTool() pluginapi.Tool {
 		Timeout:   30 * time.Second,
 		Available: webFacingTool,
 		Usage:     "use when a page needs processing rather than reading: pull one field out of a big document, filter rows, count things. Write the shell command and put {page} where the file goes. The fetch is done by the host under the same rules as web_fetch; the command runs in the restricted shell with no network.",
-		Description: "Fetch one public HTTPS page, save it into the workspace, and run a shell command over it with {page} replaced by the saved path. " +
+		Description: "Fetch one public HTTP or HTTPS page, save it into the workspace, and run a shell command over it with {page} replaced by the saved path. " +
 			"Returns the command's output. This is how a model processes a page it cannot read in full: the file never leaves the workspace, and the command cannot reach the network.",
 		Parameters: json.RawMessage(`{"type":"object","properties":{` +
 			`"url":{"type":"string","minLength":8,"maxLength":2048},` +

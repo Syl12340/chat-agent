@@ -97,7 +97,7 @@ func TestWebBoundary(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{kind}}, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
 	})
-	for _, value := range []string{"http://allowed.example/", "https://allowed.example:8443/", "https://user:pass@allowed.example/", "https://not-allowed.example/", "https://127.0.0.1/"} {
+	for _, value := range []string{"http://allowed.example/", "https://allowed.example:8443/", "https://user:pass@allowed.example/", "http://not-allowed.example/", "https://127.0.0.1/"} {
 		if _, err := c.Fetch(context.Background(), value); err == nil {
 			t.Fatalf("unsafe URL accepted: %s", value)
 		}
@@ -129,5 +129,49 @@ func TestWebBoundary(t *testing.T) {
 	redirect = true
 	if _, err := c.Fetch(context.Background(), "https://allowed.example/redirect"); err == nil || calls != before+1 {
 		t.Fatal("redirect was followed")
+	}
+}
+
+func TestPublicAddressesAndCustomOrigins(t *testing.T) {
+	for _, value := range []string{"http://127.0.0.1:8080", "https://[::1]:8443", "https://169.254.169.254:8443"} {
+		if _, err := New(Config{Enabled: true, AllowedOrigins: []string{value}}); err == nil {
+			t.Fatalf("accepted a nonpublic custom origin: %s", value)
+		}
+	}
+	c, err := New(Config{
+		Enabled:        true,
+		AllowHTTP:      true,
+		AllowedHosts:   []string{"1.1.1.1", "[2606:4700:4700::1111]"},
+		AllowedOrigins: []string{"http://docs.example:8080"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	calls := 0
+	c.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if req.Method != http.MethodGet {
+			t.Errorf("unexpected outbound request %s", req.Method)
+		}
+		switch req.URL.String() {
+		case "http://1.1.1.1/", "https://1.1.1.1", "https://[2606:4700:4700::1111]/", "http://docs.example:8080/guide":
+		default:
+			t.Errorf("unexpected outbound address %s", req.URL)
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/plain"}}, Body: io.NopCloser(strings.NewReader("public page")), Request: req}, nil
+	})
+	for _, address := range []string{"http://1.1.1.1:80/", "1.1.1.1", "https://[2606:4700:4700::1111]:443/", "http://docs.example:8080/guide"} {
+		if _, err := c.Fetch(context.Background(), address); err != nil {
+			t.Errorf("refused %s: %v", address, err)
+		}
+	}
+	for _, address := range []string{"http://docs.example:8081/guide", "https://docs.example:8080/guide", "http://10.0.0.1/", "http://[::ffff:127.0.0.1]/"} {
+		if _, err := c.Fetch(context.Background(), address); err == nil {
+			t.Errorf("accepted an unapproved destination: %s", address)
+		}
+	}
+	if calls != 4 {
+		t.Fatalf("unexpected number of outbound requests: %d", calls)
 	}
 }
