@@ -13,10 +13,17 @@ npm run check      # compare web/dist with a fresh build in memory
 ```
 
 Node is a build-time dependency only. The bundles in `../web/dist/` are
-committed and `web/embed.go` embeds them, so building and deploying chat-agent
-needs nothing but Go. Run `npm run build` and commit `web/dist/` whenever you
-change anything under `src/`; `npm run check` is what catches a forgotten build
-before it ships an older UI than its source.
+committed and `web/embed.go` embeds them, so a Go build can consume the checked-in
+bundles without Node. Release validation needs Node and the locked frontend
+dependencies: the formal Android build script already runs `npm run check`;
+automating the same check in the server release entry point is still planned.
+Run `npm run build` and commit `web/dist/` whenever component sources or build
+inputs change. `npm run typecheck` is separate; `npm run check` compares output
+bytes with a fresh in-memory build and catches a forgotten bundle update.
+
+The current stack is React + TypeScript + esbuild + CSS Modules. Further
+migration boundaries and Cordis/slot adoption criteria are in the
+[UI plan](../docs/ui-interaction-design-0.7.58.md).
 
 ## What is here
 
