@@ -361,6 +361,8 @@ function handleError(error) {
   else notice(error.message || '连接失败，请稍后重试。');
 }
 function logout() {
+  if (artifactDialog.open) artifactDialog.close();
+  releaseArtifactView();
   clearTimeout(nativeSessionRetry); nativeSessionRetry = 0;
   clearInteractiveUI();
   deviceAuth.logout(state.token);
@@ -1047,20 +1049,6 @@ function contextReading(totals) {
   };
 }
 
-function dockRing(percent) {
-  const radius = 5.5, circumference = 2 * Math.PI * radius;
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 14 14'); svg.setAttribute('width', '14'); svg.setAttribute('height', '14'); svg.setAttribute('aria-hidden', 'true');
-  for (const [cls, dash] of [['dock-ring-track', null], ['dock-ring-fill', `${circumference * percent / 100} ${circumference}`]]) {
-    const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-    circle.setAttribute('class', cls); circle.setAttribute('cx', '7'); circle.setAttribute('cy', '7'); circle.setAttribute('r', String(radius));
-    circle.setAttribute('transform', 'rotate(-90 7 7)');
-    if (dash) circle.setAttribute('stroke-dasharray', dash);
-    svg.append(circle);
-  }
-  return svg;
-}
-
 let dockTotals, dockSession;
 
 function renderDockDetails(totals) {
@@ -1086,7 +1074,7 @@ function renderDockDetails(totals) {
   }));
 }
 
-for (const id of ['dock-activity', 'dock-usage', 'dock-context']) {
+for (const id of ['dock-activity']) {
   $(id).addEventListener('click', () => {
     const dialog = $('dock-details');
     if (dockTotals && dockSession === state.current && !dialog.open) {
@@ -1105,40 +1093,13 @@ function updateDock(turns) {
   dockTotals = totals;
   dockSession = state.current;
   if (dialog.open) renderDockDetails(totals);
-  const activity = $('dock-activity'), usage = $('dock-usage'), context = $('dock-context');
-
-  const ran = totals.steps ? `${totals.turns} 轮 · ${totals.steps} 步` : '';
-  const speed = dockSpeedText(totals);
-  activity.textContent = [ran, speed].filter(Boolean).join(' · ');
-  activity.title = [
-    ran && `这段对话共 ${ran}`,
-    speed && `生成速度 ${speed}（输出 token 除以实际生成耗时，不含等待首字的时间）`,
-  ].filter(Boolean).join('\n');
-  activity.hidden = !activity.textContent;
-
-  const billed = totals.input + totals.cacheRead + totals.cacheWrite;
-  const total = billed + totals.output;
-  const hit = billed > 0 ? Math.round((totals.cacheRead / billed) * 100) : 0;
-  usage.textContent = [total ? `${compactTokens(total)} token` : '', billed > 0 ? `缓存 ${hit}%` : ''].filter(Boolean).join(' · ');
-  usage.title = [
-    total && `这段对话共 ${total} token`,
-    billed > 0 && `未缓存输入 ${totals.input} · 缓存读取 ${totals.cacheRead}${totals.cacheWrite ? ` · 缓存写入 ${totals.cacheWrite}` : ''}`,
-    billed > 0 && `缓存命中 ${hit}%（只算提示侧，输出不计入）`,
-    totals.output && `输出 ${totals.output}`,
-  ].filter(Boolean).join('\n');
-  usage.hidden = !usage.textContent;
-
+  const activity = $('dock-activity');
   const reading = contextReading(totals);
-  context.replaceChildren();
-  if (!reading) context.hidden = true;
-  else {
-    context.hidden = false;
-    if (reading.percent !== null) context.append(dockRing(reading.percent));
-    context.append(document.createTextNode(reading.text));
-    context.title = reading.detail;
-  }
-
-  dock.hidden = activity.hidden && usage.hidden && context.hidden;
+  const hasUsage = totals.input + totals.cacheRead + totals.cacheWrite + totals.output > 0;
+  activity.textContent = reading ? `${reading.text} · 用量详情` : '对话用量';
+  activity.title = reading?.detail || '查看 token、缓存与生成速度';
+  activity.hidden = !hasUsage && !reading && !totals.steps;
+  dock.hidden = activity.hidden;
 }
 
 // Artifact bytes are behind the API's authentication. Fetching through the same
@@ -1154,38 +1115,62 @@ function artifactName(artifact) {
   return String(artifact.ref || '').split(/[\\/]/).filter(Boolean).pop() || '未命名成果';
 }
 
+let artifactViewEpoch = 0;
+let artifactViewURL = '';
+const artifactDialog = $('artifact-viewer');
+function releaseArtifactView() {
+  artifactViewEpoch++;
+  if (artifactViewURL) URL.revokeObjectURL(artifactViewURL);
+  artifactViewURL = '';
+  $('artifact-preview').replaceChildren();
+  $('artifact-save').removeAttribute('href');
+  $('artifact-save').hidden = true;
+}
+artifactDialog.addEventListener('close', releaseArtifactView);
+
 async function openArtifact(artifact, trigger, action, label) {
-  // A popup opened after an await is blocked, so the window is reserved while the
-  // click is still the user's gesture and pointed at the blob once it exists.
-  const preview = artifact.kind === 'image' ? window.open('', '_blank') : null;
-  if (preview) preview.opener = null;
+  releaseArtifactView();
+  const epoch = artifactViewEpoch;
+  $('artifact-title').textContent = artifactName(artifact);
+  $('artifact-title').title = artifactName(artifact);
+  const body = $('artifact-preview');
+  body.textContent = '正在读取…';
+  if (!artifactDialog.open) artifactDialog.showModal();
   trigger.disabled = true;
   action.textContent = '正在获取…';
-  let url = '';
   try {
-    const response = await request(artifact.download);
-    if (!response.ok) throw new Error(response.status === 404 ? '文件已不存在' : `读取失败 (${response.status})`);
-    url = URL.createObjectURL(await response.blob());
-    if (preview) {
-      preview.location = url;
+    const blob = await fetchBytes(artifact.download);
+    if (epoch !== artifactViewEpoch || !artifactDialog.open) return;
+    artifactViewURL = URL.createObjectURL(blob);
+    const save = $('artifact-save');
+    save.href = artifactViewURL;
+    save.download = artifactName(artifact);
+    save.hidden = false;
+    body.replaceChildren();
+    if (/^image\/(png|jpeg|gif|webp)$/.test(blob.type)) {
+      const img = document.createElement('img');
+      img.src = artifactViewURL;
+      img.alt = artifactName(artifact);
+      body.append(img);
+    } else if ((/^text\//.test(blob.type) || /\.(txt|md|csv|json|log)$/i.test(artifactName(artifact))) && blob.size <= 1024 * 1024) {
+      const text = await blob.text();
+      if (epoch !== artifactViewEpoch || !artifactDialog.open) return;
+      const pre = document.createElement('pre');
+      pre.textContent = text;
+      body.append(pre);
     } else {
-      const anchor = document.createElement('a');
-      anchor.href = url;
-      anchor.download = artifactName(artifact);
-      document.body.append(anchor);
-      anchor.click();
-      anchor.remove();
+      body.textContent = '文件已准备好。下载后可使用对应应用打开。';
     }
     action.textContent = label;
     action.removeAttribute('title');
   } catch (error) {
-    preview?.close();
+    if (epoch !== artifactViewEpoch) return;
+    body.textContent = error?.message || '读取失败，请关闭后重试。';
     action.textContent = '重试';
-    action.title = error?.message || '打不开这个成果';
+    action.title = body.textContent;
   } finally {
     trigger.disabled = false;
-    // The preview tab still needs the object URL; a download does not.
-    if (url && !preview) setTimeout(() => URL.revokeObjectURL(url), 60000);
+    if (action.textContent === '正在获取…') action.textContent = label;
   }
 }
 
@@ -1427,7 +1412,7 @@ function renderTurnArtifacts(turns = []) {
       const link = document.createElement('button');
       link.type = 'button';
       link.className = 'task-artifact';
-      const label = artifact.kind === 'image' ? '查看图片' : '下载成果';
+      const label = '打开成果';
       const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       icon.setAttribute('viewBox', '0 0 24 24');
       icon.setAttribute('aria-hidden', 'true');
@@ -1604,6 +1589,8 @@ async function refreshAfterTurn() {
   await refreshSessions(); await refreshMemoryCount(); await taskUI.refresh(); await lifeUI.refresh(); await activitiesUI.refresh();
 }
 async function selectSession(id) {
+  if (artifactDialog.open) artifactDialog.close();
+  releaseArtifactView();
   if (state.submitting || state.compacting || state.imageBusy) return;
   voiceUI.clear();
   if(id!==state.current)clearInteractiveUI();

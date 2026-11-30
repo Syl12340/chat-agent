@@ -534,7 +534,7 @@
   border-radius: 8px;
   cursor: pointer;
   min-width: 0;
-  max-width: 58%;
+  max-width: 100%;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -849,4 +849,18 @@ body.model-panel-ready .model-select-label {
 @media (max-width: 760px) {
   #settings-dialog { width: 100%; max-width: 100%; height: 100dvh; max-height: 100dvh; margin: 0; border: 0; border-radius: 0; padding: max(12px, env(safe-area-inset-top)) 20px max(20px, env(safe-area-inset-bottom)); box-sizing: border-box; }
   .settings-dialog .dialog-heading button { min-width: 44px; min-height: 44px; }
+}
+
+.artifact-viewer { width: min(820px, calc(100vw - 32px)); }
+.artifact-viewer .dialog-heading { gap: var(--space-3); }
+.artifact-viewer h2 { min-width: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.artifact-viewer .dialog-heading form { flex: none; }
+.artifact-preview { min-height: 100px; overflow-wrap: anywhere; }
+.artifact-preview img { display: block; max-width: 100%; height: auto; margin-inline: auto; }
+.artifact-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; font: var(--text-base)/1.6 var(--font-mono); }
+.artifact-footer { position: sticky; bottom: 0; padding-top: var(--space-4); background: var(--chat-panel); }
+.artifact-footer a { display: inline-flex; align-items: center; min-height: 44px; text-decoration: none; box-sizing: border-box; max-width: 100%; }
+.artifact-footer a[hidden] { display: none; }
+@media (max-width: 760px) {
+  .artifact-viewer { margin: 0; width: 100%; max-width: 100%; height: 100dvh; max-height: 100dvh; border-radius: 0; box-sizing: border-box; }
 }
