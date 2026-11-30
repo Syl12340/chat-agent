@@ -22,3 +22,7 @@ __pycache__/
 .idea/
 .vscode/
 *.exe
+
+# The frontend build needs Node; the servers that run chat-agent do not. Bundles
+# are committed under web/dist so go:embed keeps working without a Node toolchain.
+/frontend/node_modules/

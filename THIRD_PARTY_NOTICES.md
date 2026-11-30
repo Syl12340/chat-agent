@@ -116,11 +116,49 @@ Additional design reference: DeepSeek Harness commit
   `packages/client/ui-model-selection/src/client/slots.ts`: process rows as
   one 24px line at 13px type, the statistics dock below the composer card, the
   conversation-scoped permission preset on the composer's left, and the model
-  seat carrying its reasoning effort. No React component, client package or
-  renderer is copied or embedded; chat-agent redraws the same layout with its own
-  DOM and CSS, and its own turn store supplies every figure shown.
+  seat carrying its reasoning effort. That layout work copies no React; the
+  reused component source is recorded in the section below, and chat-agent's own
+  turn store supplies every figure shown.
 
 These are Go and JavaScript adaptations of the cited contracts.
+
+## DeepSeek Harness — reused client component source
+
+Source: https://github.com/deepseek-ai/deepseek-harness, pinned at commit
+`fcc0ad462172522aaf5c93a7b2e01f6b9f0b0159` (dsh 0.2.2-rc.1), MIT. The complete
+upstream notice is retained in
+[licenses/DeepSeek-Harness-MIT.txt](licenses/DeepSeek-Harness-MIT.txt).
+
+chat-agent now compiles a small amount of DSH client source instead of only
+imitating its measurements. Files are copied verbatim; the only modification is
+that relative imports keep their `.ts`/`.tsx` extension, which they already had
+upstream.
+
+| Upstream path | Local path |
+| --- | --- |
+| `packages/client/ui-primitives/src/Button.tsx` `.module.css` | `frontend/src/dsh/` |
+| `packages/client/ui-primitives/src/Pill.tsx` `.module.css` | `frontend/src/dsh/` |
+| `packages/client/ui-primitives/src/MenuGroup.tsx` `.module.css` | `frontend/src/dsh/` |
+| `packages/client/ui-primitives/src/MenuSurface.tsx` `.module.css` | `frontend/src/dsh/` |
+| `packages/client/ui-primitives/src/useDismissOnOutsidePointer.ts` | `frontend/src/dsh/` |
+| `packages/client/ui-primitives/src/useAnchoredMaxHeight.ts`, `overlay-top-margin.ts` | `frontend/src/dsh/` |
+| `packages/client/ui-primitives/src/input-modality.ts` | `frontend/src/dsh/` |
+| `packages/client/ui-theme/src/styles/{base,corner-shape,focus,scrollbar,gradient-shadow-text}.css` | `web/vendor/dsh/` |
+
+Selection rule: a component is reused only when its import chain stops at
+`react`, `react-dom` and `clsx`. Components reaching Cordis, the slot renderer
+(`ui-renderer`), the session data layer (`api/session-controller`) or the
+connection layer are not copied; chat-agent writes its own business components
+against the same design tokens. No Cordis runtime, no slot system and no DSH
+session protocol are embedded, and no compatibility with the DSH plugin API is
+claimed. The DSH icon set is not copied: it is a runtime lookup table of roughly
+76 KB, so the one glyph this slice needs is drawn inline.
+
+`frontend/` builds these components with esbuild into `web/dist/`, which
+`web/embed.go` embeds. React 18 and esbuild are MIT/Apache-2.0 dependencies
+declared in `frontend/package.json`; Node runs only at build time, and the
+regenerated bundles are committed so the published binary still builds with Go
+alone.
 
 ## Aurabot QQ
 

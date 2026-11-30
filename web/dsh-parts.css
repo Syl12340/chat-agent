@@ -610,3 +610,20 @@
   .composer .permission-picker { width: 100%; color: transparent; appearance: none; }
   .composer .permission-picker option { color: var(--on-surface); background: var(--surface); }
 }
+
+/* The React panel becomes the visible model/thinking entry once it mounts. The
+   native selects stay in the document as the owner of the value, so a bundle
+   that never loads simply leaves the old controls in place. */
+body.model-panel-ready .thinking-control,
+body.model-panel-ready .model-select-label {
+  display: none;
+}
+
+.model-thinking-host {
+  display: flex;
+  min-width: 0;
+}
+
+.model-thinking-host[hidden] {
+  display: none;
+}

@@ -13,6 +13,7 @@ import { createModelConfigs } from '/model-configs.js';
 import { createChannelSettings } from '/channels.js';
 import { createHostTools } from '/host-tools.js';
 import { createChatInput } from '/chat-input.js';
+import { mountModelThinking } from '/model-thinking-host.js';
 import { createShellBridge, installedAndroidVersion } from '/shell-bridge.js';
 import { inNativeShell } from '/native-capabilities.js';
 import { attachGeneratedImage, watchImageJob } from '/generated-image.js';
@@ -106,6 +107,11 @@ const activitiesUI = createActivitiesUI({ state, json, drawer, onError: handleEr
 const localAgentUI = createLocalAgentUI({state,json,drawer,onError:handleError});
 const coursewareUI = createCoursewareUI({state,json,drawer,fetchBytes,onDraft:restoreDraft,onError:handleError,roleName});
 chatInput = createChatInput({state,request,json,createSession:createRemoteSession,notice,onChange:updateUI,onImageLoad:()=>scrollBottom()});
+// The React panel replaces what the person sees and clicks, not who owns the
+// choice: chat-input.js keeps the selects authoritative and the panel talks to
+// it through modelState/applyModelSelection. A bundle that fails to load leaves
+// the selects in place, so this can never break the composer.
+void mountModelThinking({ host: $('model-thinking-host'), chatInput });
 
 function bindActionPanel(triggerID, dialogID, placement) {
   const trigger = $(triggerID), dialog = $(dialogID);

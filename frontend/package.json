@@ -1,0 +1,22 @@
+{
+  "name": "chat-agent-web",
+  "private": true,
+  "type": "module",
+  "description": "React components for the chat-agent web client, bundled into web/dist.",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit",
+    "check": "node build.mjs --check"
+  },
+  "dependencies": {
+    "clsx": "^2.1.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.7.2"
+  }
+}

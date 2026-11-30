@@ -71,6 +71,9 @@ export function createChatInput({state,request,json,createSession,notice,onChang
   let epoch = 0, drafts = [], options = null, loading = false, selecting = false, uploads = null, model = '', level = 'off';
   let historyScope = '', boundRole = state.roleID, boundSession = state.current;
   let preferences=null, preferenceScope='', preferenceLoad=0, fallbackNotice='';
+  // The React panel renders the same choice as the native selects. It reads and
+  // writes through this module so the selection keeps a single owner.
+  const optionsListeners = new Set();
   const nativeShell=/ChatAgentAndroid\//.test(navigator.userAgent);
   // Image upload needs the native file chooser. Ask what the shell supports rather
   // than comparing version strings, and re-ask once the bridge opens: the shell
@@ -203,6 +206,21 @@ export function createChatInput({state,request,json,createSession,notice,onChang
     const warning=resolved.fallback ? `${resolved.fallback}:${model}:${level}` : '';
     if(warning && warning!==fallbackNotice)notice(resolved.fallback==='model' ? '上次的模型暂不可用，已切换可用模型；原偏好仍保留。' : '上次的思考档位暂不可用，已使用可用档位；原偏好仍保留。');
     fallbackNotice=warning;lock();
+    for (const listener of optionsListeners) { try { listener(); } catch { /* a listener must not break the composer */ } }
+  }
+  // The panel funnels into the same steps a change event takes, so remembering
+  // the choice, rejecting an unavailable level and the vision check stay in one place.
+  function applyModelSelection(nextModel, nextThinking) {
+    if (!options || picker.disabled) return;
+    const target = options.models.find(item => item.id === nextModel);
+    if (!target) return;
+    const allowed = target.thinking;
+    model = target.id;
+    level = allowed.includes(nextThinking) ? nextThinking : (allowed.includes('off') ? 'off' : allowed[0] || 'off');
+    preferences?.rememberModel(model);
+    preferences?.rememberThinking(model, level);
+    renderOptions({ model, thinking: level });
+    onChange();
   }
   async function refreshOptions() {
     if (!state.token || loading) return;
@@ -391,6 +409,11 @@ export function createChatInput({state,request,json,createSession,notice,onChang
     // the model's capacity; an absent window means the reading stays a token
     // count instead of a share of a guessed denominator.
     contextWindow:()=>Number(selectedModel()?.context_window)||0,
+    // The React panel's seam: a read-only snapshot, the write path, and one
+    // notification per option render. Nothing else reaches into this module.
+    modelState:()=>({models:(options?.models || []).map(item=>({id:item.id,label:item.label || item.id,thinking:item.thinking})),model,thinking:level}),
+    applyModelSelection,
+    observeOptions(listener){ optionsListeners.add(listener); return () => { optionsListeners.delete(listener); }; },
     clear(){ preferenceLoad++;preferences=null;preferenceScope='';fallbackNotice='';clearDrafts(false); clearCache(); options=null; model=''; level='off'; boundRole=state.roleID; boundSession=null; picker.replaceChildren(); thinking.replaceChildren(); lock(); },
     discard(){ clearDrafts(); clearCache(); boundRole=state.roleID; boundSession=state.current; },
     hasUnsentImages:()=>Boolean(drafts.length)};
