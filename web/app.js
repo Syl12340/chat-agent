@@ -362,6 +362,8 @@ function handleError(error) {
   else notice(error.message || '连接失败，请稍后重试。');
 }
 function logout() {
+  closeToolApproval();
+  shownApprovals.clear();
   if (artifactDialog.open) artifactDialog.close();
   releaseArtifactView();
   clearTimeout(nativeSessionRetry); nativeSessionRetry = 0;
@@ -682,10 +684,12 @@ function card(role, key) {
       if (role !== 'assistant') return;
       for (const id of segments.keys()) if (!this.segmentKeys.has(id)) segments.delete(id);
       for (const id of this.tools.keys()) if (!this.pendingTools.has(id)) this.tools.delete(id);
-      const nodes = this.flowItems.map(item => {
-        if (typeof item !== 'string') return item;
+      const nodes = this.flowItems.flatMap(item => {
+        if (typeof item !== 'string') return [item];
         const call = this.pendingTools.get(item);
-        return toolLog(this, call.data, call.pending);
+        const node = toolLog(this, call.data, call.pending);
+        const approval = this.tools.get(item)?.approval;
+        return approval ? [node, approval] : [node];
       });
       reconcileChildren(flow, nodes);
       copy.disabled = !this.text;
@@ -841,44 +845,86 @@ function workspaceDownload(data) {
   row.append(copy,button);return row;
 }
 
-// toolApproval renders the single human confirmation a refused call may offer.
-// Showing it is not consent: the button only asks the host to record one.
-function toolApproval(log, approval) {
-  const previous = log.approvalRequest;
-  log.approvalRequest = approval || null;
-  if (!approval) {
-    if (log.approval) { log.approval.remove(); delete log.approval; }
-    return;
+const approvalDialog = $('tool-approval-dialog');
+const approvalSubmit = $('tool-approval-confirm');
+const shownApprovals = new Set();
+let dialogApproval = null;
+
+function closeToolApproval() {
+  dialogApproval = null;
+  if (approvalDialog.open) approvalDialog.close();
+}
+
+function openToolApproval(entry) {
+  if (entry.session !== state.current || !entry.node.isConnected || entry.approved) return;
+  dialogApproval = entry;
+  if (entry.request.id) shownApprovals.add(entry.request.id);
+  $('tool-approval-name').textContent = entry.name;
+  $('tool-approval-reason').textContent = entry.request.reason || '需要你确认这次操作。';
+  const args = $('tool-approval-arguments');
+  args.textContent = entry.arguments;
+  args.hidden = !entry.arguments;
+  $('tool-approval-error').textContent = '';
+  approvalSubmit.disabled = entry.submitting;
+  if (!approvalDialog.open) approvalDialog.showModal();
+}
+
+approvalDialog.addEventListener('close', () => {
+  if (!approvalDialog.open) dialogApproval = null;
+});
+$('tool-approval-dismiss').addEventListener('click', closeToolApproval);
+approvalSubmit.addEventListener('click', async () => {
+  const entry = dialogApproval;
+  if (!entry || entry.session !== state.current || !entry.node.isConnected || entry.submitting || entry.approved) return;
+  const {tool, digest, id} = entry.request;
+  entry.submitting = approvalSubmit.disabled = true;
+  try {
+    await json('/api/approvals', {method:'POST', body:JSON.stringify({session:entry.session, tool, digest, id})});
+    entry.approved = true;
+    entry.button.disabled = true;
+    entry.button.textContent = '已授权';
+    entry.hint.textContent = id ? '已确认，正在继续原操作。' : '发送一条消息以重试这条旧调用。';
+    if (dialogApproval === entry) closeToolApproval();
+  } catch (error) {
+    if (dialogApproval === entry) $('tool-approval-error').textContent = error.message || '授权失败，请重试。';
+  } finally {
+    entry.submitting = false;
+    if (dialogApproval === entry) approvalSubmit.disabled = false;
   }
-  if (approval.tool === 'workspace_shell' && previous?.digest !== approval.digest) {
-    const group = log.node.closest('.tool-group');
-    if (group) group.open = true;
-    log.node.open = true;
+});
+
+function toolApproval(log, request) {
+  const previous = log.approvalEntry;
+  if (request && previous && previous.request.id === request.id && previous.request.digest === request.digest) return;
+  if (previous === dialogApproval) closeToolApproval();
+  log.approval?.remove();
+  delete log.approval;
+  delete log.approvalEntry;
+  if (!request) return;
+  const node = document.createElement('div'); node.className = 'tool-approval';
+  const button = document.createElement('button'); button.type = 'button'; button.className = 'tool-approval-button';
+  button.textContent = '查看授权请求';
+  button.setAttribute('aria-haspopup', 'dialog');
+  const hint = document.createElement('span'); hint.className = 'tool-approval-hint';
+  hint.textContent = request.reason || '需要你确认这次操作。';
+  const entry = {request, node, button, hint, session:state.current, name:log.heading.textContent, arguments:log.node.dataset.arguments || ''};
+  node.append(button, hint);
+  button.addEventListener('click', () => openToolApproval(entry));
+  log.approval = node;
+  log.approvalEntry = entry;
+}
+
+function syncToolApproval(cards) {
+  if (dialogApproval && !dialogApproval.node.isConnected) closeToolApproval();
+  if (approvalDialog.open || !state.streaming) return;
+  for (const card of cards) for (const log of card.tools.values()) {
+    const entry = log.approvalEntry;
+    const id = entry?.request.id;
+    if (id && !shownApprovals.has(id) && entry.node.isConnected) {
+      openToolApproval(entry);
+      return;
+    }
   }
-  if (!log.approval) {
-    const node = document.createElement('div'); node.className = 'tool-approval';
-    const button = document.createElement('button'); button.type = 'button'; button.className = 'tool-approval-button';
-    const hint = document.createElement('span'); hint.className = 'tool-approval-hint';
-    node.append(button, hint);
-    button.addEventListener('click', async () => {
-      const pending = log.approvalRequest;
-      if (!pending || button.disabled) return;
-      button.disabled = true; button.textContent = '正在授权…';
-      try {
-        await json('/api/approvals', { method: 'POST', body: JSON.stringify({ session: state.current, tool: pending.tool, digest: pending.digest, id: pending.id }) });
-        button.textContent = '已授权';
-        hint.textContent = pending.id ? '已确认，正在继续原操作。' : '发送一条消息以重试这条旧调用。';
-      } catch (error) {
-        button.disabled = false; button.textContent = '允许这一次';
-        hint.textContent = error.message || '授权失败，请稍后再试。';
-      }
-    });
-    log.node.after(node);
-    log.approval = node; log.approvalButton = button; log.approvalHint = hint;
-  }
-  log.approvalButton.disabled = false;
-  log.approvalButton.textContent = '允许这一次';
-  log.approvalHint.textContent = approval.reason || '需要你确认这次操作。';
 }
 
 // Thinking is a process row inside the flow, collapsed to one line: the label
@@ -1302,6 +1348,7 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
     if (view.node.classList.contains('pending')) liveMessages.add(view);
   }
   reconcileChildren(ui.messages, nextCards.map(view => view.node));
+  syncToolApproval(nextCards);
   renderedSession = state.current;
   // A completed turn can still carry a note: the reply reads as a finished job,
   // but an operation behind it failed. Show it instead of letting silence look
@@ -1590,6 +1637,7 @@ async function refreshAfterTurn() {
   await refreshSessions(); await refreshMemoryCount(); await taskUI.refresh(); await lifeUI.refresh(); await activitiesUI.refresh();
 }
 async function selectSession(id) {
+  if (id !== state.current) closeToolApproval();
   if (artifactDialog.open) artifactDialog.close();
   releaseArtifactView();
   if (state.submitting || state.compacting || state.imageBusy) return;

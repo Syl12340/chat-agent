@@ -135,6 +135,17 @@
     <button type="button" data-forward="reset-chat">重置会话</button>
     <button type="button" data-forward="delete-session" class="danger-action">删除会话</button>
   </dialog>
+  <dialog id="tool-approval-dialog" class="knowledge-dialog tool-approval-dialog" aria-labelledby="tool-approval-title">
+    <h2 id="tool-approval-title">确认工具操作</h2>
+    <p id="tool-approval-name"></p>
+    <p id="tool-approval-reason"></p>
+    <pre id="tool-approval-arguments" hidden></pre>
+    <p id="tool-approval-error" role="alert"></p>
+    <div class="tool-approval-actions">
+      <button id="tool-approval-dismiss" class="secondary-button" type="button" autofocus>暂不授权</button>
+      <button id="tool-approval-confirm" class="primary-button" type="button">允许这一次</button>
+    </div>
+  </dialog>
   <dialog id="artifact-viewer" class="knowledge-dialog artifact-viewer" aria-labelledby="artifact-title">
     <div class="dialog-heading"><h2 id="artifact-title">成果</h2><form method="dialog"><button class="icon-button" aria-label="关闭成果">×</button></form></div>
     <div id="artifact-preview" class="artifact-preview" role="status"></div>

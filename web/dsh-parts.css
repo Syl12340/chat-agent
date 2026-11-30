@@ -912,3 +912,10 @@ body[data-native-insets] .topbar { padding-top: 0; }
 .topbar #mobile-chat-more { display: inline-flex; }
 .topbar-actions > :is(#reset-chat,#delete-session) { display: none; }
 .sidebar-settings:focus-visible { outline: var(--focus-width) solid var(--primary); }
+
+
+.tool-approval-dialog { width: min(520px, calc(100vw - 24px)); }
+.tool-approval-dialog pre { max-height: 35dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tool-approval-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
+.tool-approval-actions button { width: auto; margin: 0; min-height: 44px; }
+#tool-approval-error:empty { display: none; }
