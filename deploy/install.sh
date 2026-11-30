@@ -44,16 +44,14 @@ fi
 systemd-analyze verify /etc/systemd/system/chat-agent.service
 systemctl daemon-reload
 systemctl enable chat-agent.service
-# Each store takes an exclusive lock file on startup and does not remove it when the
-# process is killed hard. Stop the primary unit and confirm its exit before clearing
-# its locks. Private instances run the same binary under their own service units.
+# Stop and confirm the primary unit before switching releases. The new process
+# checks individual store owners when opening them.
 systemctl stop chat-agent.service
 case $(systemctl show -p ActiveState --value chat-agent.service) in
     inactive|failed) ;;
-    *) echo 'Primary service is still active; locks were left intact.' >&2; exit 1 ;;
+    *) echo 'Primary service is still active; release switch canceled.' >&2; exit 1 ;;
 esac
 [ "$(systemctl show -p MainPID --value chat-agent.service)" = 0 ] || { echo 'Primary service still owns a process.' >&2; exit 1; }
-find /var/lib/chat-agent -name '*.lock' -delete 2>/dev/null || true
 ln -s "$target" /opt/chat-agent/current.next
 mv -Tf /opt/chat-agent/current.next /opt/chat-agent/current
 systemctl reset-failed chat-agent.service 2>/dev/null || true

@@ -613,6 +613,19 @@ function card(role, key) {
         this.flowItems.push(...previous.nodes);
         return;
       }
+      // Pending output is ordinary Markdown until a structured component is
+      // recognizable. Keep completed blocks mounted during token polls.
+      if (source.messageIndex < 0 && !/(?:`{3,}|~{3,})[ \t]*chat-ui/i.test(value)) {
+        const bubble = previous?.stream || document.createElement('div');
+        bubble.className = 'reply-bubble';
+        const node = bubble.firstChild || document.createElement('div');
+        node.className = 'rich-text-segment';
+        if (!node.parentNode) bubble.append(node);
+        richText.renderStream(node, value);
+        segments.set(id, {revision, nodes:[bubble], stream:bubble});
+        this.flowItems.push(bubble);
+        return;
+      }
       const budget=richText.createBudget();
       let cached=null, ordinal=0;
       if(source.messageIndex>=0){

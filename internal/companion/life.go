@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"math/big"
 	"os"
@@ -121,14 +120,7 @@ func OpenLife(dir string) (_ *LifeStore, openErr error) {
 		return nil, err
 	}
 	lock := filepath.Join(dir, ".store.lock")
-	f, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return nil, err
-	}
-	_, err = fmt.Fprintf(f, "pid=%d\n", os.Getpid())
-	err = errors.Join(err, f.Close())
-	if err != nil {
-		os.Remove(lock)
+	if err := storage.ClaimLock(lock); err != nil {
 		return nil, err
 	}
 	s := &LifeStore{dir: dir, lock: lock, state: newLifeSnapshot(), careRoll: randomCareRoll}

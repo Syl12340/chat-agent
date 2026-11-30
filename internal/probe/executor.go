@@ -43,6 +43,10 @@ func (e *ToolExecutor) execute(ctx context.Context, set *ToolSet, call ToolCall,
 		if dispatched && recorder != nil {
 			if err := recorder.ToolFinished(context.WithoutCancel(ctx), step, call, operationID, result); err != nil {
 				recordErr = recordingError("tool finish", err)
+			} else if len(result.Output) > 4096 && spoolToolOutput(call.Function.Name) {
+				if _, ok := recorder.(ToolOutputReader); ok {
+					result.outputRef = operationID
+				}
 			}
 		}
 	}()
@@ -210,6 +214,13 @@ func boundToolText(s string, limit int) string {
 func (r ToolResult) modelContent() string {
 	if r.Error != "" {
 		return "Error: [" + r.Code + "] " + r.Error
+	}
+	if r.outputRef != "" {
+		end := len(r.Output) - 900
+		for !utf8.RuneStart(r.Output[end]) {
+			end++
+		}
+		return boundToolText(r.Output, 1900) + "\n[Long output saved. Use read_tool_output with operation_id " + r.outputRef + " and a byte offset to read more.]\n" + r.Output[end:]
 	}
 	return r.Output
 }

@@ -193,15 +193,8 @@ func Open(dir string) (_ *Store, err error) {
 		return nil, err
 	}
 	lock := filepath.Join(dir, ".store.lock")
-	f, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
+	if err := storage.ClaimLock(lock); err != nil {
 		return nil, fmt.Errorf("topics store lock unavailable: %w", err)
-	}
-	_, err = fmt.Fprintf(f, "pid=%d\n", os.Getpid())
-	err = errors.Join(err, f.Close())
-	if err != nil {
-		_ = os.Remove(lock)
-		return nil, err
 	}
 	s := &Store{dir: dir, lock: lock, state: snapshot{Version: 2}, now: time.Now, random: func(n int) (int, error) {
 		v, e := rand.Int(rand.Reader, big.NewInt(int64(n)))

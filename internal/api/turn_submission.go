@@ -91,7 +91,7 @@ func (s *Server) SubmitTurn(ctx context.Context, input TurnSubmission) (turns.Tu
 	if input.Mode == "" {
 		input.Mode = "auto"
 	}
-	if !validID(input.SessionID) || !validID(input.RequestID) || (strings.TrimSpace(input.Content) == "" && len(input.Images) == 0) || len(input.Content) > 64<<10 || !companion.ValidMode(input.Mode) || len(input.Images) > 3 {
+	if !validID(input.SessionID) || !validID(input.RequestID) || strings.HasPrefix(input.RequestID, recoveryRequestPrefix) || (strings.TrimSpace(input.Content) == "" && len(input.Images) == 0) || len(input.Content) > 64<<10 || !companion.ValidMode(input.Mode) || len(input.Images) > 3 {
 		return turns.Turn{}, false, submissionError(http.StatusBadRequest, "消息标识、内容或交流方式无效", nil)
 	}
 	sess, err := s.session(input.SessionID)

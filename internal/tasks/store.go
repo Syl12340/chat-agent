@@ -80,14 +80,8 @@ func Open(dir string) (s *Store, err error) {
 		return nil, err
 	}
 	lockPath := filepath.Join(dir, ".store.lock")
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
+	if err := storage.ClaimLock(lockPath); err != nil {
 		return nil, fmt.Errorf("task store lock unavailable: %w", err)
-	}
-	_, writeErr := fmt.Fprintf(f, "pid=%d\n", os.Getpid())
-	if err = errors.Join(writeErr, f.Close()); err != nil {
-		os.Remove(lockPath)
-		return nil, err
 	}
 	s = &Store{dir: dir, lock: lockPath, items: []Item{}}
 	owned := s
@@ -97,7 +91,7 @@ func Open(dir string) (s *Store, err error) {
 			s = nil
 		}
 	}()
-	f, err = os.Open(filepath.Join(dir, "state.json"))
+	f, err := os.Open(filepath.Join(dir, "state.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
 	}

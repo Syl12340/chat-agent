@@ -77,12 +77,7 @@ func OpenStore(dir string) (_ *Store, err error) {
 		return nil, err
 	}
 	lock := filepath.Join(dir, ".store.lock")
-	f, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return nil, err
-	}
-	if err = f.Close(); err != nil {
-		_ = os.Remove(lock)
+	if err := storage.ClaimLock(lock); err != nil {
 		return nil, err
 	}
 	s := &Store{dir: dir, lock: lock, state: diskState{Version: storeVersion, Mappings: map[string]Mapping{}, Inbox: map[string]InboxRecord{}, Outbox: map[string]OutboxRecord{}}}

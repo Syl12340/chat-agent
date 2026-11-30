@@ -2,8 +2,8 @@ package probe
 
 import (
 	"bufio"
-	"context"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"chat-agent/internal/storage"
 )
 
 // Session is a single-writer transcript. Each JSONL record commits a complete
@@ -84,14 +86,8 @@ func openSessionFile(path, lockPath string) (_ *Session, openErr error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	lock, err := os.OpenFile(lockPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
+	if err := storage.ClaimLock(lockPath); err != nil {
 		return nil, fmt.Errorf("session lock unavailable (another writer or stale lock): %w", err)
-	}
-	_, writeErr := fmt.Fprintf(lock, "pid=%d\n", os.Getpid())
-	if err := errors.Join(writeErr, lock.Close()); err != nil {
-		os.Remove(lockPath)
-		return nil, err
 	}
 	s := &Session{lockPath: lockPath, format: 1}
 	defer func() {
@@ -99,10 +95,11 @@ func openSessionFile(path, lockPath string) (_ *Session, openErr error) {
 			s.Close()
 		}
 	}()
-	s.file, err = os.OpenFile(path, os.O_RDWR|os.O_APPEND|os.O_CREATE, 0600)
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_APPEND|os.O_CREATE, 0600)
 	if err != nil {
 		return nil, err
 	}
+	s.file = file
 	scanner := bufio.NewScanner(s.file)
 	scanner.Buffer(make([]byte, 4096), 16<<20)
 	messageOrdinal := 0

@@ -167,8 +167,7 @@ func Open(dir string) (_ *Store, resultErr error) {
 		return nil, err
 	}
 	lockPath := filepath.Join(dir, ".store.lock")
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
+	if err := storage.ClaimLock(lockPath); err != nil {
 		return nil, fmt.Errorf("device store lock unavailable: %w", err)
 	}
 	defer func() {
@@ -176,12 +175,8 @@ func Open(dir string) (_ *Store, resultErr error) {
 			resultErr = errors.Join(resultErr, os.Remove(lockPath))
 		}
 	}()
-	_, writeErr := fmt.Fprintf(f, "pid=%d\n", os.Getpid())
-	if err := errors.Join(writeErr, f.Close()); err != nil {
-		return nil, err
-	}
 	s := &Store{dir: dir, lockPath: lockPath, devices: make(map[string]record), groups: make(map[string]string), slots: make(map[string]string), challenges: make(map[string]challengeState), sessions: make(map[[32]byte]sessionState), rates: make(map[string]rateWindow)}
-	f, err = os.Open(filepath.Join(dir, "devices.json"))
+	f, err := os.Open(filepath.Join(dir, "devices.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		s.serverID, err = randomID()
 		if err != nil {

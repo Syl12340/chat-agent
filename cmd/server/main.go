@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"flag"
@@ -242,6 +243,9 @@ func run() error {
 	desktop := flag.Bool("desktop", desktopDefault, "run as a loopback desktop agent and open the local web UI")
 	openDesktopBrowser := flag.Bool("open-browser", true, "open the desktop web UI after startup")
 	listen := flag.String("listen", listenDefault, "HTTP listen address")
+	tlsListen := flag.String("tls-listen", os.Getenv("CHAT_TLS_LISTEN"), "optional HTTPS API and WebSocket listen address")
+	tlsCert := flag.String("tls-cert", os.Getenv("CHAT_TLS_CERT"), "HTTPS certificate chain PEM file")
+	tlsKey := flag.String("tls-key", os.Getenv("CHAT_TLS_KEY"), "HTTPS private key PEM file")
 	wireListen := flag.String("wire-listen", os.Getenv("CHAT_WIRE_LISTEN"), "optional encrypted TCP listen address")
 	wireKey := flag.String("wire-key", os.Getenv("CHAT_WIRE_KEY"), "P-256 server signing private key PEM file")
 	data := flag.String("data", "", "session directory (default data/sessions, or data/demo-sessions in demo mode)")
@@ -261,11 +265,11 @@ func run() error {
 	flag.IntVar(&c.MaxOutputTokens, "max-output", c.MaxOutputTokens, "output tokens per generation; 0 omits the limit (provider default)")
 	flag.StringVar(&c.TokenParameter, "token-parameter", c.TokenParameter, "max_tokens or max_completion_tokens")
 	flag.Parse()
-	if *instance != "" && (!storage.ValidID(*instance) || *desktop || !filepath.IsAbs(*data) || !filepath.IsAbs(os.Getenv("CHAT_WORKSPACE_ROOT")) || !loopbackAddress(*listen) || (*wireListen != "" && !loopbackAddress(*wireListen))) {
+	if *instance != "" && (!storage.ValidID(*instance) || *desktop || !filepath.IsAbs(*data) || !filepath.IsAbs(os.Getenv("CHAT_WORKSPACE_ROOT")) || !loopbackAddress(*listen) || (*wireListen != "" && !loopbackAddress(*wireListen)) || (*tlsListen != "" && !loopbackAddress(*tlsListen))) {
 		return errors.New("private instances need explicit absolute storage and workspace paths, and loopback listeners")
 	}
 	if *desktop {
-		if *wireListen != "" || *wireKey != "" {
+		if *wireListen != "" || *wireKey != "" || *tlsListen != "" {
 			return errors.New("desktop mode only serves loopback HTTP")
 		}
 		if !loopbackAddress(*listen) {
@@ -323,11 +327,22 @@ func run() error {
 		fmt.Printf("chat-agent: runtime compatibility export complete (%s)\n", *exportRuntime)
 		return nil
 	}
-	if *listen == "" && *wireListen == "" {
-		return errors.New("at least one HTTP or encrypted TCP listener is required")
+	if *listen == "" && *wireListen == "" && *tlsListen == "" {
+		return errors.New("at least one HTTP, HTTPS or encrypted TCP listener is required")
 	}
 	if (*wireListen == "") != (*wireKey == "") {
 		return errors.New("wire-listen and wire-key must be configured together")
+	}
+	var serverCertificate tls.Certificate
+	if *tlsListen != "" || *tlsCert != "" || *tlsKey != "" {
+		if *tlsListen == "" || *tlsCert == "" || *tlsKey == "" {
+			return errors.New("tls-listen, tls-cert and tls-key must be configured together")
+		}
+		var err error
+		serverCertificate, err = tls.LoadX509KeyPair(*tlsCert, *tlsKey)
+		if err != nil {
+			return fmt.Errorf("cannot load HTTPS certificate: %w", err)
+		}
 	}
 	c.BaseURL, c.APIKey, c.Model = os.Getenv("CHAT_BASE_URL"), os.Getenv("CHAT_API_KEY"), os.Getenv("CHAT_MODEL")
 	if *desktop && c.BaseURL == "" && c.APIKey == "" && c.Model == "" {
@@ -437,7 +452,7 @@ func run() error {
 			_ = endpoint.listener.Close()
 		}
 	}()
-	for _, binding := range []struct{ address, scheme string }{{*listen, "http"}, {*wireListen, "chat"}} {
+	for _, binding := range []struct{ address, scheme string }{{*listen, "http"}, {*wireListen, "chat"}, {*tlsListen, "https"}} {
 		if binding.address == "" {
 			continue
 		}
@@ -452,6 +467,9 @@ func run() error {
 			return err
 		}
 		srv := &http.Server{Handler: app.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
+		if binding.scheme == "https" {
+			srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{serverCertificate}}
+		}
 		endpoints = append(endpoints, endpoint{srv, listener, binding.scheme})
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -463,7 +481,11 @@ func run() error {
 	}
 	for _, endpoint := range endpoints {
 		go func() {
-			done <- endpoint.server.Serve(endpoint.listener)
+			if endpoint.scheme == "https" {
+				done <- endpoint.server.ServeTLS(endpoint.listener, "", "")
+			} else {
+				done <- endpoint.server.Serve(endpoint.listener)
+			}
 		}()
 		host := endpoint.listener.Addr().String()
 		if strings.HasPrefix(host, "[::]") {

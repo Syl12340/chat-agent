@@ -139,12 +139,13 @@ export function createMarkdownRenderer({copyText, notice} = {}) {
     collapse.addEventListener('click', () => { body.hidden = !body.hidden; collapse.textContent = body.hidden ? '展开' : '收起'; }); actions.append(collapse);
     block.append(toolbar, body); return block;
   }
-  function blocks(lines, parent, budget, depth = 0) {
+  function blocks(lines, parent, budget, depth = 0, visit, start = 0) {
     if (depth > 8) { parent.append(el('pre', '', lines.join('\n'))); return; }
-    let i = 0;
+    let i = start;
     const special = n => !lines[n]?.trim() || fenceStart(lines[n]) || /^ {0,3}(?:#{1,6}\s|>)/.test(lines[n]) || listStart(lines[n]) || rule(lines[n]) || /^(?: {0,3})(?:\\\[|\$\$)/.test(lines[n]);
     while (i < lines.length) {
       const line = lines[i]; if (!line.trim()) { i++; continue; }
+      visit?.(i);
       const fence = fenceStart(line);
       if (fence && !(fence[2][0] === '`' && fence[3].includes('`'))) {
         const marker = fence[2][0], length = fence[2].length;
@@ -220,8 +221,31 @@ export function createMarkdownRenderer({copyText, notice} = {}) {
       const p = el('p'); inline(paragraph.join('\n'), p, budget); parent.append(p);
     }
   }
+  const streams = new WeakMap();
+  function renderStream(host, text) {
+    const source = String(text ?? '').replace(/\r\n?/g, '\n');
+    const previous = streams.get(host);
+    if (previous?.source === source) return;
+    const lines = source.split('\n');
+    // The block grammar can look two lines ahead for a table or heading. Only
+    // reuse blocks whose boundary and lookahead were complete before this poll.
+    const reusable = previous && source.startsWith(previous.source)
+      ? previous.boundaries.filter(boundary => boundary.line + 2 < previous.lines) : [];
+    const boundary = reusable.at(-1);
+    const budget = boundary ? {...boundary.budget} : createMathBudget();
+    const fragment = document.createDocumentFragment();
+    const kept = boundary?.nodes || 0;
+    const boundaries = reusable.slice(0, -1);
+    blocks(lines, fragment, budget, 0, line => boundaries.push({
+      line, nodes: kept + fragment.childNodes.length, budget: {...budget},
+    }), boundary?.line || 0);
+    while (host.childNodes.length > kept) host.lastChild.remove();
+    host.append(fragment);
+    streams.set(host, {source, lines: lines.length, boundaries});
+  }
   return {
     createBudget: createMathBudget,
+    renderStream,
     render(text, {budget = createMathBudget()} = {}) {
       const fragment = document.createDocumentFragment();
       blocks(String(text ?? '').replace(/\r\n?/g, '\n').split('\n'), fragment, budget); return fragment;

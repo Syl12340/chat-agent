@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -83,14 +82,7 @@ func OpenActivities(dir string) (_ *ActivityStore, openErr error) {
 		return nil, err
 	}
 	lock := filepath.Join(dir, ".store.lock")
-	f, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return nil, err
-	}
-	_, err = fmt.Fprintf(f, "pid=%d\n", os.Getpid())
-	err = errors.Join(err, f.Close())
-	if err != nil {
-		os.Remove(lock)
+	if err := storage.ClaimLock(lock); err != nil {
 		return nil, err
 	}
 	s := &ActivityStore{dir: dir, lock: lock, state: activitySnapshot{Version: 1, Activities: []Activity{}, Requests: map[string]activityRequest{}, Bindings: map[string]activityBinding{}}}
@@ -99,7 +91,7 @@ func OpenActivities(dir string) (_ *ActivityStore, openErr error) {
 			s.Close()
 		}
 	}()
-	f, err = os.Open(filepath.Join(dir, "state.json"))
+	f, err := os.Open(filepath.Join(dir, "state.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
 	}

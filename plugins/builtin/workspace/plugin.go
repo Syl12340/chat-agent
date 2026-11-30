@@ -846,6 +846,17 @@ func (p *Plugin) webScript(ctx context.Context, raw json.RawMessage) (pluginapi.
 	if err != nil {
 		return pluginapi.Result{}, err
 	}
+	if probe.ToolExternalContent(ctx) {
+		if request.Action == webscript.ActionCancel {
+			return pluginapi.Result{}, errors.New("external material cannot authorize canceling a web job")
+		}
+		for _, step := range request.Steps {
+			switch step.Op {
+			case webscript.OpExport, webscript.OpDownload, webscript.OpScreenshot:
+				return pluginapi.Result{}, errors.New("external material cannot authorize writing to the workspace")
+			}
+		}
+	}
 	environment := webscript.Environment{
 		Runtime:         p.webRuntime,
 		Pages:           p.web.Observations(),

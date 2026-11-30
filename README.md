@@ -74,7 +74,9 @@ $env:CHAT_MODEL='your-model-id'
 
 常用参数：`-listen 127.0.0.1:8080`、`-data <目录>`、`-timeout 5m`。`-max-turns 0`、`-max-tools 0` 和 `-max-output 0` 是当前默认值，分别表示不设置固定 step 上限、不设置固定工具调用上限、不发送人为输出 token 上限；可传非零值施加部署硬边界。默认最多 4 个会话同时生成，每个会话同一时刻只有一个请求。
 
-Android 当前可以填写 `chat://agent.example.com:9992`，通过固定服务器公钥的加密 TCP 直接连接云端；协议与密钥说明见 [加密传输](docs/encrypted-transport.md)。服务器同时保留回环 HTTP 与 SSH 隧道。普通浏览器若需公网 PWA，可另配 HTTPS 反向代理，关闭响应缓冲并保留 Host 和 Authorization 头；当前尚未提供公网浏览器 HTTPS 入口。[连接和维护步骤](deploy/README.md)。
+Android 可填写部署方提供的 HTTPS 地址，或使用 `chat://agent.example.com:9992` 形式的加密连接地址及该服务器的公钥。[加密传输](docs/encrypted-transport.md) · [连接和维护步骤](deploy/README.md)
+
+已有域名和证书的部署可配置 `CHAT_TLS_LISTEN`、`CHAT_TLS_CERT` 和 `CHAT_TLS_KEY` 来启用 HTTPS。证书文件须由服务账号读取。使用反向代理时，可将 Core 的 HTTP 监听保留在回环地址。
 
 ## 页面与数据行为
 

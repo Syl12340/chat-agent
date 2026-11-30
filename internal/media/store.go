@@ -93,14 +93,8 @@ func Open(dir string) (_ *Store, err error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, ".store.lock"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
+	if err := storage.ClaimLock(filepath.Join(dir, ".store.lock")); err != nil {
 		return nil, fmt.Errorf("image store lock unavailable: %w", err)
-	}
-	_, writeErr := fmt.Fprintf(f, "pid=%d\n", os.Getpid())
-	if err = errors.Join(writeErr, f.Close()); err != nil {
-		_ = os.Remove(filepath.Join(dir, ".store.lock"))
-		return nil, err
 	}
 	s := &Store{dir: dir}
 	defer func() {

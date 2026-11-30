@@ -28,12 +28,7 @@ func openPush(dir string) (_ *pushStore, err error) {
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, ".store.lock"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return nil, err
-	}
-	if err = f.Close(); err != nil {
-		_ = os.Remove(filepath.Join(dir, ".store.lock"))
+	if err := storage.ClaimLock(filepath.Join(dir, ".store.lock")); err != nil {
 		return nil, err
 	}
 	s := &pushStore{dir: dir, enabled: map[string]bool{}, leases: map[string]time.Time{}}

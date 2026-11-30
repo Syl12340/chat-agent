@@ -98,14 +98,8 @@ func OpenRegistry(root string) (_ *Registry, openErr error) {
 		return nil, err
 	}
 	lockPath := filepath.Join(root, ".registry.lock")
-	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
+	if err := storage.ClaimLock(lockPath); err != nil {
 		return nil, fmt.Errorf("runtime registry unavailable: %w", err)
-	}
-	_, writeErr := fmt.Fprintf(lock, "pid=%d\n", os.Getpid())
-	if err = errors.Join(writeErr, lock.Close()); err != nil {
-		_ = os.Remove(lockPath)
-		return nil, err
 	}
 	r := &Registry{root: root, lockPath: lockPath}
 	defer func() {

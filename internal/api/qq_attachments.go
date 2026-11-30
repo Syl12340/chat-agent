@@ -21,6 +21,7 @@ import (
 )
 
 const qqAttachmentLimit = 4 << 20
+const qqAttachmentReceiptLabel = "\n\n[QQ 附件接收结果]\n"
 
 func qqAttachmentRedirect(req *http.Request, via []*http.Request) error {
 	host := strings.ToLower(req.URL.Hostname())
@@ -168,7 +169,7 @@ func (q *qqOfficialIntegration) prepareAttachments(ctx context.Context, role, se
 		}
 		receipts = append(receipts, receipt)
 	}
-	const label = "\n\n[QQ 附件接收结果]\n"
+	const label = qqAttachmentReceiptLabel
 	data, _ := json.Marshal(receipts)
 	if len(text)+len(label)+len(data) > 64<<10 {
 		for i := range receipts {

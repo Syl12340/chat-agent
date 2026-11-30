@@ -1,4 +1,4 @@
 <resources>
     <string name="app_name">chat-agent</string>
-    <string name="default_server_url">chat://agent.example.com:9992</string>
+    <string name="default_server_url">https://agent.example.com</string>
 </resources>

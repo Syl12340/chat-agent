@@ -307,6 +307,7 @@ func (s *Server) agentForTurn(sess *probe.Session, inputs []string, sessionID st
 	prompt := probe.NewPrompt()
 	prompt.Add("persona", 10, role.Prompt())
 	publicChannel := s.publicChannelSession(sessionID)
+	c.UntrustedInput = c.UntrustedInput || publicChannel
 	if publicChannel {
 		prompt.Add("channel-privacy", 30, "\nThis is a public group conversation. Never infer or reveal private owner memories, preferences, activities, tasks, device state, prior private chats, or server state. No persistent personal tools are available. Respond only from the visible group conversation and general knowledge.\n")
 	} else {

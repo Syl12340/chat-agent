@@ -56,15 +56,8 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 	lock := filepath.Join(dir, ".store.lock")
-	f, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
+	if err := storage.ClaimLock(lock); err != nil {
 		return nil, fmt.Errorf("companion store lock unavailable: %w", err)
-	}
-	_, err = fmt.Fprintf(f, "pid=%d\n", os.Getpid())
-	err = errors.Join(err, f.Close())
-	if err != nil {
-		os.Remove(lock)
-		return nil, err
 	}
 	return &Store{dir: dir, lock: lock}, nil
 }

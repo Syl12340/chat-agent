@@ -98,6 +98,7 @@ type Recorder struct {
 	steps     map[int]string
 	pending   map[int]bool
 	tools     map[string]toolState
+	outputs   map[string]Reference
 	now       func() time.Time
 }
 
@@ -136,15 +137,8 @@ func Open(root string, scope Scope) (*Recorder, error) {
 		}
 	}
 	lockPath := filepath.Join(generation, ".writer.lock")
-	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
+	if err := storage.ClaimLock(lockPath); err != nil {
 		return nil, fmt.Errorf("runlog writer unavailable: %w", err)
-	}
-	_, writeErr := fmt.Fprintf(lock, "pid=%d request=%s\n", os.Getpid(), scope.RequestID)
-	lockErr := errors.Join(writeErr, lock.Close())
-	if lockErr != nil {
-		_ = os.Remove(lockPath)
-		return nil, lockErr
 	}
 	keepLock := false
 	defer func() {
@@ -555,8 +549,40 @@ func (r *Recorder) ToolFinished(_ context.Context, step int, call probe.ToolCall
 	if err := r.appendLocked(Event{Type: "tool.finished", AttemptID: r.attemptID, StepID: state.stepID, CallID: state.callID, ProviderCallID: call.ID, OperationID: operationID, Reference: ref, Data: data}); err != nil {
 		return err
 	}
+	if len(result.Output) > 4096 {
+		if r.outputs == nil {
+			r.outputs = map[string]Reference{}
+		}
+		r.outputs[operationID] = *ref
+	}
 	delete(r.tools, call.ID)
 	return nil
+}
+
+func (r *Recorder) ReadToolOutput(ctx context.Context, operationID string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	r.mu.Lock()
+	ref, ok := r.outputs[operationID]
+	r.mu.Unlock()
+	if !ok || ref.Bytes > 2<<20 {
+		return "", errors.New("tool output is unavailable for this attempt")
+	}
+	file, err := os.Open(filepath.Join(r.dir, filepath.FromSlash(ref.Path)))
+	if err != nil {
+		return "", errors.New("saved tool output is unavailable")
+	}
+	data, readErr := io.ReadAll(io.LimitReader(file, ref.Bytes+1))
+	if err := errors.Join(readErr, file.Close()); err != nil || int64(len(data)) != ref.Bytes || fmt.Sprintf("%x", sha256.Sum256(data)) != ref.SHA256 {
+		return "", errors.New("saved tool output failed its receipt check")
+	}
+	var doc document
+	var result probe.ToolResult
+	if decodeStrict(data, &doc) != nil || doc.Kind != "tool_result" || json.Unmarshal(doc.Value, &result) != nil {
+		return "", errors.New("saved tool output is invalid")
+	}
+	return result.Output, nil
 }
 
 // DecisionEvaluated records a gate refusal that never reached dispatch. Passing

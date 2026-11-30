@@ -12,7 +12,7 @@ export function splitReply(text) {
 }
 export function createTurnsUI({ state, json, storage, onError, onHistory, onState, onSettled, createSession, onDraftRestore, onAccepted }) {
   const $ = id => document.getElementById(id);
-  const ui = Object.fromEntries(['turn-queue','turn-queue-label','turn-queue-list','turn-queue-error','turn-resume','turn-refresh','turn-unknown','turn-unknown-text','turn-retry','turn-restore-draft'].map(id => [id,$(id)]));
+  const ui = Object.fromEntries(['turn-queue','turn-queue-label','turn-queue-list','turn-queue-error','turn-resume','turn-refresh','turn-unknown','turn-unknown-text','turn-retry','turn-restore-draft','turn-recovery','turn-recovery-label','turn-recover'].map(id => [id,$(id)]));
   const storageKey = 'chat-turn-unconfirmed';
   let session = null, generation = 0, submission = 0, timer = null, flight = null, readVersion = 0, pending = null, history = null, failures = 0, queueBusy = false;
   let signature = '', terminalSignature = '';
@@ -60,6 +60,10 @@ export function createTurnsUI({ state, json, storage, onError, onHistory, onStat
       button.addEventListener('click',() => queueAction(async sid => json(path(sid,`/turns/${encodeURIComponent(item.id)}`),{method:'DELETE'})));
       row.append(button); ui['turn-queue-list'].append(row);
     }
+    const checkpoint = history?.recovery;
+    ui['turn-recovery'].hidden = !checkpoint;
+    ui['turn-recovery-label'].textContent = checkpoint ? `已保存第 ${checkpoint.step} 步，继续后先核对已有结果` : '';
+    ui['turn-recover'].disabled = queueBusy || state.submitting || Boolean(pending) || Boolean(history?.active);
     ui['turn-resume'].hidden = !state.queuePaused;
     ui['turn-resume'].textContent = queued.length ? '继续队列' : '恢复聊天';
     ui['turn-resume'].disabled = queueBusy || state.submitting || Boolean(pending) || Boolean(history?.active);
@@ -193,6 +197,10 @@ export function createTurnsUI({ state, json, storage, onError, onHistory, onStat
     finally { if (current(sid,stamp)) { state.stopping = false; renderQueue(); schedule(); } }
   }
   ui['turn-resume'].addEventListener('click',() => queueAction(sid => json(path(sid,'/turns/resume'),{method:'POST'})));
+  ui['turn-recover'].addEventListener('click', () => {
+    const id = history?.recovery?.request_id;
+    if (id) queueAction(sid => json(path(sid,`/turns/${encodeURIComponent(id)}/recover`), {method:'POST'}));
+  });
   ui['turn-refresh'].addEventListener('click',() => { cancelRead(); refresh().catch(report); });
   ui['turn-retry'].addEventListener('click',() => { if (pending && pending.phase !== 'submitting') submit(pending.content,pending.mode,true); });
   ui['turn-restore-draft'].addEventListener('click',async () => {

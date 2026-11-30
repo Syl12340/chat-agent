@@ -52,6 +52,7 @@ import android.window.OnBackInvokedDispatcher
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.net.BindException
 import java.util.UUID
 import java.util.concurrent.Executors
 
@@ -185,7 +186,7 @@ class MainActivity : Activity() {
         }
         CookieManager.getInstance().setAcceptCookie(false)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false)
-        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
+        WebView.setWebContentsDebuggingEnabled(false)
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 if (server?.contains(request.url.toString()) == true) return false
@@ -276,7 +277,7 @@ class MainActivity : Activity() {
         val input = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             setSingleLine(true); hint = getString(R.string.default_server_url)
-            setText(configuredServer?.origin ?: getString(R.string.default_server_url)); setSelection(text.length)
+            setText(configuredServer?.origin.orEmpty()); setSelection(text.length)
         }
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(8), dp(24), 0) }
         box.addView(TextView(this).apply { text = "本机使用安全密钥生成设备指纹。请将指纹加入服务器白名单；私钥保存在本机，退出登录不会更换指纹。"; textSize = 13f; setTextColor(onSurface); setPadding(0, 0, 0, dp(12)) })
@@ -311,7 +312,16 @@ class MainActivity : Activity() {
                 if(gateway == null) {
                     val pem = resources.openRawResource(R.raw.chat_server_public).bufferedReader().use { it.readText() }
                     val publicKey = Base64.decode(pem.lineSequence().filterNot { it.startsWith("---") }.joinToString(""), Base64.DEFAULT)
-                    gateway = WireGateway(address, publicKey)
+                    val portKey = "gateway_port:${address.origin}"
+                    val preferred = prefs.getInt(portKey, 0).takeIf { it in 1024..65535 } ?: 0
+                    val connection = try {
+                        WireGateway(address, publicKey, preferred)
+                    } catch (error: BindException) {
+                        if (preferred == 0) throw error
+                        WireGateway(address, publicKey)
+                    }
+                    gateway = connection
+                    prefs.edit().putInt(portKey, connection.localPort).apply()
                 }
                 server = ServerAddress.parse(gateway!!.origin, true)
             } else server = address

@@ -5,6 +5,7 @@ import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.IOException
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.charset.StandardCharsets
@@ -15,11 +16,20 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /** A loopback-only HTTP facade for WebView. All public-network bytes use ChatWire. */
-class WireGateway(private val target: ServerAddress, private val publicKey: ByteArray) : Closeable {
-    private val listener = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+class WireGateway(private val target: ServerAddress, private val publicKey: ByteArray, port: Int = 0) : Closeable {
+    private val listener = ServerSocket().apply {
+        try {
+            reuseAddress = true
+            bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 16)
+        } catch (error: Exception) {
+            runCatching { close() }
+            throw error
+        }
+    }
     private val sockets = ConcurrentHashMap.newKeySet<Socket>()
     private val workers = ThreadPoolExecutor(0, 16, 30, TimeUnit.SECONDS, java.util.concurrent.SynchronousQueue())
     val origin = "http://127.0.0.1:${listener.localPort}"
+    val localPort get() = listener.localPort
     private val accepting = Thread({
         while (!listener.isClosed) {
             val socket = try { listener.accept() } catch (_: IOException) { break }

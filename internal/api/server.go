@@ -603,6 +603,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/sessions/{id}/turns", s.listTurns)
 	mux.HandleFunc("POST /api/sessions/{id}/turns", s.enqueueTurn)
 	mux.HandleFunc("POST /api/sessions/{id}/turns/resume", s.resumeTurns)
+	mux.HandleFunc("POST /api/sessions/{id}/turns/{request}/recover", s.recoverTurn)
 	mux.HandleFunc("DELETE /api/sessions/{id}/turns/{request}", s.withdrawTurn)
 	mux.HandleFunc("GET /api/sessions/{id}/tasks", s.taskContracts)
 	mux.HandleFunc("GET /api/sessions/{id}/tasks/{turn}", s.taskContract)
@@ -687,7 +688,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 // version is the service version reported by /api/status.
-const version = "0.7.74"
+const version = "0.7.75"
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	model := s.config.Agent.Model
@@ -900,7 +901,12 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 	if preferences, preferenceErr := s.companion.Get(sess.RoleID()); preferenceErr == nil && preferences.Preferences.ReplyRhythm != "" {
 		replyRhythm = preferences.Preferences.ReplyRhythm
 	}
-	writeJSON(w, 200, map[string]any{"id": r.PathValue("id"), "messages": visibleMessages(sess.Messages()), "active": active, "role_id": sess.RoleID(), "summary": sess.Summary(), "turns": items, "queue_paused": paused, "activity": activity, "channel": channelValue, "reply_rhythm": replyRhythm, "ui_context_floor": floor, "protocol_version": remoteProtocolVersion, "generation": s.transportGeneration, "resync": s.transportResync(r)})
+	messages := sess.Messages()
+	var recovery *turnCheckpoint
+	if paused && !active && (channelValue == nil || channelValue.ConversationKind != "group") {
+		recovery = s.recoverableCheckpoint(r.PathValue("id"), items, len(messages))
+	}
+	writeJSON(w, 200, map[string]any{"id": r.PathValue("id"), "messages": visibleMessages(messages), "active": active, "role_id": sess.RoleID(), "summary": sess.Summary(), "turns": items, "queue_paused": paused, "recovery": recovery, "activity": activity, "channel": channelValue, "reply_rhythm": replyRhythm, "ui_context_floor": floor, "protocol_version": remoteProtocolVersion, "generation": s.transportGeneration, "resync": s.transportResync(r)})
 }
 
 func (s *Server) message(w http.ResponseWriter, r *http.Request) {

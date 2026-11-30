@@ -40,6 +40,7 @@ type Config struct {
 	// reminder. It reaches tool availability so an unattended turn is not offered a
 	// shell, and so conditions can tell "the person asked" from "we spoke first".
 	Proactive                           bool
+	UntrustedInput                      bool
 	SystemPrompt, HostPrompt, Reference string
 	Tools                               []Tool
 	DisableBuiltinClock                 bool
@@ -61,6 +62,7 @@ type Config struct {
 	ResolveImage                  func(context.Context, media.Image) (string, error)
 	RequestID                     string
 	Recorder                      RunRecorder
+	ResumePlan                    string
 }
 
 func DefaultConfig() Config {
@@ -74,6 +76,14 @@ type toolCallKey struct{}
 type toolSessionKey struct{}
 type toolRoleKey struct{}
 type toolInputsKey struct{}
+type externalContentKey struct{}
+
+// ToolExternalContent lets a tool with both read and write actions enforce the
+// same external-content policy on the specific action that will run.
+func ToolExternalContent(ctx context.Context) bool {
+	external, _ := ctx.Value(externalContentKey{}).(bool)
+	return external
+}
 
 // ToolContext attaches the trusted per-call values a tool may read: which
 // conversation, which role, which call and which idempotent operation. The
@@ -182,6 +192,7 @@ const (
 	EventTextDelta       EventType = "text_delta"
 	EventToolCallStart   EventType = "tool_start"
 	EventToolResult      EventType = "tool_result"
+	EventCheckpoint      EventType = "checkpoint"
 	EventDone            EventType = "done"
 	EventError           EventType = "error"
 	EventCompactionStart EventType = "compaction_start"
@@ -204,7 +215,8 @@ type ToolResult struct {
 	Receipt    *BusinessReceipt `json:"receipt,omitempty"`
 	// Decision is the gate trace: what was asked, what came back, and why the call
 	// was allowed or refused. Absent when the tool needs no evaluation.
-	Decision *DecisionRecord `json:"decision,omitempty"`
+	Decision  *DecisionRecord `json:"decision,omitempty"`
+	outputRef string
 }
 type Event struct {
 	Type     EventType
@@ -218,8 +230,11 @@ type Event struct {
 	Usage *Usage
 	// Timing rides with Usage: throughput needs the gap between the first token and
 	// the last, which only the call itself can measure.
-	Timing *CallTiming
-	Error  error
+	Timing       *CallTiming
+	Step         int
+	HistoryIndex int
+	TaskPlan     string
+	Error        error
 }
 type Agent struct {
 	config    Config
@@ -228,6 +243,7 @@ type Agent struct {
 	executor  ToolExecutor
 	provider  ModelProvider
 	turnStart int
+	taskPlan  string
 	// supplements are corrections that arrived while this turn was already
 	// running. They live here rather than on the session because the turn holds
 	// the session lock for its entire duration - appending to the transcript
@@ -383,6 +399,13 @@ func New(c Config, sess *Session) (*Agent, error) {
 			return ToolResult{Output: result.Output}, err
 		}}}, tools...)
 	}
+	a := &Agent{config: c, session: sess, taskPlan: c.ResumePlan}
+	if c.Recorder != nil {
+		tools = append(append([]Tool(nil), tools...), a.taskPlanTool())
+	}
+	if reader, ok := c.Recorder.(ToolOutputReader); ok {
+		tools = append(append([]Tool(nil), tools...), outputTool(reader))
+	}
 	registry, err := NewToolRegistry(tools)
 	if err != nil {
 		return nil, err
@@ -391,7 +414,9 @@ func New(c Config, sess *Session) (*Agent, error) {
 	if provider == nil {
 		provider = &ChatCompletionsProvider{endpoint: strings.TrimRight(c.BaseURL, "/") + "/chat/completions", key: c.APIKey, client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	}
-	return &Agent{config: c, session: sess, registry: registry, executor: ToolExecutor{guards: append([]ToolGuard(nil), c.Guards...), gate: c.DecisionGate, approvals: c.Approvals}, provider: provider}, nil
+	a.registry, a.provider = registry, provider
+	a.executor = ToolExecutor{guards: append([]ToolGuard(nil), c.Guards...), gate: c.DecisionGate, approvals: c.Approvals}
+	return a, nil
 }
 
 // Run is synchronous; the response body is closed before returning. Callbacks
@@ -488,6 +513,10 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 	a.usedMu.Unlock()
 	a.turnStart = len(prior)
 	a.recentWeb = hasRecentWebResult(prior[max(0, len(prior)-24):])
+	externalInput := a.config.UntrustedInput
+	for _, input := range inputs {
+		externalInput = externalInput || len(input.Images) > 0
+	}
 	if err := a.session.append(inputs...); err != nil {
 		return err
 	}
@@ -513,6 +542,7 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 	calls := 0
 	lastBatch := ""
 	lastResults := []ToolResult{}
+	lastFailures := map[string]bool{}
 	forceFinal := false
 	for turn := 0; ; turn++ {
 		if err := ctx.Err(); err != nil {
@@ -524,7 +554,9 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 		turnBoundary := a.config.MaxTurns > 0 && turn >= a.config.MaxTurns-1
 		toolBoundary := a.config.MaxToolCalls > 0 && calls >= a.config.MaxToolCalls
 		toolsAllowed := !forceFinal && !turnBoundary && !toolBoundary
-		assembly, err := a.assemble(ctx, a.stepContext(turn, calls, toolsAllowed))
+		step := a.stepContext(turn, calls, toolsAllowed)
+		step.ExternalContent = externalInput
+		assembly, err := a.assemble(ctx, step)
 		if err != nil {
 			return err
 		}
@@ -567,11 +599,16 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 			result := ToolResult{}
 			if ctx.Err() != nil {
 				result = normalizeToolResult(toolFailure("TOOL_CANCELED", "tool canceled before dispatch"))
+			} else if externalInput && !admissibleWithExternalContent(call.Function.Name) {
+				result = normalizeToolResult(toolFailure("EXTERNAL_CONTENT", "protected action unavailable after receiving external material"))
 			} else if _, admitted := assembly.Tools.byName[call.Function.Name]; !admitted {
 				result = normalizeToolResult(toolFailure("UNKNOWN_TOOL", "tool is not explicitly allowed for this step"))
 			} else if repeated {
 				result = lastResults[i]
 				result.CallID = call.ID
+				forceFinal = true
+			} else if lastFailures[signatures[i]] {
+				result = normalizeToolResult(toolFailure("REPEATED_FAILURE", "the previous step already failed for these exact arguments; inspect its result before continuing"))
 				forceFinal = true
 			} else if a.config.MaxToolCalls > 0 && calls >= a.config.MaxToolCalls {
 				result = normalizeToolResult(toolFailure("TOOL_LIMIT", "tool invocation limit reached"))
@@ -586,7 +623,8 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 				if a.config.InteractiveApproval {
 					notifyApproval = func(pending ToolResult) { send(Event{Type: EventToolResult, ToolCall: &call, Result: &pending}) }
 				}
-				result, recordErr = a.executor.execute(toolCtx, assembly.Tools, call, a.config.Recorder, turn, notifyApproval)
+				callCtx := context.WithValue(toolCtx, externalContentKey{}, externalInput)
+				result, recordErr = a.executor.execute(callCtx, assembly.Tools, call, a.config.Recorder, turn, notifyApproval)
 				if recordErr != nil {
 					results = append(results, result)
 					send(Event{Type: EventToolResult, ToolCall: &call, Result: &result})
@@ -594,16 +632,34 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 				}
 			}
 			results = append(results, result)
+			if result.Error == "" && result.Output != "" && externalToolResult(call.Function.Name) {
+				externalInput = true
+			}
 			batch = append(batch, Message{Role: "tool", Content: result.modelContent(), ToolCallID: call.ID})
 			send(Event{Type: EventToolResult, ToolCall: &call, Result: &result})
 		}
 		if err := a.session.append(batch...); err != nil {
 			return err
 		}
+		if a.config.Recorder != nil {
+			durable, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			err := a.session.Barrier(durable)
+			cancel()
+			if err != nil {
+				return recordingError("step checkpoint", err)
+			}
+			send(Event{Type: EventCheckpoint, Step: turn + 1, HistoryIndex: len(a.session.Messages()), TaskPlan: a.taskPlan})
+		}
 		if ctx.Err() != nil {
 			return context.Cause(ctx)
 		}
 		lastBatch, lastResults = string(encodedBatch), results
+		clear(lastFailures)
+		for i, result := range results {
+			if result.Error != "" {
+				lastFailures[signatures[i]] = true
+			}
+		}
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"chat-agent/internal/media"
 	"chat-agent/internal/probe"
 	"chat-agent/internal/runlog"
+	"chat-agent/internal/storage"
 	"chat-agent/internal/turns"
 )
 
@@ -260,7 +262,7 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 			}
 			batch, err := s.turns.Begin(id, len(sess.Messages()), func(t turns.Turn) bool {
 				_, reserved, _ := interactive.ParseResponse(t.Content)
-				return !reserved
+				return !reserved && !strings.HasPrefix(t.ID, recoveryRequestPrefix)
 			})
 			s.mu.Unlock()
 			if err != nil {
@@ -316,6 +318,17 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 					c.RequestID = root
 					c.Recorder = recorder
 					c.InteractiveApproval = batch[0].Origin.Kind == "" && !s.publicChannelSession(id)
+					if strings.HasPrefix(root, recoveryRequestPrefix) {
+						c.UntrustedInput = true
+						if point, pointErr := s.readTurnCheckpoint(id); pointErr == nil && recoveryID(point.RequestID) == root {
+							c.ResumePlan = point.Plan
+						}
+					}
+					for _, item := range batch {
+						if item.Origin.Kind == "channel" && strings.Contains(item.Content, qqAttachmentReceiptLabel) {
+							c.UntrustedInput = true
+						}
+					}
 				})
 				if err != nil {
 					// Assembly failures (role, memory, tools) look identical from
@@ -387,6 +400,13 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 									break
 								}
 							}
+						}
+					case probe.EventCheckpoint:
+						checkpoint := turnCheckpoint{RequestID: root, Step: ev.Step, HistoryEnd: ev.HistoryIndex, Plan: ev.TaskPlan}
+						data, _ := json.Marshal(checkpoint)
+						if err := storage.Replace(filepath.Join(s.runtime.Root(), id, "turn-checkpoint.json"), data); err != nil {
+							progressErr = err
+							cancel()
 						}
 					}
 					if progressErr == nil {

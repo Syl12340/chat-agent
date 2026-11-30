@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -118,14 +117,7 @@ func open(dir string, resolver PathResolver) (*Store, error) {
 		return nil, err
 	}
 	lock := filepath.Join(dir, ".store.lock")
-	f, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return nil, err
-	}
-	_, err = fmt.Fprintf(f, "pid=%d\n", os.Getpid())
-	err = errors.Join(err, f.Close())
-	if err != nil {
-		os.Remove(lock)
+	if err := storage.ClaimLock(lock); err != nil {
 		return nil, err
 	}
 	return &Store{dir: dir, lock: lock, cache: map[string]*state{}, checkpoint: map[string]time.Time{}, resolver: resolver, paths: map[string]string{}}, nil
@@ -366,6 +358,17 @@ func (s *Store) EnqueueWithOptions(id, rid, content, mode, model, thinking strin
 	return s.EnqueueWithOrigin(id, rid, content, mode, model, thinking, images, TurnOrigin{})
 }
 func (s *Store) EnqueueWithOrigin(id, rid, content, mode, model, thinking string, images []media.Image, origin TurnOrigin) (Turn, bool, error) {
+	return s.enqueue(id, rid, content, mode, model, thinking, images, origin, "")
+}
+
+// ResumeCheckpoint atomically appends a confirmed continuation and releases
+// the queue. A crash cannot leave a half-admitted continuation or race a new
+// message that arrived after the recovery card was rendered.
+func (s *Store) ResumeCheckpoint(id, rid, previous, content, model, thinking string) (Turn, bool, error) {
+	return s.enqueue(id, rid, content, "auto", model, thinking, nil, TurnOrigin{}, previous)
+}
+
+func (s *Store) enqueue(id, rid, content, mode, model, thinking string, images []media.Image, origin TurnOrigin, previous string) (Turn, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !storage.ValidID(rid) || strings.TrimSpace(content) == "" && len(images) == 0 || len(content) > 64<<10 || !validOptions(model, thinking, images) || !validOrigin(origin) {
@@ -391,7 +394,19 @@ func (s *Store) EnqueueWithOrigin(id, rid, content, mode, model, thinking string
 	if pending >= 8 || len(st.Items) >= 2048 {
 		return Turn{}, false, ErrLimit
 	}
+	if previous != "" {
+		if !st.Paused || len(st.Items) == 0 || st.Items[len(st.Items)-1].ID != previous {
+			return Turn{}, false, ErrConflict
+		}
+		last := st.Items[len(st.Items)-1]
+		if (last.Status != "interrupted" && last.Status != "failed") || last.Origin.Kind != "" {
+			return Turn{}, false, ErrConflict
+		}
+	}
 	next := clone(st)
+	if previous != "" {
+		next.Paused = false
+	}
 	turn := Turn{ID: rid, Sequence: len(next.Items) + 1, Content: content, Mode: mode, Status: "queued", CreatedAt: time.Now().UTC(), Model: model, Thinking: thinking, Images: append([]media.Image(nil), images...), Origin: origin}
 	if model != "" || thinking != "" || len(images) > 0 {
 		next.Version = max(next.Version, 2)
@@ -577,6 +592,7 @@ func (s *Store) Withdraw(id, rid string) error {
 	}
 	return ErrNotFound
 }
+
 // MarkSupplement records that a queued request was accepted into the turn that was
 // already running. The record is kept instead of deleted so that a retry with the
 // same request id still matches its digest, the words the user typed survive a

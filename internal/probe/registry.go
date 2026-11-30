@@ -61,6 +61,28 @@ type ToolExecution struct {
 
 type ToolGuard func(context.Context, ToolExecution) error
 
+func externalToolResult(name string) bool {
+	switch name {
+	case "web_search", "web_fetch", "web_open", "web_read", "web_exec", "web_script", "literature_search", "literature_read", "courseware_read":
+		return true
+	}
+	return false
+}
+
+// This allowlist is deliberately closed. A new tool must be reviewed before
+// outside content can flow to it, even if its plugin presents it as a read.
+func admissibleWithExternalContent(name string) bool {
+	switch name {
+	case "get_current_time", "memory_search", "skill_load", "todo_list", "reminder_list",
+		"web_search", "web_fetch", "web_open", "web_read", "web_script", "courseware_list", "courseware_read",
+		"literature_search", "literature_read",
+		"workspace_env", "workspace_list", "workspace_read", "workspace_search",
+		"image_health", "image_status", "decide", "read_tool_output", "update_task_plan", requestToolsName:
+		return true
+	}
+	return false
+}
+
 type registeredTool struct {
 	definition Tool
 	schema     *parameterSchema
@@ -141,6 +163,9 @@ func (r *ToolRegistry) resolve(ctx context.Context, step StepContext, requested 
 	for _, tool := range r.tools {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if step.ExternalContent && !admissibleWithExternalContent(tool.definition.Name) {
+			continue
 		}
 		if tool.definition.Available != nil {
 			ok, err := tool.definition.Available(ctx, step)
