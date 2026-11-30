@@ -24,7 +24,7 @@
 
 1. **服务器推送部署**：构建 linux/amd64 二进制，备份 `var/lib/chat-agent` 与 `/etc/chat-agent`，
    上传后用 `install.sh` 发布新 release，切换 `current`，确认服务 active、`NRestarts=0`、health 正常。
-2. **APK 打包发布**：构建 debug APK 时自增 `versionCode`，发布到 `/opt/chat-agent/android/releases/android-<日期>-<序号>/`，
+2. **APK 打包发布**：使用独立生产签名构建 release APK 并自增 `versionCode`，发布到 `/opt/chat-agent/android/releases/android-<日期>-<序号>/`，
    写 `app.apk` 与 `manifest.json`（version_code、version_name、package_name、size、sha256），
    再用软链把 `/opt/chat-agent/android/current` 指过去，属主设为 `chat-agent`。
 
@@ -32,6 +32,7 @@
 
 - 构建 APK 用环境变量传版本号（`ORG_GRADLE_PROJECT_chatVersionCode` / `..._chatVersionName`），
   `-P` 形式在当前 Gradle 版本会被当成任务名而失败。
+- Windows 正式包通过 `deploy/build-android-release.ps1` 从用户私有目录加载生产签名和服务公钥。开发包使用独立的应用 ID 和签名，仅供本地安装。
 - **平台文件只在目标平台上参与编译**：`//go:build linux` 的文件在 Windows 上被 `go build ./...`、
   `go vet ./...`、`go test ./...` 直接跳过。改过这些文件后必须再跑一次
   `GOOS=linux GOARCH=amd64 go build ./...` 与 `go vet ./...`，否则检查是假的。

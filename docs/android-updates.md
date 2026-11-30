@@ -55,14 +55,11 @@ Android 使用系统 Keystore 的 AES-256-GCM 密钥加密口令，密文保存�
 
 ## 发布下一版
 
-提高 `android/app/build.gradle.kts` 中的 versionCode 和 versionName，使用同一签名构建。不要更换开发机 debug keystore；换签名会被客户端和 Android 拒绝。正式签名包须单独维护发布渠道，不能覆盖当前 debug 包。
+正式发布使用 release 变体和独立的生产签名目录。现有更新渠道保留 `dev.chatagent.ai.debug` 应用 ID 和原证书，保证覆盖升级。开发变体使用 `dev.chatagent.ai.dev` 和独立签名。
 
 ```powershell
-$env:JAVA_HOME = 'C:\Program Files\Java\jdk-20'
-$env:ANDROID_HOME = 'C:\Users\Shaoyilei\AppData\Local\Android\Sdk'
-.\android\gradlew.bat --offline --no-daemon -p android :app:assembleDebug
-Copy-Item android/app/build/outputs/apk/debug/app-debug.apk bin/chat-agent-android-debug.apk
-.\deploy\publish-android.ps1
+.\deploy\build-android-release.ps1 -VersionCode 114 -VersionName 0.7.76
+.\deploy\publish-android.ps1 -Server chat-agent-prod
 ```
 
 发布脚本从 APK 读取真实版本与包名、验证签名、生成大小与 SHA-256 清单，通过 SSH 上传服务器，拒绝版本回退，然后原子切换发布目录并验证接口鉴权和实际下载哈希。无需重启已配置的服务，也不会调用模型。`-Server`、`-Apk`、`-Release` 可覆盖默认参数。

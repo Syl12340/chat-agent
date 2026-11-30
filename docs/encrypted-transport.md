@@ -24,7 +24,7 @@ Go securewire.Listener → 原有 HTTP Handler / Bearer 鉴权 / SSE
 
 - 服务端长期签名私钥：`/etc/chat-agent/transport/signing.key`，root:chat-agent、0640，仅服务组可读。
 - 私钥父目录：root:chat-agent、0750；模型/访问口令配置仍为 root:0600。
-- 客户端固定公钥：`android/app/src/main/res/raw/chat_server_public.pem`，经已验证主机身份的 SSH 通道取得。
+- 客户端固定公钥经已验证主机身份的 SSH 通道取得。构建正式包使用 `CHAT_ANDROID_PROD_WIRE_PUBLIC_KEY` 指向构建机私有目录，开发包使用独立的 `CHAT_ANDROID_DEV_WIRE_PUBLIC_KEY`。
 - 当前 SPKI DER 的 SHA-256 指纹：`e5713636ec70ae659b667ac294b1b14ace17bc10b9d4c669e8abb5f7dcc8078b`。
 - 服务端没有把长期私钥、会话密钥或模型密钥发给客户端；公钥不属于秘密。
 - 握手认证服务器身份，客户端用户权限继续由加密通道内的 Bearer 访问口令决定。本版没有引入客户端证书或设备公钥白名单。

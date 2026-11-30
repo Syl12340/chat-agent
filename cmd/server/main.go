@@ -265,11 +265,28 @@ func run() error {
 	flag.IntVar(&c.MaxOutputTokens, "max-output", c.MaxOutputTokens, "output tokens per generation; 0 omits the limit (provider default)")
 	flag.StringVar(&c.TokenParameter, "token-parameter", c.TokenParameter, "max_tokens or max_completion_tokens")
 	flag.Parse()
+	if *desktop {
+		if err := isolateDevelopmentEnv(); err != nil {
+			return err
+		}
+		// These defaults were evaluated before Parse knew the mode. Explicit
+		// listener flags are still checked below.
+		explicit := make(map[string]bool)
+		flag.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+		for name, value := range map[string]*string{
+			"wire-listen": wireListen, "wire-key": wireKey,
+			"tls-listen": tlsListen, "tls-cert": tlsCert, "tls-key": tlsKey,
+		} {
+			if !explicit[name] {
+				*value = ""
+			}
+		}
+	}
 	if *instance != "" && (!storage.ValidID(*instance) || *desktop || !filepath.IsAbs(*data) || !filepath.IsAbs(os.Getenv("CHAT_WORKSPACE_ROOT")) || !loopbackAddress(*listen) || (*wireListen != "" && !loopbackAddress(*wireListen)) || (*tlsListen != "" && !loopbackAddress(*tlsListen))) {
 		return errors.New("private instances need explicit absolute storage and workspace paths, and loopback listeners")
 	}
 	if *desktop {
-		if *wireListen != "" || *wireKey != "" || *tlsListen != "" {
+		if *wireListen != "" || *wireKey != "" || *tlsListen != "" || *tlsCert != "" || *tlsKey != "" {
 			return errors.New("desktop mode only serves loopback HTTP")
 		}
 		if !loopbackAddress(*listen) {

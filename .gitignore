@@ -1,9 +1,14 @@
 /data/
 /bin/
 /.cache/
+/.codex-attachments/
+/.credentials/
 .env
 .env.*
 !.env.example
+/deploy/*.env
+/deploy/*.env.local
+*.token
 *.key
 *.p12
 *.pfx

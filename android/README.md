@@ -30,7 +30,7 @@ Kotlin + 系统 Activity/WebView 的轻量包装，复用现有 PWA 和 Go 服�
 
 开发 APK：`../bin/chat-agent-android-debug.apk`（本地构建后生成）。首次启动填写服务器**根地址**，随后在网页登录框输入 `CHAT_ACCESS_TOKEN`。访问口令通过系统 Keystore 加密保存，并绑定实际服务器地址；之后启动和覆盖升级自动恢复，退出登录清除。模型密钥保留在服务器。
 
-当前默认地址为 **`chat://agent.example.com:9992`**，直接通过自定义加密 TCP 连接云端，无需电脑 SSH 隧道、域名或公共 CA 证书。APK 内置该服务公钥，联网时先验签再交换业务数据；公网链路使用临时会话密钥和 AES-GCM。本机 WebView 通过原生回环代理访问网页。[协议、密钥与验证说明](../docs/encrypted-transport.md)。
+首次安装时填写部署方提供的连接地址。正式包的 ChatWire 服务公钥在签名构建时注入，调试包使用 `CHAT_ANDROID_DEV_WIRE_PUBLIC_KEY` 选择专用公钥。 [协议、密钥与验证说明](../docs/encrypted-transport.md)
 
 - Android 模拟器连接电脑服务：`http://10.0.2.2:8080`，Go 服务可监听 `127.0.0.1:8080`。
 - 真机局域网调试：填写电脑的私有 IPv4 地址，例如 `http://192.168.1.20:8080`；服务须监听可访问的网卡地址，电脑防火墙须允许该端口。
@@ -57,7 +57,7 @@ Markdown 导出使用系统保存窗口，不申请存储权限。原生与网�
 Copy-Item android\app\build\outputs\apk\debug\app-debug.apk bin\chat-agent-android-debug.apk
 ```
 
-仅保留两项 JVM 测试：地址来源/HTTP 策略，以及静态模块完整性边界。本次新增的模块检查单独运行，不重复完整设备矩阵。无需运行完整后端测试矩阵。`assembleRelease` 生成未签名正式包；正式发布前由应用所有者使用自己的签名配置签署，密钥不加入仓库。
+本地 `assembleDebug` 使用 `dev.chatagent.ai.dev` 与本地生成的开发签名。正式 `assembleRelease` 沿用已安装更新渠道的应用 ID `dev.chatagent.ai.debug` 和签名证书。Windows 发布使用 `deploy/build-android-release.ps1`，从用户私有目录读取 PKCS#12 签名、DPAPI 口令和服务公钥。其他构建机可从密钥管理器注入 `CHAT_ANDROID_PROD_KEYSTORE`、`CHAT_ANDROID_PROD_STORE_PASSWORD`、`CHAT_ANDROID_PROD_KEY_ALIAS`、`CHAT_ANDROID_PROD_KEY_PASSWORD` 和 `CHAT_ANDROID_PROD_WIRE_PUBLIC_KEY`。
 
 ## 当前范围
 

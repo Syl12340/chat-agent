@@ -1,5 +1,11 @@
 # 单机部署（SSH 隧道）
 
+## 生产和调试配置
+
+生产服务从服务器的 `/etc/chat-agent/chat-agent.env` 加载配置。该文件由 root 持有，权限为 `0600`。桌面调试使用本机独立存储和 `CHAT_DEV_*` 变量。SSH 工具通过 `CHAT_PROD_SSH_TARGET` 或显式参数选择 OpenSSH 主机别名，浏览器通过设备白名单接入。
+
+Windows 上通过 `deploy/build-android-release.ps1 -VersionCode <整数> -VersionName <版本>` 生成正式签名包，再交给 `deploy/publish-android.ps1`。开发包使用独立包名和签名。ComfyUI 桥从本机的 `CHAT_IMAGE_BRIDGE_TOKEN` 获取专用令牌，生产端对应 `CHAT_IMAGE_TOKEN`，检查隧道时只探测连通性。
+
 当前发布（2026-11-17）为服务端 **0.7.18**（`20261117-four-slices-02`）与 Android **0.7.18-debug / versionCode 56**（`android-20261117-01`）。同批上线主动动机/反馈上下文、执行端能力发现与端侧取消终态、PPTX 幻灯片 SourceRef/持久学习面板，以及 AstrBot 接入前检；三个外部 IM 网关仍默认关闭。两端 SHA-256、备份、零模型验收及回退命令见[0.7.18 发布记录](../docs/release-0.7.18.md)。
 
 当前发布（2026-11-16）为服务端 **0.7.17**（`20261116-four-slices-01`）与 Android **0.7.17-debug / versionCode 55**（`android-20261116-16`）。同批上线仿生回复节奏偏好、IM 网关状态与安全解绑、异步本机任务查询、课件稳定 SourceRef/原文翻页；三个外部 IM 网关仍默认关闭。两端 SHA-256、备份、零模型验收及回退边界见[0.7.17 发布记录](../docs/release-0.7.17.md)。
@@ -32,7 +38,7 @@
 
 历史发布（2026-11-04）：服务端 **0.16.0** / `20261104-companion-01`；Android **0.16.0-debug / versionCode 13** / `android-20261104-01`。一致性备份 `/opt/chat-agent/backups/pre-companion-20261104-01.tar.gz`。已完成线上只读检查和 APK 下载哈希检查，未调用真实模型。关怀 state.json 兼容读取 v1、后续写 v2，回退不可仅换旧二进制。详见[本次发布](../docs/release-0.16.md)。下文旧版本检查与发布段落为历史记录。
 
-2026-10-27 已部署至 `root@agent.example.com`：Ubuntu 24.04 / Linux amd64。
+2026-10-27 的历史部署使用 Ubuntu 24.04 / Linux amd64。文档中的 `agent.example.com` 为连接示例。
 
 当前为 **live 真实模型模式**，使用用户指定的 `ecnu-max`，[接通记录](../docs/model-connection.md)。已接入[本地搜索 JSON/MCP 服务](../docs/local-search.md)，仅监听 `127.0.0.1:9993`。保留 `127.0.0.1:9991` 的 SSH 隧道和 `9992` 公网加密 TCP；Android 使用 `chat://agent.example.com:9992`。[协议说明](../docs/encrypted-transport.md)。9990/frps、9999/Node 及已有 Apache 未修改，也未修改防火墙。
 

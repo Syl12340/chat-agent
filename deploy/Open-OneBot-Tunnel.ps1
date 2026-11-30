@@ -1,15 +1,18 @@
 [CmdletBinding()]
 param(
-    [string]$Server = "root@agent.example.com",
+    [string]$Server = $env:CHAT_PROD_SSH_TARGET,
     [ValidateRange(1, 65535)][int]$LocalIngressPort = 18080,
     [ValidateRange(1, 65535)][int]$RemoteChatPort = 9991,
     [ValidateRange(1, 65535)][int]$RemoteActionPort = 13000,
     [ValidateRange(1, 65535)][int]$LocalSnowLumaPort = 3000,
     [string]$IdentityFile = ""
 )
+if ($Server -notmatch '^[A-Za-z0-9][A-Za-z0-9_.@-]*$') { throw 'Set -Server or CHAT_PROD_SSH_TARGET to an OpenSSH alias or user@host.' }
 
 $arguments = @(
     "-N",
+    "-o", "BatchMode=yes",
+    "-o", "StrictHostKeyChecking=yes",
     "-o", "ExitOnForwardFailure=yes",
     "-o", "ServerAliveInterval=30",
     "-o", "ServerAliveCountMax=3",

@@ -13,11 +13,11 @@
 
 [CmdletBinding()]
 param(
-  [string]$Host_ = 'root@agent.example.com',
+  [string]$Host_ = $env:CHAT_PROD_SSH_TARGET,
   [int]$Port = 18190,
-  [string]$Token = $env:CHAT_IMAGE_TOKEN,
-  [string]$Python = 'E:\IAST\image-generation\.venv\Scripts\python.exe',
-  [string]$Script = 'E:\IAST\image-generation\agent-bridge\imgctl.py',
+  [string]$Token = $env:CHAT_IMAGE_BRIDGE_TOKEN,
+  [string]$Python = $env:CHAT_BRIDGE_PYTHON,
+  [string]$Script = $env:CHAT_BRIDGE_SCRIPT,
   [string]$Profiles = '',
   [string]$Default = 'z_anime_d8',
   [switch]$Build,
@@ -27,15 +27,13 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Host_ -notmatch '^[A-Za-z0-9][A-Za-z0-9_.@-]*$') { throw '请设置 -Host_ 或 CHAT_PROD_SSH_TARGET。' }
 $root = Split-Path -Parent $PSScriptRoot
 $bin = Join-Path $root 'bin\imagebridge.exe'
 
 function Write-Step($text) { Write-Host "==> $text" -ForegroundColor Cyan }
 function Write-Ok($text)   { Write-Host "    $text" -ForegroundColor Green }
 function Write-Warn2($text){ Write-Host "    $text" -ForegroundColor Yellow }
-
-if (-not (Test-Path $Python)) { throw "找不到 Python 解释器：$Python" }
-if (-not (Test-Path $Script)) { throw "找不到 imgctl.py：$Script" }
 
 if ($Build -or -not (Test-Path $bin)) {
   Write-Step '编译 imagebridge'
@@ -56,13 +54,19 @@ function Start-Bridge {
     Write-Ok 'imagebridge 已在运行，复用'
     return $null
   }
+  if (-not $Python -or -not (Test-Path -LiteralPath $Python -PathType Leaf)) { throw '请设置 CHAT_BRIDGE_PYTHON。' }
+  if (-not $Script -or -not (Test-Path -LiteralPath $Script -PathType Leaf)) { throw '请设置 CHAT_BRIDGE_SCRIPT。' }
+  if (-not $Token -or $Token.Length -lt 32) { throw '请设置独立的 CHAT_IMAGE_BRIDGE_TOKEN，并在服务器桥配置中配对。' }
   Write-Step "启动 imagebridge（127.0.0.1:$Port）"
   $args_ = @('-listen', "127.0.0.1:$Port", '-python', $Python, '-script', $Script, '-default', $Default)
-  if ($Token)    { $args_ += @('-token', $Token) }
   if ($Profiles) { $args_ += @('-profiles', $Profiles) }
-  $proc = Start-Process -FilePath $bin -ArgumentList $args_ -PassThru -WindowStyle Hidden `
-            -RedirectStandardOutput (Join-Path $root '.cache\imagebridge.log') `
-            -RedirectStandardError  (Join-Path $root '.cache\imagebridge.err')
+  $previousToken = $env:IMAGEBRIDGE_TOKEN
+  try {
+    $env:IMAGEBRIDGE_TOKEN = $Token
+    $proc = Start-Process -FilePath $bin -ArgumentList $args_ -PassThru -WindowStyle Hidden `
+              -RedirectStandardOutput (Join-Path $root '.cache\imagebridge.log') `
+              -RedirectStandardError  (Join-Path $root '.cache\imagebridge.err')
+  } finally { $env:IMAGEBRIDGE_TOKEN = $previousToken }
   Start-Sleep -Seconds 2
   if ($proc.HasExited) { throw "imagebridge 启动失败，见 .cache\imagebridge.err" }
   Write-Ok "pid=$($proc.Id)"
@@ -83,13 +87,10 @@ function Test-BridgeLocal {
 #   401  转发是通的，只是令牌不对
 #   503  转发是通的，桥在，ComfyUI 没开 —— 原因看响应里的 reason
 #   000 / 空  转发不通
-# 探针要带鉴权：配置了 CHAT_IMAGE_TOKEN 的桥对匿名请求回 401，若把它当成「不通」
-# 就会去重建一条本来健康的隧道。超时也给足 20 秒，因为 ComfyUI 关闭时桥自身的
-# 健康探测会等它的超时才回话。
+# 远端探针只确认转发可达。鉴权仅在本机执行，避免令牌进入 SSH 参数。
 function Get-RemoteState {
-  $auth = if ($Token) { "-H 'Authorization: Bearer $Token'" } else { '' }
-  $cmd = "curl -s --max-time 20 $auth -w '__CODE__%{http_code}' http://127.0.0.1:$Port/health"
-  $raw = ssh -o BatchMode=yes $Host_ $cmd 2>$null
+  $cmd = "curl -s --max-time 20 -w '__CODE__%{http_code}' http://127.0.0.1:$Port/health"
+  $raw = ssh -o BatchMode=yes -o StrictHostKeyChecking=yes $Host_ $cmd 2>$null
   $text = (@($raw) -join "`n")
   $code = ''
   $body = $text
@@ -112,7 +113,7 @@ function Write-RemoteState($state) {
   switch ($state.code) {
     '200' { Write-Ok '隧道通，图像生成就绪' }
     '503' { Write-Ok "隧道通，生成未就绪：$($state.reason)" }
-    '401' { Write-Warn2 '隧道通，但令牌被拒（检查 CHAT_IMAGE_TOKEN）' }
+    '401' { Write-Ok '隧道通；生成就绪状态见本机鉴权检查' }
     default { Write-Warn2 '服务器到本机的隧道不通' }
   }
 }
@@ -129,6 +130,7 @@ function Start-Serve {
   $args_ = @(
     '-N', '-T',
     '-o', 'BatchMode=yes',
+    '-o', 'StrictHostKeyChecking=yes',
     '-o', 'ExitOnForwardFailure=yes',
     '-o', 'ServerAliveInterval=30',
     '-o', 'ServerAliveCountMax=3',
@@ -159,6 +161,7 @@ function Start-Tunnel {
   $sshArgs = @(
     '-N', '-T',
     '-o', 'BatchMode=yes',
+    '-o', 'StrictHostKeyChecking=yes',
     '-o', 'ExitOnForwardFailure=yes',
     '-o', 'ServerAliveInterval=30',
     '-o', 'ServerAliveCountMax=3',

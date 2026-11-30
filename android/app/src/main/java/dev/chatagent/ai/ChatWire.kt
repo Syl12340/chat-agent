@@ -17,11 +17,17 @@ import java.security.spec.ECPoint
 import java.security.spec.ECPublicKeySpec
 import java.security.spec.X509EncodedKeySpec
 import java.math.BigInteger
+import android.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
 import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
+
+internal fun configuredWireKey(): ByteArray {
+    require(BuildConfig.WIRE_PUBLIC_KEY.isNotEmpty()) { "ChatWire 服务公钥未配置" }
+    return Base64.decode(BuildConfig.WIRE_PUBLIC_KEY, Base64.DEFAULT)
+}
 
 /** ChatWire v1, interoperable with internal/securewire. The pin is provisioned over SSH. */
 class ChatWire(host: String, port: Int, publicKey: ByteArray) : Closeable {

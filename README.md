@@ -27,13 +27,11 @@ Android/网页继续作为主要体验面；QQ 与应用共享身份和获准记
 需要 Go 1.26。Windows / PowerShell 7：
 
 ```powershell
-go build -buildvcs=false -o bin/chat-agent-0.7.0.exe ./cmd/server
-$env:CHAT_ACCESS_TOKEN = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
-$env:CHAT_ACCESS_TOKEN  # 在自己的终端查看，随后输入网页登录框
-.\bin\chat-agent-0.7.0.exe -demo
+go build -buildvcs=false -o bin/chat-agent-desktop.exe ./cmd/server
+.\bin\chat-agent-desktop.exe -desktop
 ```
 
-在浏览器打开 [本机页面](http://127.0.0.1:8080)，首次通过管理员维护入口批准设备指纹，之后由设备签名自动连接。点击“看看此刻的时间”即可体验完整工具循环。
+桌面 Core 在回环地址启动浏览器，并为本机数据目录生成独立的访问口令。可用 `CHAT_DEV_BASE_URL`、`CHAT_DEV_API_KEY`、`CHAT_DEV_MODEL` 设置专用开发模型，也可在本机模型配置中添加。桌面入口会清除继承的生产变量。
 
 也可输入“记住：我偏好简洁、具体的回答”，打开侧栏“记忆管理”审核候选，再创建新会话询问记忆。演示只是确定性的界面验证，不代表真实模型的理解和摘要质量。
 
@@ -41,7 +39,7 @@ P3 演示命令：“待办：整理项目笔记”、“查看待办”、“�
 
 `-demo` 明确使用本地固定回复，不调用真实模型；页面会显示“本地演示”。演示默认使用 `data/demo-sessions`，与真实模式的 `data/sessions` 分开。Ctrl+C 正常关闭会取消请求并释放会话锁。
 
-Linux 构建：`go build -buildvcs=false -o bin/chat-agent ./cmd/server`。运行前设置相同环境变量。`-buildvcs=false` 用于避免当前环境父级 Git 状态异常影响构建。
+Linux 可用 `go build -buildvcs=false -o bin/chat-agent ./cmd/server` 构建，然后用 `./bin/chat-agent -desktop` 体验。生产服务加载服务器上的独立配置。 [部署说明](deploy/README.md)
 
 从 0.22 及更早数据升级时，先正常停止服务并完成整份数据/配置备份，再运行 `bin/chat-agent -migrate-runtime -data <数据目录>`；普通启动不会自动转换。需要交给兼容旧程序时，在停机状态使用 `-export-runtime <全新目录>`，它只导出旧格式能表达的会话、turns 和图片，不能代替 runtime 原档案或业务数据备份。详见[存储契约](docs/harness-storage-contract.md)。
 

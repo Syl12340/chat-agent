@@ -20,7 +20,6 @@ import android.provider.Settings
 import android.provider.OpenableColumns
 import android.speech.RecognizerIntent
 import android.text.InputType
-import android.util.Base64
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -310,8 +309,7 @@ class MainActivity : Activity() {
         try {
             if(address.encryptedTCP) {
                 if(gateway == null) {
-                    val pem = resources.openRawResource(R.raw.chat_server_public).bufferedReader().use { it.readText() }
-                    val publicKey = Base64.decode(pem.lineSequence().filterNot { it.startsWith("---") }.joinToString(""), Base64.DEFAULT)
+                    val publicKey = configuredWireKey()
                     val portKey = "gateway_port:${address.origin}"
                     val preferred = prefs.getInt(portKey, 0).takeIf { it in 1024..65535 } ?: 0
                     val connection = try {

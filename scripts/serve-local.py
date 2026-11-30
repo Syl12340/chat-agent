@@ -10,14 +10,16 @@ before the forward starts, and the local port is probed through the tunnel befor
 the URL is shown.
 
 Examples:
-    python scripts/serve-local.py
-    python scripts/serve-local.py --port 8080 --show-token
-    python scripts/serve-local.py --with-image-bridge
+    python scripts/serve-local.py --target chat-agent-prod
+    python scripts/serve-local.py --target chat-agent-prod --port 8080
+    python scripts/serve-local.py --target chat-agent-prod --with-image-bridge
 """
 
 from __future__ import annotations
 
 import argparse
+import os
+import re
 import shutil
 import socket
 import subprocess
@@ -26,7 +28,6 @@ import time
 import urllib.error
 import urllib.request
 
-DEFAULT_TARGET = "root@agent.example.com"
 REMOTE_PORT = 9991  # chat-agent's loopback port on the server
 IMAGE_BRIDGE_PORT = 18190
 
@@ -62,7 +63,7 @@ def http_status(url: str, timeout: float = 5.0) -> int | None:
 def ssh(*args: str, timeout: float = 20.0) -> str:
     """Run a short remote command and return its stdout."""
     result = subprocess.run(
-        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", *args],
+        ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10", *args],
         capture_output=True,
         timeout=timeout,
     )
@@ -70,11 +71,6 @@ def ssh(*args: str, timeout: float = 20.0) -> str:
         message = result.stderr.decode("utf-8", "replace").strip()
         raise SystemExit(f"ssh failed ({result.returncode}): {message or 'no output'}")
     return result.stdout.decode("utf-8", "replace").strip()
-
-
-def read_token(target: str) -> str:
-    raw = ssh(target, "grep -m1 '^CHAT_ACCESS_TOKEN=' /etc/chat-agent/chat-agent.env")
-    return raw.split("=", 1)[1] if "=" in raw else ""
 
 
 def image_bridge_running() -> bool:
@@ -108,14 +104,15 @@ def require_image_bridge() -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Forward a local port to the deployed chat-agent.")
     parser.add_argument("--port", type=int, default=9992, help="preferred local port (default 9992)")
-    parser.add_argument("--target", default=DEFAULT_TARGET, help=f"ssh destination (default {DEFAULT_TARGET})")
-    parser.add_argument("--show-token", action="store_true", help="print the access token from the server")
+    parser.add_argument("--target", default=os.environ.get("CHAT_PROD_SSH_TARGET"), help="SSH alias or user@host; can be set with CHAT_PROD_SSH_TARGET")
     parser.add_argument(
         "--with-image-bridge",
         action="store_true",
         help="also forward the reverse image-bridge port so the server can reach ComfyUI here",
     )
     options = parser.parse_args()
+    if not options.target or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@-]*", options.target):
+        parser.error("set --target or CHAT_PROD_SSH_TARGET to a valid OpenSSH alias or user@host")
 
     if not shutil.which("ssh"):
         raise SystemExit("ssh is not on PATH; install the OpenSSH client first")
@@ -132,15 +129,12 @@ def main() -> int:
     if options.with_image_bridge:
         require_image_bridge()
 
-    if options.show_token:
-        token = read_token(options.target)
-        print(f"    token: {token or 'could not be read from the server'}", flush=True)
-
     print(f"==> forwarding 127.0.0.1:{port} -> server 127.0.0.1:{REMOTE_PORT}", flush=True)
     command = [
         "ssh",
         "-N",
         "-o", "BatchMode=yes",
+        "-o", "StrictHostKeyChecking=yes",
         "-o", "ServerAliveInterval=30",
         "-o", "ServerAliveCountMax=3",
         "-o", "ExitOnForwardFailure=yes",
@@ -168,7 +162,7 @@ def main() -> int:
         if options.with_image_bridge:
             print(f"  imagebridge reverse port {IMAGE_BRIDGE_PORT} forwarded", flush=True)
         print("", flush=True)
-        print("  Open that address, then paste the access token at the login prompt.", flush=True)
+        print("  Open that address and use your registered browser device. New devices need approval.", flush=True)
         print("  Press Ctrl+C to close the tunnel.", flush=True)
         print("", flush=True)
 
