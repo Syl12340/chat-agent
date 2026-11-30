@@ -132,16 +132,17 @@ export function createChatInput({state,request,json,createSession,notice,onChang
     cameraItem.disabled = imageUnavailable;
     documents.disabled = locked || !allowDocuments || !state.config;
     documents.title = allowDocuments ? '' : '当前 APK 暂不支持选择学习资料';
-    add.disabled = photos.disabled && documents.disabled;
+    add.disabled = locked || (photos.disabled && documents.disabled && !(nativeShell && supports(Features.voice)));
     files.disabled = camera.disabled = imageUnavailable;
     strip.querySelectorAll('button').forEach(button => { button.disabled = locked; });
     if (state.imageBusy) hint.textContent = '正在上传图片…';
     else if (selecting) hint.textContent = '正在处理图片…';
     else if (drafts.length) hint.textContent = `${drafts.length}/3 张图片 · 点击发送后上传并交给所选模型理解`;
-    else if (noPicker && state.token) hint.textContent = '这台客户端还不能上传图片，可以先发文字。';
-    else if (noVision && state.token) hint.textContent = '当前模型还不能看图，换一个支持图片的模型即可。';
     else hint.textContent = '';
     hint.hidden = !hint.textContent;
+    const materialHint = $('material-hint');
+    materialHint.textContent = noPicker ? '此设备暂不支持选择图片。' : noVision ? '当前模型不支持读图，可在顶栏更换模型。' : '';
+    materialHint.hidden = !materialHint.textContent;
   }
   function renderDrafts() {
     strip.replaceChildren(); strip.hidden = !drafts.length;

@@ -28,15 +28,14 @@ export function ModelThinking({ state, onSelect }: ModelThinkingProps) {
     const trigger = triggerRef.current
     if (!panel?.open || !trigger) return
     const rect = trigger.getBoundingClientRect()
-    const composer = trigger.closest('form')?.getBoundingClientRect() ?? rect
     const viewport = window.visualViewport
     const left = viewport?.offsetLeft ?? 0
     const top = viewport?.offsetTop ?? 0
     const width = Math.min(344, (viewport?.width ?? window.innerWidth) - 24)
     panel.style.setProperty('--panel-left', Math.max(left + 12, Math.min(rect.left, left + (viewport?.width ?? window.innerWidth) - width - 12)) + 'px')
     panel.style.setProperty('--panel-width', width + 'px')
-    panel.style.setProperty('--panel-bottom', window.innerHeight - composer.top + 8 + 'px')
-    panel.style.setProperty('--panel-space', Math.max(0, composer.top - top - 20) + 'px')
+    panel.style.setProperty('--panel-top', rect.bottom + 6 + 'px')
+    panel.style.setProperty('--panel-space', Math.max(0, top + (viewport?.height ?? window.innerHeight) - rect.bottom - 18) + 'px')
   }
 
   useEffect(() => {

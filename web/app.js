@@ -48,10 +48,11 @@ function createAdvancedAgentSettings() {
   ];
   const items=[];
   for(const [targetID,label,note,container=actions] of definitions){const target=$(targetID);if(!target)continue;const button=document.createElement('button');button.type='button';button.className='agent-management-entry';const strong=document.createElement('strong'),small=document.createElement('small');strong.textContent=label;small.textContent=note;button.append(strong,small);button.addEventListener('click',()=>{ui['settings-dialog'].close();target.click();});container.append(button);items.push([button,target]);}
-  section.append(title,personal,details);$('model-configs')?.before(section);
+  section.append(title,personal,details);$('conversation-management').append(section);
   return {refresh(){for(const [button,target] of items)button.disabled=target.disabled;}};
 }
 const nativeShell = /ChatAgentAndroid\//.test(navigator.userAgent);
+if (nativeShell) document.body.dataset.nativeInsets = '';
 const persistent = {
   get() { try { return localStorage.getItem('chat-token') || ''; } catch { return ''; } },
   save(token) { localStorage.setItem('chat-token', token); },
@@ -1749,6 +1750,7 @@ ui['reset-chat'].addEventListener('click', async () => {
   catch (error) { handleError(error); }
 });
 ui.settings.addEventListener('click', () => {
+  drawer(false);
   if (!state.config) return;
   const modelSection=$('model-configs');
   if(modelSection){modelSection.querySelector('h3').textContent=state.config.desktop_local?'本机模型':'服务器模型';modelSection.querySelector(':scope > p').textContent=state.config.desktop_local?'API Key 只保存在这台电脑的本地数据目录；配置更新只影响之后发起的请求。':'按 DSH 的凭据边界管理对话路由。API Key 只保存在服务器；配置更新只影响之后发起的请求。';}

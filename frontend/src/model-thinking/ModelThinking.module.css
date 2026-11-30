@@ -9,13 +9,13 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  height: 32px;
+  height: 40px;
   padding: 0 8px;
   border: none;
   border-radius: var(--dsw-radius-md);
   background: transparent;
   color: var(--dsw-alias-label-secondary);
-  font-size: 13px;
+  font-size: var(--text-md);
   line-height: 32px;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
@@ -81,7 +81,7 @@
 @media (min-width: 761px) {
   .panel {
     position: fixed;
-    inset: auto auto var(--panel-bottom) var(--panel-left);
+    inset: var(--panel-top) auto auto var(--panel-left);
     width: var(--panel-width);
     max-height: min(440px, var(--panel-space));
     margin: 0;

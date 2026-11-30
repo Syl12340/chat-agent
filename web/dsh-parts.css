@@ -24,8 +24,11 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  min-height: 60px;
-  padding: max(6px, env(safe-area-inset-top)) 20px 6px;
+  min-height: 48px;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: env(safe-area-inset-top, 0px) 16px 0;
   background: var(--chat-page);
 }
 
@@ -760,7 +763,7 @@
 @media (max-width: 760px) {
   .app-shell { height: var(--chat-visible-height, 100dvh); }
   .topbar {
-    min-height: 60px;
+    min-height: 48px;
     padding-inline: var(--space-3);
   }
   .composer-stack { padding-inline: var(--space-3); }
@@ -864,3 +867,48 @@ body.model-panel-ready .model-select-label {
 @media (max-width: 760px) {
   .artifact-viewer { margin: 0; width: 100%; max-width: 100%; height: 100dvh; max-height: 100dvh; border-radius: 0; box-sizing: border-box; }
 }
+
+/* One input row, with attachments and submit on opposite sides of the draft. */
+form.composer {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 0 var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-panel);
+}
+.composer #image-drafts, .composer #image-hint { grid-column: 1 / -1; }
+.composer #image-add { grid-column: 1; }
+.composer #prompt { grid-column: 2; align-self: center; min-height: 40px; padding: 8px 0; margin: 0; box-sizing: border-box; }
+.composer .composer-bottom { grid-column: 3; min-height: 44px; margin: 0; gap: var(--space-1); align-items: center; }
+#supplement-send { display: block; margin: 0 0 var(--space-1) auto; }
+#supplement-send[hidden] { display: none; }
+.topbar .conversation-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 0 var(--space-2); }
+.topbar .model-thinking-host { max-width: 100%; min-width: 0; }
+.topbar .conversation-heading #chat-title { color: var(--on-surface-variant); font-size: var(--text-base); margin: 0; }
+.topbar .conversation-heading small { flex-basis: 100%; }
+.sidebar .sidebar-settings { display: flex; align-items: center; gap: 12px; min-height: 44px; width: 100%; border: 0; background: transparent; color: var(--on-surface); font: inherit; text-align: start; }
+.sidebar-settings svg { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-width: 1.6; }
+.settings-section-body .shell-status { background: transparent; border: 0; padding: 12px 0; }
+.settings-section-body .shell-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.settings-section-body .shell-action { background: var(--chat-control); color: var(--on-surface); border: 0; border-radius: var(--radius-md); padding: 8px 12px; font-size: var(--text-base); min-height: 44px; }
+.conversation-options .permission-control:not([hidden]) { display: grid; gap: var(--space-2); max-width: none; }
+.conversation-options .permission-icon { display: none; }
+.conversation-options .permission-picker { color: var(--on-surface); max-width: 100%; }
+.message .message-flow, .message .reply-bubble, .message .reasoning-body { font: 400 var(--text-md)/1.65 var(--font-ui); }
+.message :is(.tool-log summary,.tool-title,.tool-meta,.tool-group-summary,.reasoning-log summary,.reasoning-label,.turn-process-toggle) { font: 500 var(--text-base)/1.5 var(--font-ui); }
+.message .tool-log :is(pre,.tool-args) { font: 400 var(--text-base)/1.5 var(--font-mono); }
+@media(max-width:760px) {
+  .topbar { column-gap: var(--space-1); }
+  body.model-panel-ready .topbar #chat-title { display: none; }
+  .composer-stack { padding-block-start: var(--space-1); }
+  .sidebar { padding-top: max(8px,env(safe-area-inset-top)); }
+}
+
+.material-hint { margin: 0 var(--space-2) var(--space-3); font-size: var(--text-base); color: var(--on-surface-variant); }
+.message .reply-bubble p { line-height: inherit; }
+.topbar .conversation-heading small[data-quiet="true"] { display: none; }
+body[data-native-insets] .topbar { padding-top: 0; }
+.topbar #mobile-chat-more { display: inline-flex; }
+.topbar-actions > :is(#reset-chat,#delete-session) { display: none; }
+.sidebar-settings:focus-visible { outline: var(--focus-width) solid var(--primary); }

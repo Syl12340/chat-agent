@@ -43,23 +43,17 @@
       <div class="list-heading">最近会话 <span id="session-count">0</span></div>
       <label class="sr-only" for="session-filter">筛选会话标题</label><input id="session-filter" class="session-filter" type="search" placeholder="筛选会话标题" maxlength="120" autocomplete="off" aria-controls="sessions">
       <nav id="sessions" class="session-list" aria-label="历史会话"><p class="list-empty">还没有会话，聊点什么吧。</p></nav>
-      <div id="shell-status" class="shell-status" hidden>
-        <span id="shell-host" class="shell-host"></span>
-        <div class="shell-actions">
-          <button id="shell-refresh" type="button" class="shell-action">刷新</button>
-          <button id="shell-update" type="button" class="shell-action">更新</button>
-          <button id="shell-server" type="button" class="shell-action">服务器</button>
-        </div>
-      </div>
-      <div class="sidebar-footer"><span class="protected"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 10h12v10H6zM8 10V7a4 4 0 0 1 8 0v3"/></svg>访问已保护</span><button id="logout" class="text-button">退出</button></div>
+
+
+      <div class="sidebar-footer"><button id="settings" class="sidebar-settings" aria-label="设置"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7v1"/></svg><span>设置</span></button></div>
     </aside>
 
     <main class="main-panel">
       <header class="topbar">
         <button id="menu" class="icon-button mobile-menu" aria-label="打开会话列表" aria-controls="sidebar" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
         <button id="rail-toggle" class="icon-button rail-toggle" aria-label="收起会话列表" aria-controls="sidebar" aria-expanded="true" title="收起/展开会话列表"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button>
-        <div class="conversation-heading"><span id="chat-title">新的开始</span><small><span class="status-dot"></span><span id="connection-label">等待连接</span></small></div>
-        <div class="topbar-actions"><button id="mobile-new-chat" class="icon-button mobile-chat-action" type="button" aria-label="新会话"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button><button id="mobile-chat-more" class="icon-button mobile-chat-action" type="button" aria-label="会话操作" aria-haspopup="dialog" aria-controls="mobile-chat-menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3" stroke-linecap="round"/></svg></button><span id="demo-badge" class="demo-badge" hidden>本地演示</span><button id="settings" class="icon-button" aria-label="设置"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7v1"/></svg></button><button id="reset-chat" class="icon-button" aria-label="重置当前会话" title="重置当前会话" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></svg></button><button id="delete-session" class="icon-button" aria-label="删除这个会话" title="删除这个会话" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button></div>
+        <div class="conversation-heading"><div id="model-thinking-host" class="model-thinking-host" hidden></div><span id="chat-title">新的开始</span><small><span class="status-dot"></span><span id="connection-label">等待连接</span></small></div>
+        <div class="topbar-actions"><button id="mobile-new-chat" class="icon-button mobile-chat-action" type="button" aria-label="新会话"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button><button id="mobile-chat-more" class="icon-button mobile-chat-action" type="button" aria-label="会话操作" aria-haspopup="dialog" aria-controls="mobile-chat-menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3" stroke-linecap="round"/></svg></button><span id="demo-badge" class="demo-badge" hidden>本地演示</span><button id="reset-chat" class="icon-button" aria-label="重置当前会话" title="重置当前会话" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></svg></button><button id="delete-session" class="icon-button" aria-label="删除这个会话" title="删除这个会话" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button></div>
       </header>
 
       <div id="offline-banner" class="offline-banner" role="status" hidden>当前离线。恢复连接后可以继续聊天。</div>
@@ -98,16 +92,18 @@
 </div>
 
         <div id="voice-player" class="voice-player" hidden><span id="voice-status" role="status"></span><audio id="voice-audio" controls preload="none"></audio><button id="voice-stop" type="button">停止朗读</button></div>
+        <button id="supplement-send" class="text-button" type="submit" form="composer" hidden>补充当前任务</button>
         <form id="composer" class="composer">
           <div id="image-drafts" class="image-drafts" aria-label="待发送图片" hidden></div>
           <input id="image-files" type="file" accept="image/jpeg,image/png" multiple hidden>
           <input id="camera-file" type="file" accept="image/jpeg,image/png" capture="environment" hidden>
           <label class="sr-only" for="prompt">给 chat-agent 发消息</label>
-          <textarea id="prompt" name="message" rows="1" placeholder="发送消息，或添加图片…" maxlength="64000" disabled></textarea>
-          <div class="composer-bottom"><button id="image-add" class="image-add" type="button" aria-label="添加资料" aria-haspopup="dialog" aria-controls="composer-materials" disabled>＋</button><label id="permission-control" class="permission-control" title="这台机器对这个会话开放什么" hidden><span class="sr-only">服务器运维访问</span><svg class="permission-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4-2.7 7.7-7 10-4.3-2.3-7-6-7-10V6l7-3z"/><path d="m9 12 2 2 4-4"/></svg><select id="permission-picker" class="permission-picker" aria-label="服务器运维访问" disabled><option value="conversation">运维关闭</option></select></label><button id="supplement-send" class="text-button" type="submit" hidden>补充当前任务</button><span class="composer-spacer"></span><div id="model-thinking-host" class="model-thinking-host" hidden></div><label class="thinking-control"><span class="sr-only">思考强度</span><select id="thinking-picker" class="thinking-picker" aria-label="选择思考强度" title="更高强度可能增加等待时间与用量" disabled><option value="off">关闭思考</option></select></label><label class="model-select-label"><span class="sr-only">对话模型</span><select id="model-picker" class="model-picker" aria-label="选择对话模型" disabled><option>chat-agent</option></select></label><span id="model-label" class="sr-only" aria-hidden="true">chat-agent</span><button id="voice-input" class="voice-input" type="button" title="系统识别可能联网；文字确认后才发送" hidden>语音输入</button><button id="send" class="send-button" type="submit" aria-label="发送消息" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button><button id="stop" class="stop-button" type="button" aria-label="停止生成" title="停止生成" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2.5"/></svg></button></div>
+          <button id="image-add" class="image-add" type="button" aria-label="附件与语音" aria-haspopup="dialog" aria-controls="composer-materials" disabled>＋</button>
+          <textarea id="prompt" name="message" rows="1" placeholder="发消息…" maxlength="64000" disabled></textarea>
+          <div class="composer-bottom"><button id="send" class="send-button" type="submit" aria-label="发送消息" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button><button id="stop" class="stop-button" type="button" aria-label="停止生成" title="停止生成" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2.5"/></svg></button></div>
           <p id="image-hint" class="image-hint" role="status" hidden></p>
         </form>
-        <div id="composer-dock" class="composer-dock" hidden><button id="dock-activity" class="dock-pill" type="button" aria-haspopup="dialog" aria-controls="dock-details" hidden></button></div>
+
         <p class="composer-hint"><span>Enter 发送 · Shift + Enter 换行</span><span>AI 的回答可能存在偏差，请核实重要信息</span></p>
         </div>
       </div>
@@ -122,10 +118,11 @@
 
   <dialog id="composer-materials" class="action-panel chat-sheet" aria-labelledby="materials-title">
     <header class="sheet-heading">
-      <h2 id="materials-title">添加资料</h2>
+      <h2 id="materials-title">附件与语音</h2>
       <button class="icon-button sheet-close" type="button" aria-label="关闭添加资料">×</button>
     </header>
-    <div class="materials-grid">
+    <p id="material-hint" class="material-hint" hidden></p>
+    <div class="materials-grid"><button id="voice-input" class="voice-input" type="button" title="系统识别可能联网；文字确认后才发送" hidden>语音输入</button>
       <button id="pick-camera" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h4l2-3h4l2 3h4v13H4z"/><circle cx="12" cy="13" r="3"/></svg>拍照</button>
       <button id="pick-photos" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m4 17 5-5 4 4 3-3 4 4"/><circle cx="16.5" cy="8.5" r="1"/></svg>照片</button>
       <button id="pick-courseware" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6"/></svg>课件文件</button>
@@ -172,10 +169,20 @@
   <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title">
 <div class="dialog-heading"><h2 id="settings-title">设置</h2><button id="close-settings" class="icon-button" aria-label="关闭设置">×</button></div>
 <div class="settings-sections">
-<details class="settings-section" name="settings-section"><summary><span><strong>账户与设备</strong><small>连接状态与信任设备</small></span><span aria-hidden="true">›</span></summary><div class="settings-section-body"><dl id="connection-info"></dl><section id="device-management" class="device-management" aria-labelledby="device-management-title"><div class="device-management-heading"><h3 id="device-management-title">设备管理</h3><button id="device-refresh" type="button" class="text-button">刷新</button></div><p>仅获授权管理员可管理设备</p><div id="device-list" class="device-list"></div><p id="device-management-status" role="status" aria-live="polite"></p></section></div></details>
+<details class="settings-section conversation-options" name="settings-section"><summary><strong>当前对话</strong><span aria-hidden="true">›</span></summary><div class="settings-section-body"><label class="thinking-control"><span class="sr-only">思考强度</span><select id="thinking-picker" class="thinking-picker" aria-label="选择思考强度" title="更高强度可能增加等待时间与用量" disabled><option value="off">关闭思考</option></select></label><label class="model-select-label"><span class="sr-only">对话模型</span><select id="model-picker" class="model-picker" aria-label="选择对话模型" disabled><option>chat-agent</option></select></label><span id="model-label" class="sr-only" aria-hidden="true">chat-agent</span><label id="permission-control" class="permission-control" title="这台机器对这个会话开放什么" hidden><span>服务器运维访问</span><svg class="permission-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4-2.7 7.7-7 10-4.3-2.3-7-6-7-10V6l7-3z"/><path d="m9 12 2 2 4-4"/></svg><select id="permission-picker" class="permission-picker" aria-label="服务器运维访问" disabled><option value="conversation">运维关闭</option></select></label><div id="conversation-management"></div></div></details>
+<details class="settings-section" name="settings-section"><summary><span><strong>账户与设备</strong><small>连接状态与信任设备</small></span><span aria-hidden="true">›</span></summary><div class="settings-section-body"><dl id="connection-info"></dl>      <div id="shell-status" class="shell-status" hidden>
+        <span id="shell-host" class="shell-host"></span>
+        <div class="shell-actions">
+          <button id="shell-refresh" type="button" class="shell-action">刷新</button>
+          <button id="shell-update" type="button" class="shell-action">更新</button>
+          <button id="shell-server" type="button" class="shell-action">服务器</button>
+        </div>
+      </div>
+<button id="logout" class="text-button" type="button">退出登录</button>
+<section id="device-management" class="device-management" aria-labelledby="device-management-title"><div class="device-management-heading"><h3 id="device-management-title">设备管理</h3><button id="device-refresh" type="button" class="text-button">刷新</button></div><p>仅获授权管理员可管理设备</p><div id="device-list" class="device-list"></div><p id="device-management-status" role="status" aria-live="polite"></p></section></div></details>
 <details class="settings-section" name="settings-section"><summary><span><strong>模型服务</strong><small>管理模型与服务器密钥</small></span><span aria-hidden="true">›</span></summary><div class="settings-section-body"><section id="model-configs" class="model-configs" aria-labelledby="model-configs-title" hidden><h3 id="model-configs-title">服务器模型</h3><p>API Key 保存在服务器。修改后从下一次请求生效。</p><div id="model-config-list" class="model-config-list"></div><form id="model-config-form" class="model-config-form"><label for="model-config-id">配置标识</label><input id="model-config-id" maxlength="128" pattern="[A-Za-z0-9_-]+" required placeholder="例如 ecnu-personal"><label for="model-config-label">显示名称</label><input id="model-config-label" maxlength="128" required placeholder="例如 ECNU Max"><label for="model-config-url">API 地址</label><input id="model-config-url" type="url" required placeholder="https://example.com/v1"><label for="model-config-model">上游模型名</label><input id="model-config-model" maxlength="128" required placeholder="ecnu-max"><label for="model-config-key">API Key</label><input id="model-config-key" type="password" autocomplete="new-password"><small id="model-config-key-hint">密钥只写入服务器，不会回显到页面。</small><label class="model-config-check"><input id="model-config-vision" type="checkbox">支持图片输入</label><label class="model-config-check"><input id="model-config-thinking" type="checkbox">支持 ECNU/DeepSeek 思考强度</label><div class="model-config-actions"><button id="model-config-cancel" type="button" class="text-button" hidden>取消修改</button><button id="model-config-submit" type="submit" class="primary-button">添加模型配置</button></div></form><p id="model-config-status" role="status" hidden></p></section></div></details>
 <details class="settings-section" name="settings-section"><summary><span><strong>外观</strong><small>选择喜欢的主题色</small></span><span aria-hidden="true">›</span></summary><div class="settings-section-body"><section id="appearance" class="appearance" aria-labelledby="appearance-title"><div class="appearance-heading"><h3 id="appearance-title">主题色</h3></div><p>浅色模式下可以换一个喜欢的颜色；深色模式使用统一的柔和暗色。</p><div id="accent-options" class="accent-options" role="radiogroup" aria-label="主题色"></div><p id="accent-note" class="appearance-note" role="status" hidden>深色模式下主题色暂不生效，切回浅色即可看到。</p></section></div></details>
-<details class="settings-section" name="settings-section"><summary><span><strong>对话与存储</strong><small>整理模型上下文，保留完整记录</small></span><span aria-hidden="true">›</span></summary><div class="settings-section-body"><button id="compact-context" class="secondary-button" disabled>整理较早的对话</button><p id="compact-message" role="status">整理只影响发给模型的上下文，完整聊天记录仍保留。</p><details id="summary-details" hidden><summary>查看上下文摘要</summary><pre id="summary-content"></pre></details></div></details>
+<details class="settings-section" name="settings-section"><summary><span><strong>对话与存储</strong><small>整理模型上下文，保留完整记录</small></span><span aria-hidden="true">›</span></summary><div class="settings-section-body"><div id="composer-dock" class="composer-dock" hidden><button id="dock-activity" class="dock-pill" type="button" aria-haspopup="dialog" aria-controls="dock-details" hidden></button></div><button id="compact-context" class="secondary-button" disabled>整理较早的对话</button><p id="compact-message" role="status">整理只影响发给模型的上下文，完整聊天记录仍保留。</p><details id="summary-details" hidden><summary>查看上下文摘要</summary><pre id="summary-content"></pre></details></div></details>
 </div><button id="install" class="primary-button" hidden>添加到主屏幕</button></dialog>
   <dialog id="companion-dialog" class="knowledge-dialog" aria-labelledby="companion-heading">
     <div class="dialog-heading"><div><span class="eyebrow" id="companion-role-name">当前角色</span><h2 id="companion-heading">按你喜欢的方式聊</h2></div><button id="companion-close" class="icon-button" aria-label="关闭陪伴偏好">×</button></div>
