@@ -776,15 +776,20 @@ func (p *Plugin) webExec(ctx context.Context, raw json.RawMessage) (pluginapi.Re
 		return pluginapi.Result{}, runErr
 	}
 	out, err := json.Marshal(map[string]any{
-		"untrusted":   true,
-		"url":         args.URL,
-		"media_type":  mediaType,
-		"bytes":       len(data),
-		"status":      shell.Status,
-		"output":      cappedWebExecOutput(shell.Stdout + shell.Stderr),
-		"mode":        mode,
-		"network":     shellNetwork(shell),
-		"unavailable": shell.Status == "SANDBOX_UNAVAILABLE",
+		"untrusted":    true,
+		"url":          args.URL,
+		"media_type":   mediaType,
+		"bytes":        len(data),
+		"status":       shell.Status,
+		"exit_code":    shell.ExitCode,
+		"detail":       shell.Detail,
+		"stdout_bytes": shell.StdoutBytes,
+		"stderr_bytes": shell.StderrBytes,
+		"truncated":    shell.Truncated || len(shell.Stdout+shell.Stderr) > 16<<10,
+		"output":       cappedWebExecOutput(shell.Stdout + shell.Stderr),
+		"mode":         mode,
+		"network":      shellNetwork(shell),
+		"unavailable":  shell.Status == "SANDBOX_UNAVAILABLE",
 	})
 	if err != nil {
 		return pluginapi.Result{}, errors.New("web_exec result was not encodable")
@@ -799,7 +804,11 @@ func cappedWebExecOutput(output string) string {
 	if len(output) <= limit {
 		return output
 	}
-	return output[:limit] + "\n[truncated: the command printed more than 16 KiB]"
+	end := limit
+	for end > 0 && !utf8.RuneStart(output[end]) {
+		end--
+	}
+	return output[:end] + "\n[truncated: the command printed more than 16 KiB]"
 }
 
 // webScriptTool is the versioned page-script environment, and the v1 compatibility

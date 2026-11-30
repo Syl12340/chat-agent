@@ -71,7 +71,7 @@ func (p *Plugin) environment(ctx context.Context, raw json.RawMessage) (pluginap
 		description.TempDir = "private to each execution"
 		description.Network = "sockets denied; use the host download tool"
 		if p.shellWebEnabled() {
-			description.WebBroker = `Set web_access=true to request one-operation approval. Run "$TMPDIR/ca-web" fetch URL or "$TMPDIR/ca-web" search QUERY. Replies are JSON. Up to 6 requests per operation.`
+			description.WebBroker = `Set web_access=true to request one-operation approval. Run "$TMPDIR/ca-web" fetch URL or "$TMPDIR/ca-web" search QUERY. Replies are JSON. Up to 6 requests per operation. Run "$TMPDIR/ca-web" --help for the local contract (no network request).`
 		}
 		description.Filesystem = "approved workspace and runtime paths; workspace writes require workspace-write"
 		description.Limits["foreground_seconds"] = "10"
@@ -99,6 +99,7 @@ func (p *Plugin) environment(ctx context.Context, raw json.RawMessage) (pluginap
 	sort.Strings(description.Missing)
 	description.Sandbox = sandbox.Probe()
 	if description.Available {
+		description.Notes = append(description.Notes, "each call starts a fresh shell: cwd and variables do not persist; save reusable scripts and results in the approved workspace, then use workspace_share for delivery")
 		description.Notes = append(description.Notes, "programs were found on the runner PATH; start-up can still depend on sandbox policy or runtime dependencies")
 	}
 	if description.Sandbox.ABI == 0 && description.Sandbox.Reason != "" {

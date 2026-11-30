@@ -8,6 +8,20 @@ import sys
 
 
 def main():
+    if len(sys.argv) == 2 and sys.argv[1] in ("help", "--help", "-h"):
+        print(json.dumps({
+            "usage": "ca-web fetch URL | ca-web search QUERY",
+            "request_limit": 6,
+            "response_limit_bytes": 65536,
+            "network": "host broker; public destinations under host policy",
+            "output": "JSON with code, result and optional failure",
+            "exit_codes": {"0": "OK or LOW_RELEVANCE", "1": "request failed", "2": "invalid arguments"},
+            "notes": ["Help does not consume a web request.",
+                      "Quote URLs and multi-word queries.",
+                      "LOW_RELEVANCE is not verified evidence; read candidate pages.",
+                      "Use workspace_download for binary files; workspace_share for delivery."]
+        }, ensure_ascii=False))
+        return 0
     if len(sys.argv) != 3 or sys.argv[1] not in ("fetch", "search"):
         print("usage: ca-web {fetch URL | search QUERY}", file=sys.stderr)
         return 2
@@ -27,7 +41,7 @@ def main():
         outcome = json.loads(response)["code"]
         sys.stdout.buffer.write(response)
         return 0 if outcome in ("OK", "LOW_RELEVANCE") else 1
-    except (OSError, ValueError):
+    except (OSError, ValueError, KeyError):
         print("ca-web: broker is unavailable or its operation ended", file=sys.stderr)
         return 1
 

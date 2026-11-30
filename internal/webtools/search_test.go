@@ -52,11 +52,11 @@ func TestSearchQueryRepair(t *testing.T) {
 // extra qualifiers, so a subject-less result set must be retried alone.
 func TestCoreTermAndMatch(t *testing.T) {
 	cases := map[string]string{
-		`"大肥鱼" 昵称 出处 含义`: "大肥鱼",
-		"大肥鱼 昵称 出处":      "大肥鱼",
-		"deepseek 大肥鱼":   "大肥鱼",
-		"go 语言":          "语言",
-		"大 肥 鱼":          "大肥鱼",
+		`大肥鱼 昵称 出处 含义`: "大肥鱼",
+		"大肥鱼 昵称 出处":    "大肥鱼",
+		"deepseek 大肥鱼": "大肥鱼",
+		"go 语言":        "语言",
+		"大 肥 鱼":        "大肥鱼",
 	}
 	for query, want := range cases {
 		if got := coreTerm(query); got != want {
@@ -121,11 +121,11 @@ func TestSearchRetriesCJKSubject(t *testing.T) {
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/html"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
 
-	results, err := client.Search(context.Background(), `"大肥鱼" 昵称 出处 含义`)
+	results, err := client.Search(context.Background(), `大肥鱼 昵称 出处 含义`)
 	if err != nil {
 		t.Fatalf("qualified search failed: %v", err)
 	}
-	if len(seen) != 2 || seen[0] != `"大肥鱼" 昵称 出处 含义` || seen[1] != "大肥鱼" {
+	if len(seen) != 2 || seen[0] != `大肥鱼 昵称 出处 含义` || seen[1] != "大肥鱼" {
 		t.Fatalf("unexpected engine queries: %q", seen)
 	}
 	if len(results) != 1 || !strings.Contains(results[0].Title, "大肥鱼") {

@@ -110,7 +110,7 @@ func (c *Client) SearchDetailed(ctx context.Context, raw string) (SearchReport, 
 	report.Query.Rewrites = rewriteNotes(raw, query)
 
 	results, failure := c.lookUp(ctx, &report, query, len(c.sources))
-	if failure == nil && !matchesCore(results, report.Query.CoreTerm) && coreTerm(query) != query && hasCJK(coreTerm(query)) {
+	if failure == nil && len(report.Query.Qualifiers) == 0 && !matchesCore(results, report.Query.CoreTerm) && coreTerm(query) != query && hasCJK(coreTerm(query)) {
 		// Extra qualifiers make this upstream fall back to per-character dictionary
 		// pages for a CJK name. Retrying the subject alone is a real strategy, but it
 		// answers a narrower question, so it is recorded as a downgrade and the

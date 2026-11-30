@@ -72,8 +72,7 @@ func TestReportKeepsTheOriginalQueryAndQualifiers(t *testing.T) {
 	}
 }
 
-// Dropping the qualifiers is a real strategy for this upstream, and it is allowed
-// only when the report says it happened.
+// Unconstrained queries may be simplified, with the change recorded.
 func TestDegradedRetryIsRecorded(t *testing.T) {
 	fake := &searchFake{respond: func(query string) (*http.Response, error) {
 		if query == "大肥鱼" {
@@ -82,11 +81,11 @@ func TestDegradedRetryIsRecorded(t *testing.T) {
 		return htmlResponse(`<li class="b_algo"><h2><a href="https://example.org/dict">大（汉语文字）</a></h2><p>字典页</p></li>`), nil
 	}}
 	client := searchClient(t, fake)
-	report, results, err := client.SearchDetailed(context.Background(), `"大肥鱼" 昵称 出处`)
+	report, results, err := client.SearchDetailed(context.Background(), `大肥鱼 昵称 出处`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.Downgrade == nil || report.Downgrade.From != `"大肥鱼" 昵称 出处` || report.Downgrade.To != "大肥鱼" {
+	if report.Downgrade == nil || report.Downgrade.From != `大肥鱼 昵称 出处` || report.Downgrade.To != "大肥鱼" {
 		t.Fatalf("downgrade not recorded: %+v", report.Downgrade)
 	}
 	if len(report.Attempts) != 2 || report.Attempts[0].Query == report.Attempts[1].Query {
@@ -275,5 +274,27 @@ func TestSearchCompatReturnsAnErrorForAHardFailure(t *testing.T) {
 	}
 	if FailureOf(err).Code != CodeNoResults {
 		t.Fatalf("wrong code: %v", err)
+	}
+}
+
+func TestDegradedRetryPreservesExplicitConstraints(t *testing.T) {
+	for _, query := range []string{`大肥鱼 site:example.org`, `大肥鱼 filetype:pdf`, `大肥鱼 -广告`, `"大肥鱼" 昵称 出处`} {
+		t.Run(query, func(t *testing.T) {
+			fake := &searchFake{respond: func(string) (*http.Response, error) {
+				return htmlResponse(`<li class="b_algo"><h2><a href="https://example.org/dict">大（汉语文字）</a></h2><p>字典页</p></li>`), nil
+			}}
+			report, _, err := searchClient(t, fake).SearchDetailed(context.Background(), query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if report.Downgrade != nil || report.Query.Effective != query {
+				t.Fatalf("constraints changed: %+v", report)
+			}
+			for _, sent := range fake.requests {
+				if sent != query {
+					t.Fatalf("unconstrained request: %q", sent)
+				}
+			}
+		})
 	}
 }

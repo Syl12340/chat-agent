@@ -131,6 +131,10 @@ func TestShellQuoteSurvivesAwkwardPaths(t *testing.T) {
 
 // A command that prints the whole page back has not processed it.
 func TestWebExecOutputIsBounded(t *testing.T) {
+	chinese := cappedWebExecOutput(strings.Repeat("中", 6000))
+	if strings.ContainsRune(string([]rune(chinese)), '\uFFFD') {
+		t.Fatal("truncation split a UTF-8 character")
+	}
 	long := strings.Repeat("x", 20<<10)
 	out := cappedWebExecOutput(long)
 	if len(out) <= 16<<10 {
