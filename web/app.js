@@ -88,7 +88,7 @@ const workspace = createDesktopWorkspace();
 const richText = createMarkdownRenderer({copyText,notice});
 const richMessages = new Map();
 const reasoningViews = new Map();
-const foldedTurnProcesses = new Set();
+const expandedTurnProcesses = new Set();
 Object.assign(state, { roles: [], roleID: 'companion', memories: [], memoryFilter: 'pending', memoryEditing: null, roleDocument: null, summary: null, compacting: false, replyRhythm: 'default' });
 const deviceAuth = createDeviceAuth({state,onToken:token=>connect(token,'device'),onError:handleError,adminRequest:json});
 const modelConfigs = createModelConfigs({state,json,onChanged:()=>chatInput.refreshOptions(),onError:handleError});
@@ -260,9 +260,9 @@ function updateUI() {
   ui['compact-context'].disabled = navigationLocked || Boolean(state.queuedCount) || !state.current;
   ui.conversation.setAttribute('aria-busy', String(busy || state.loading));
   ui.sessions.querySelectorAll('button:not(.session-delete)').forEach(button => { button.disabled = navigationLocked; });
-  ui['connection-label'].textContent = state.transport.phase === 'offline' ? '网络离线 · 状态会在恢复后同步' : state.transport.phase === 'reconnecting' ? '正在重新连接 · 不会重复提交' : state.loading ? '正在读取会话' : state.submitting ? '正在提交，你可以继续输入' : state.queuePaused ? '队列已暂停，可手动继续' : busy ? '正在回复，可以继续输入或停止' : state.config ? state.config.demo ? '本地演示 · 未连接真实模型' : '已连接 · 随时可以开始' : '等待连接';
+  ui['connection-label'].textContent = state.transport.phase === 'offline' ? '网络离线 · 状态会在恢复后同步' : state.transport.phase === 'reconnecting' ? '正在重新连接 · 不会重复提交' : state.loading ? '正在读取会话' : state.submitting ? '正在提交，你可以继续输入' : busy ? '正在回复，可以继续输入或停止' : state.config ? state.config.demo ? '本地演示 · 未连接真实模型' : '已连接 · 随时可以开始' : '等待连接';
   ui['connection-label'].parentElement.dataset.quiet = String(Boolean(state.config && !state.config.demo &&
-    !['offline', 'reconnecting'].includes(state.transport.phase) && !state.loading && !state.submitting && !state.queuePaused && !busy));
+    !['offline', 'reconnecting'].includes(state.transport.phase) && !state.loading && !state.submitting && !busy));
   lifeUI.lock();
   topicsUI.lock();
   activitiesUI.lock();
@@ -581,21 +581,26 @@ function card(role, key) {
   const copy=document.createElement('button'); copy.type='button'; copy.className='message-copy'; copy.textContent='复制'; copy.setAttribute('aria-label','复制这条回答');
   // Attachments trail the flow: pictures a turn produced are its results, so they
   // belong with the other deliverables at the bottom, not above the answer.
+  let renderProcess;
   if (role === 'assistant' && key) {
     const process = document.createElement('button');
     process.type = 'button';
     process.className = 'turn-process-toggle';
-    const renderProcess = () => {
-      const folded = foldedTurnProcesses.has(key);
+    renderProcess = () => {
+      const folded = !expandedTurnProcesses.has(key);
       article.classList.toggle('turn-process-folded', folded);
-      process.textContent = folded ? '展开过程' : '收起过程';
+      const failed = flow.querySelector('.tool-log.failed');
+      const waiting = flow.querySelector('.tool-approval-button:not(:disabled)');
+      process.textContent = folded
+        ? waiting ? '过程 · 等待授权' : failed ? '过程 · 有操作未完成' : '查看过程'
+        : '收起过程';
       process.setAttribute('aria-expanded', String(!folded));
     };
     process.addEventListener('click', () => {
-      if (foldedTurnProcesses.has(key)) foldedTurnProcesses.delete(key);
+      if (expandedTurnProcesses.has(key)) expandedTurnProcesses.delete(key);
       else {
-        foldedTurnProcesses.add(key);
-        if (foldedTurnProcesses.size > 256) foldedTurnProcesses.delete(foldedTurnProcesses.values().next().value);
+        expandedTurnProcesses.add(key);
+        if (expandedTurnProcesses.size > 256) expandedTurnProcesses.delete(expandedTurnProcesses.values().next().value);
       }
       renderProcess();
     });
@@ -614,7 +619,7 @@ function card(role, key) {
       this.segmentKeys = new Set();
       this.text = role === 'user' ? text : '';
       this.currentTool = '';
-      const folded = foldedTurnProcesses.has(key);
+      const folded = !expandedTurnProcesses.has(key);
       const proactive = context?.origin === 'proactive', interrupted = context?.interrupted === true;
       article.className = [`message ${role}`, folded && 'turn-process-folded', proactive && 'message-proactive', interrupted && 'message-interrupted'].filter(Boolean).join(' ');
       if (context?.messageID) article.dataset.sourceMessageId = context.messageID;
@@ -692,6 +697,7 @@ function card(role, key) {
         return approval ? [node, approval] : [node];
       });
       reconcileChildren(flow, nodes);
+      renderProcess?.();
       copy.disabled = !this.text;
       if (article.classList.contains('pending')) status.textContent = stepLabel(this);
     }
@@ -1297,7 +1303,9 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
       calls.set(`${root.id}:${tool.id}`,{card:current,name:tool.name});
     }
     current.node.classList.add(root.status === 'running' ? 'pending':'unfinished');
-    current.status.textContent = root.status === 'running' ? stepLabel(current) : root.error || '这段回复未完成，没有自动重试。';
+    current.status.textContent = root.status === 'running' ? stepLabel(current)
+      : root.status === 'canceled' || root.status === 'interrupted' ? '已停止'
+      : root.error || '回复未完成';
     current = null; currentStart = -1;
   };
   for (let index=0;index<messages.length;index++) {
@@ -1361,25 +1369,24 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
   // Results the task produced are appended below, from the server's projection
   // rather than inferred from the reply text.
   renderTurnArtifacts(turns);
-  // What the turn cost and how fast it ran, from the numbers the provider and the
-  // clock reported. An estimate computed here would sit next to real measurements
-  // looking like the same kind of fact.
-  for (const turn of turns) {
-    const stats = turn?.stats;
-    if (!stats || !stats.steps) continue;
-    const card = ui.messages.querySelector(`[data-message-id="${CSS.escape(`${state.current}:turn:${turn.id}`)}"]`);
-    const host = card?.querySelector('.message-content');
-    if (!host) continue;
-    const summary = describeStats(stats);
-    if (!summary) continue;
-    const line = host.querySelector('.turn-stats') || document.createElement('p');
-    line.className = 'turn-stats';
-    line.textContent = summary;
-    line.title = describeStatsDetail(stats);
-    // The cost line closes the turn: it belongs under the results, above the
-    // message actions, instead of floating after them.
-    const tail = host.querySelector('.message-actions');
-    if (!line.isConnected) host.insertBefore(line, tail);
+  for (const turn of roots) {
+    const id = CSS.escape(`${state.current}:turn:${turn.id}`);
+    const actions = ui.messages.querySelector(`[data-message-id="${id}"] .message-actions`);
+    const summary = turn.stats?.steps ? describeStats(turn.stats) : '';
+    if (!actions || (!summary && !turn.model)) continue;
+    let details = actions.querySelector('.turn-details');
+    if (!details) {
+      details = document.createElement('details');
+      details.className = 'turn-details';
+      const trigger = document.createElement('summary');
+      trigger.textContent = '详情';
+      details.append(trigger, document.createElement('p'));
+      actions.append(details);
+    }
+    const model = turn.model && turn.model + ({medium:' · 思考 中',high:' · 思考 高',ultra:' · 思考 超高'}[turn.thinking] || '');
+    const text = [model, summary].filter(Boolean).join('\n');
+    if (details.lastChild.textContent !== text) details.lastChild.textContent = text;
+    details.lastChild.title = summary ? describeStatsDetail(turn.stats) : '';
   }
   for (const node of ui.messages.querySelectorAll('[data-history-details]')) {
     const saved = details.get(historyDetailKey(node));
@@ -1394,13 +1401,6 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
   interactiveUI.reconcileResponses(answerTurns(turns),turnUI.pendingSnapshot().pending);
   interactiveUI.update(); interactiveUI.restoreFocus(focus);
   if(richFocus?.isConnected && document.activeElement===document.body)richFocus.focus({preventScroll:true});
-  for (const root of roots) if(root.model) {
-    for(const node of ui.messages.querySelectorAll(`[data-message-id="${CSS.escape(`${state.current}:turn:${root.id}`)}"] .message-actions`)) {
-      const label=node.querySelector('.message-model') || document.createElement('span'); label.className='message-model';
-      label.textContent=root.model+({medium:' · 思考 中',high:' · 思考 高',ultra:' · 思考 超高'}[root.thinking] || '');
-      if (!label.isConnected) node.append(label);
-    }
-  }
   void refreshSurfaces();
   // Only the newest completed turn can be purged: removing an older one would
   // leave later turns pointing at message indexes that no longer exist.
@@ -1480,7 +1480,7 @@ function renderTurnArtifacts(turns = []) {
     // Deliverables sit in the turn tail, beside the cost line, the way DSH keeps
     // them at the end of the turn instead of inside whichever tool produced them.
     const tail = host.querySelector('.message-actions');
-    const before = host.querySelector('.turn-stats') || tail;
+    const before = tail;
     if (!box.isConnected) host.insertBefore(box, before);
   }
 }

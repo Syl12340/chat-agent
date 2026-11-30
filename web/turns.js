@@ -20,7 +20,14 @@ export function createTurnsUI({ state, json, storage, onError, onHistory, onStat
   const path = (sid,suffix = '') => `/api/sessions/${encodeURIComponent(sid)}${suffix}`;
   const current = (sid,stamp) => state.token && session === sid && state.current === sid && generation === stamp;
   const canRead = () => state.token && session && state.current === session && navigator.onLine && document.visibilityState === 'visible';
-  const say = text => { ui['turn-queue-error'].textContent = text || ''; ui['turn-queue-error'].hidden = !text; };
+  const say = text => {
+    ui['turn-queue-error'].textContent = text || '';
+    ui['turn-queue-error'].hidden = !text;
+    if (text) {
+      ui['turn-queue'].hidden = false;
+      ui['turn-refresh'].hidden = false;
+    }
+  };
   const originLabel = item => item?.origin?.kind === 'channel'
     ? item.origin.platform === 'qq-official' ? 'QQ'
       : item.origin.platform === 'onebot-v11' ? 'QQ · OneBot'
@@ -53,8 +60,9 @@ export function createTurnsUI({ state, json, storage, onError, onHistory, onStat
   function renderQueue() {
     const turns = history?.turns || [], queued = turns.filter(item => item.status === 'queued');
     state.queuedCount = queued.length; state.queuePaused = Boolean(history?.queue_paused); state.submitUnknown = Boolean(pending && pending.phase !== 'submitting');
-    ui['turn-queue'].hidden = !queued.length && !history?.active && !pending && !state.queuePaused;
-    ui['turn-queue-label'].textContent = state.queuePaused ? queued.length ? `已暂停 · ${queued.length} 条等待继续` : '聊天已暂停，恢复后可发送新消息' : queued.length ? `${queued.length} 条等待发送` : history?.active ? '正在回复，你可以继续输入' : pending ? '上一条提交需要确认' : '消息队列';
+    ui['turn-queue'].hidden = !queued.length && !pending && !state.queuePaused && !history?.recovery && ui['turn-queue-error'].hidden;
+    ui['turn-refresh'].hidden = !pending && ui['turn-queue-error'].hidden;
+    ui['turn-queue-label'].textContent = state.queuePaused ? queued.length ? `已暂停 · ${queued.length} 条等待继续` : '会话已暂停' : queued.length ? `${queued.length} 条等待发送` : history?.active ? '正在回复，你可以继续输入' : pending ? '上一条提交需要确认' : '消息队列';
     const list = ui['turn-queue-list'], seen = new Set();
     let cursor = 0;
     for (const item of queued) {
