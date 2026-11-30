@@ -436,7 +436,11 @@ func (s *Server) agentForTurn(sess *probe.Session, inputs []string, sessionID st
 		c.Tools = filtered
 	}
 	for _, tool := range c.Tools {
-		if tool.Name == "workspace_shell" {
+		if tool.Name == "workspace_list" && s.config.DesktopLocal {
+			prompt.Add("local-workspace", 59, "\nThis is the user's desktop Core. Use the workspace tools for its approved local folder without pairing another device. The workspace parameter 'server' names that folder for protocol compatibility. Check workspace_env before promising shell execution. Use the available local web tools for requests through this computer's network.\n")
+			break
+		}
+		if tool.Name == "workspace_shell" && !s.config.DesktopLocal {
 			prompt.Add("server-workspace", 59, "\nFor tasks on the CA server, use the server workspace tools directly. `workspace_shell` runs in that workspace and does not require a paired computer. Use read-only for inspection and workspace-write for changes. The app will ask the user to approve the exact command and resumes this run after the decision. Use `workspace_share` for a file the user wants to download. Local-device tools are for tasks on a paired computer.\n")
 			break
 		}

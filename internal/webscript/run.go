@@ -121,6 +121,12 @@ func NewRuntime() *Runtime {
 	return &Runtime{pages: new(webtools.ObservationStore), ops: newOperationStore(now), now: now, downloadSlots: make(chan struct{}, 2)}
 }
 
+func NewPersistentRuntime(receipts string) *Runtime {
+	runtime := NewRuntime()
+	runtime.ops.receipts = receipts
+	return runtime
+}
+
 // Close joins operations before the owning plugin closes its workspace.
 func (r *Runtime) Close() {
 	if r != nil {
@@ -143,10 +149,11 @@ func Shared() *Runtime {
 // Environment is one call's view of the host: where pages come from, where exports
 // go, whose conversation this is, and what it may spend.
 type Environment struct {
-	Runtime *Runtime
-	Source  WebSource
-	Files   *WorkspaceFS
-	Pages   *webtools.ObservationStore
+	Runtime         *Runtime
+	Source          WebSource
+	Files           *WorkspaceFS
+	Pages           *webtools.ObservationStore
+	ExecutionTarget string
 	// Session scopes page handles and operations to one conversation.
 	Session string
 	// HostOperationID is the harness's durable identity for this tool call. When it
@@ -230,7 +237,13 @@ func (e *Environment) runPlan(ctx context.Context, request Request, limits Limit
 		operationID = "ws_" + hex.EncodeToString(random[:])
 	}
 	lookupOnly := request.OperationID != "" && e.HostOperationID != "" && request.OperationID != e.HostOperationID
-	if existing, created := runtime.ops.create(operationID, e.Session, digest, len(request.Steps), lookupOnly); !created {
+	existing, created, err := runtime.ops.create(operationID, e.Session, digest, len(request.Steps), lookupOnly)
+	if err != nil {
+		out := e.refuse(request.Target, failure(StageOperation, CodeOutcomeUnknown, "could not verify or save the web operation receipt"))
+		out.OperationID = operationID
+		return out, nil
+	}
+	if !created {
 		if existing == nil {
 			if lookupOnly {
 				return e.refuse(request.Target, failure(StageOperation, CodeOperationUnknown, "original operation is unavailable; check the host record before submitting new work")), nil
@@ -265,7 +278,9 @@ func (e *Environment) runPlan(ctx context.Context, request Request, limits Limit
 			return out, nil
 		}
 		out := existing.view(true)
-		out.Next = "this operation already finished; its result is repeated here. Do not run the same plan again on the strength of a disconnect alone."
+		if existing.status != StatusOutcomeUnknown {
+			out.Next = "this operation already finished; its result is repeated here. Do not run the same plan again on the strength of a disconnect alone."
+		}
 		return out, nil
 	}
 

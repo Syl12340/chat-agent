@@ -26,6 +26,8 @@ var probePrograms = []string{
 
 // environmentDescription is what the model reads before deciding how to work.
 type environmentDescription struct {
+	ExecutionTarget      string            `json:"execution_target"`
+	BrowserConfigured    bool              `json:"browser_configured"`
 	Available            bool              `json:"shell_available"`
 	TaskCgroupConfigured bool              `json:"task_cgroup_configured"`
 	OS                   string            `json:"os"`
@@ -50,17 +52,19 @@ type environmentDescription struct {
 // model has to interpret from a shell error.
 func (p *Plugin) environment(ctx context.Context, raw json.RawMessage) (pluginapi.Result, error) {
 	description := environmentDescription{
-		OS:           runtime.GOOS,
-		Arch:         runtime.GOARCH,
-		Programs:     map[string]string{},
-		Limits:       map[string]string{},
-		WorkspaceRel: ".",
+		ExecutionTarget:   p.executionTarget(),
+		BrowserConfigured: p.web.BrowserEnabled(),
+		OS:                runtime.GOOS,
+		Arch:              runtime.GOARCH,
+		Programs:          map[string]string{},
+		Limits:            map[string]string{},
+		WorkspaceRel:      ".",
 	}
 	description.Workdir = "."
 	description.Available = sandboxReady()
 	description.TaskCgroupConfigured = description.Available && os.Getenv("CHAT_SHELL_CGROUP_ROOT") != ""
 	description.Network = "unavailable: no confined shell is enabled here"
-	description.Filesystem = "unavailable"
+	description.Filesystem = "approved workspace via scoped file tools"
 	if description.Available {
 		description.Shell = shellExecutable
 		description.Home = "private to each execution"
@@ -101,7 +105,7 @@ func (p *Plugin) environment(ctx context.Context, raw json.RawMessage) (pluginap
 		description.Notes = append(description.Notes, "filesystem confinement is unavailable: "+description.Sandbox.Reason)
 	}
 	if len(description.Missing) > 0 {
-		description.Notes = append(description.Notes, "programs listed in missing_programs are not installed; do not assume they exist")
+		description.Notes = append(description.Notes, "programs in missing_programs are not available to the confined runner")
 	}
 	return encoded(description)
 }

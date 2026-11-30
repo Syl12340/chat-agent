@@ -137,6 +137,37 @@ func TestInterruptedCallReportsOutcomeUnknown(t *testing.T) {
 	}
 }
 
+func TestOperationReceiptSurvivesRuntimeReplacement(t *testing.T) {
+	env, _, _ := newEnv(t)
+	dir := t.TempDir()
+	env.Runtime = NewPersistentRuntime(dir)
+	env.HostOperationID = "receipt-original"
+	request := Request{Steps: []Step{{Op: OpPageOpen, URL: homeURL, As: "home"}}}
+	first := runRequest(t, env, request)
+	if !first.OK || len(first.Sources) != 1 {
+		t.Fatalf("initial web operation: %+v", first)
+	}
+	env.Runtime.Close()
+	env.Runtime = NewPersistentRuntime(dir)
+	status := runRequest(t, env, Request{Action: ActionStatus, OperationID: first.OperationID})
+	if !status.OK || status.Status != StatusSucceeded || len(status.Sources) != 1 {
+		t.Fatalf("terminal receipt lost after replacing the runtime: %+v", status)
+	}
+	entry := &operation{id: "receipt-uncertain", session: env.Session, digest: request.digest(), started: time.Now(), stepCount: 1}
+	if err := env.Runtime.ops.prepareReceipt(entry); err != nil {
+		t.Fatal(err)
+	}
+	status = runRequest(t, env, Request{Action: ActionStatus, OperationID: entry.id})
+	if status.Status != StatusOutcomeUnknown {
+		t.Fatalf("interrupted receipt should remain uncertain: %+v", status)
+	}
+	env.Session = "some-other-conversation"
+	status = runRequest(t, env, Request{Action: ActionStatus, OperationID: first.OperationID})
+	if status.OK || len(status.Sources) != 0 {
+		t.Fatalf("web receipt leaked across conversations: %+v", status)
+	}
+}
+
 // The page store is what makes a continuation cheap, so it is bounded on purpose: the
 // oldest handle of a conversation is dropped and the error says to open again.
 func TestPageStoreDropsTheOldestHandle(t *testing.T) {

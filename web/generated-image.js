@@ -21,15 +21,24 @@ export function watchImageJob(log, data, request, onImage) {
   log.imageJob = initial.job_id;
   const cancel = document.createElement('button');
   cancel.type = 'button'; cancel.textContent = '取消图像作业';
-  log.output.after(cancel);
+  const check = document.createElement('button');
+  check.type = 'button'; check.textContent = '查询原图像作业';
+  log.output.after(cancel, check);
   const render = job => {
     const status = jobStates[job.status] || '结果待核对';
-    log.summary.textContent = '生成图像 · ' + status + ' · 本地渲染器';
+    log.heading.textContent = '生成图像 · ' + status;
     log.output.textContent = job.detail || status + ' · ' + job.job_id;
     cancel.hidden = job.status !== 'running';
+    check.hidden = job.status !== 'unknown';
     if (job.image_id) onImage({...data, output:JSON.stringify(job)});
     return job.status === 'running' || job.status === 'cancel_requested';
   };
+  check.addEventListener('click', async () => {
+    check.disabled = true;
+    clearTimeout(timer);
+    try { await poll(); }
+    finally { check.disabled = false; }
+  });
   let timer, canceling = false;
   const poll = async () => {
     if (!log.node.isConnected) return;

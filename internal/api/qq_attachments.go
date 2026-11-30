@@ -76,6 +76,8 @@ func qqReadableDocument(item channel.Attachment) string {
 			name += ".csv"
 		case "application/json":
 			name += ".json"
+		case "application/pdf":
+			name += ".pdf"
 		case "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
 			name += ".docx"
 		case "application/vnd.openxmlformats-officedocument.presentationml.presentation":
@@ -83,7 +85,7 @@ func qqReadableDocument(item channel.Attachment) string {
 		}
 	}
 	switch strings.ToLower(path.Ext(name)) {
-	case ".txt", ".md", ".markdown", ".csv", ".json", ".log", ".docx", ".pptx", ".html", ".htm":
+	case ".txt", ".md", ".markdown", ".csv", ".json", ".log", ".docx", ".pptx", ".pdf", ".html", ".htm":
 		return name
 	}
 	return ""

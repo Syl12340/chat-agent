@@ -322,6 +322,13 @@ func (q *qqOfficialIntegration) dispatch() {
 			if err != nil || !ok {
 				break
 			}
+			if record.Proactive && !q.proactiveDeliveryCurrent(record, time.Now()) {
+				if err := q.store.SetOutboxState(record.DeliveryID, "failed"); err != nil {
+					log.Printf("QQ official stale proactive delivery could not be settled")
+					break
+				}
+				continue
+			}
 			_, err = q.adapter.Send(q.ctx, channelstore.Delivery{ID: record.DeliveryID, AccountID: record.AccountID, ConversationKind: record.Conversation, TargetID: record.TargetID, ReplyTo: record.ReplyTo, Text: record.Text, Proactive: record.Proactive})
 			state := "sent"
 			if err != nil {
@@ -336,6 +343,35 @@ func (q *qqOfficialIntegration) dispatch() {
 			}
 		}
 	}
+}
+
+// A deferred proactive item belongs to the exact approved private mapping and
+// conversational moment in which it was generated. Check again before sending.
+func (q *qqOfficialIntegration) proactiveDeliveryCurrent(record channelstore.OutboxRecord, now time.Time) bool {
+	if record.Conversation != "private" || now.Sub(record.CreatedAt) >= 2*time.Hour {
+		return false
+	}
+	mapping, ok := q.store.MappingForSession(record.SessionID)
+	if !ok || mapping.Key.Platform != record.Platform || mapping.Key.AccountID != record.AccountID ||
+		mapping.Key.ConversationKind != "private" || mapping.Key.ConversationID != record.TargetID {
+		return false
+	}
+	if q.server.identities == nil {
+		return false
+	}
+	if identity, active := q.server.identities.Resolve(record.Platform, record.AccountID, record.TargetID); !active || identity.PrincipalID != ownerPrincipalID {
+		return false
+	}
+	turns, _, err := q.server.turns.List(record.SessionID)
+	if err != nil {
+		return false
+	}
+	for _, turn := range turns {
+		if turn.Status != "withdrawn" && turn.CreatedAt.After(record.CreatedAt) {
+			return false
+		}
+	}
+	return true
 }
 
 func (q *qqOfficialIntegration) Close(ctx context.Context) error {

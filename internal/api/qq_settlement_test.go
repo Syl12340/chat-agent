@@ -112,6 +112,29 @@ func TestQQSameEventDifferentPayloadIsRefused(t *testing.T) {
 	}
 }
 
+func TestQQQueuedCareStopsAfterNewInput(t *testing.T) {
+	s := qqTestServer(t)
+	q, _ := qqTestIntegration(t, s)
+	source := qqEnvelope("evt-care", "晚些再聊", "care-fixture")
+	mapping, _, err := q.ensureSession(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := channel.OutboxRecord{
+		SessionID: mapping.SessionID, Platform: source.Platform, AccountID: source.AccountID,
+		Conversation: "private", TargetID: source.Sender.ID, Proactive: true, CreatedAt: time.Now().Add(-time.Second),
+	}
+	if !q.proactiveDeliveryCurrent(record, time.Now()) {
+		t.Fatal("fresh follow-up for the approved owner should be deliverable")
+	}
+	if _, _, err := s.turns.Enqueue(mapping.SessionID, "owner-input", "我已经回来了", "auto"); err != nil {
+		t.Fatal(err)
+	}
+	if q.proactiveDeliveryCurrent(record, time.Now()) {
+		t.Fatal("the queued proactive reply is stale after newer user input")
+	}
+}
+
 // The acceptance case: unbinding stops delivery. The gate that decides whether a
 // private message is allowed through is identity resolution, so revoking the
 // identity must make the sender a stranger again - and a stranger never reaches a
@@ -139,4 +162,3 @@ func TestQQRevokedIdentityNoLongerAdmitsMessages(t *testing.T) {
 		t.Fatalf("a revoked sender must not be admitted again: bound=%v err=%v", bound, err)
 	}
 }
-

@@ -81,7 +81,9 @@ func (c *runner) run(request Request) Envelope {
 				c.firstFailure = bad
 			}
 			c.stepsDone = index + 1
-			c.env.runtime().ops.progress(c.envelope.OperationID, c.stepsDone)
+			if out := c.checkpoint(); out != nil {
+				return *out
+			}
 			if !request.ContinueOnError {
 				return c.partial(bad)
 			}
@@ -94,7 +96,9 @@ func (c *runner) run(request Request) Envelope {
 		c.envelope.ResultOrder = append(c.envelope.ResultOrder, name)
 		c.stepsDone = index + 1
 		c.completed++
-		c.env.runtime().ops.progress(c.envelope.OperationID, c.stepsDone)
+		if out := c.checkpoint(); out != nil {
+			return *out
+		}
 	}
 	if c.firstFailure != nil {
 		// The plan finished its steps but not all of them worked. Calling that a
@@ -102,6 +106,16 @@ func (c *runner) run(request Request) Envelope {
 		return c.partial(c.firstFailure)
 	}
 	return c.finish()
+}
+
+func (c *runner) checkpoint() *Envelope {
+	err := c.env.runtime().ops.progress(c.envelope.OperationID, c.stepsDone, c.artifacts)
+	if err == nil {
+		return nil
+	}
+	out := c.partial(failure(StageOperation, CodeOutcomeUnknown, "could not save the step receipt; later steps were stopped"))
+	out.Status = StatusOutcomeUnknown
+	return &out
 }
 
 // recordStepError notes which step failed without giving it a result it never
@@ -388,6 +402,7 @@ func (c *runner) webInfo() *value {
 	return &value{kind: kindObject, data: map[string]any{
 		"protocol":         Protocol,
 		"target":           TargetStatic,
+		"execution_target": c.env.ExecutionTarget,
 		"search_available": searchable,
 		"backends": []any{
 			map[string]any{

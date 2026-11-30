@@ -109,7 +109,7 @@ func (e *Environment) answerStatus(request Request) Envelope {
 		return out
 	}
 	runtime := e.runtime()
-	entry, ok := runtime.ops.get(request.OperationID)
+	entry, ok := runtime.ops.get(request.OperationID, e.Session)
 	if !ok || entry.session != e.Session {
 		out.Status = StatusFailed
 		out.Failure = &Failure{Stage: StageOperation, Code: CodeOperationUnknown, Message: "that operation is not known in this conversation; it may have expired, or it belongs to another conversation"}
@@ -120,8 +120,11 @@ func (e *Environment) answerStatus(request Request) Envelope {
 	out.Action = ActionStatus
 	out.Untrusted = true
 	out.OperationID = entry.id
-	if entry.status != StatusRunning && entry.envelope != nil {
+	if entry.status != StatusRunning && entry.status != StatusOutcomeUnknown && entry.envelope != nil {
 		out.Next = "this is the recorded result of that operation; it is not a new run"
+		if entry.restored {
+			out.Next += "; any old page references may need to be opened again from their source URLs"
+		}
 	}
 	return out
 }
@@ -138,7 +141,7 @@ func (e *Environment) answerCancel(request Request) Envelope {
 		return out
 	}
 	runtime := e.runtime()
-	entry, ok := runtime.ops.get(request.OperationID)
+	entry, ok := runtime.ops.get(request.OperationID, e.Session)
 	if !ok || entry.session != e.Session {
 		out.Status = StatusFailed
 		out.Failure = &Failure{Stage: StageOperation, Code: CodeOperationUnknown, Message: "that operation is not known in this conversation"}
@@ -152,7 +155,9 @@ func (e *Environment) answerCancel(request Request) Envelope {
 		out = entry.view(true)
 		out.Action = ActionCancel
 		out.OperationID = entry.id
-		out.Next = "that operation had already finished; its recorded result is repeated here"
+		if entry.status != StatusOutcomeUnknown {
+			out.Next = "that operation had already finished; its recorded result is repeated here"
+		}
 		return out
 	}
 	out.Status = StatusRunning

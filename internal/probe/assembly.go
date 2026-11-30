@@ -79,7 +79,14 @@ func (a *Agent) assemble(ctx context.Context, step StepContext) (PromptAssembly,
 	if state.HistoryFloor < 0 || state.HistoryFloor > len(a.session.Messages()) || len(state.Reference) > 24<<10 {
 		return PromptAssembly{}, errors.New("invalid step reference or history boundary")
 	}
-	set, err := a.registry.Resolve(ctx, step)
+	a.usedMu.Lock()
+	requested := append([]string(nil), a.requestedTools...)
+	a.usedMu.Unlock()
+	set, err := a.registry.resolve(ctx, step, requested, func(names []string) {
+		a.usedMu.Lock()
+		defer a.usedMu.Unlock()
+		a.requestedTools = names
+	})
 	if err != nil {
 		return PromptAssembly{}, err
 	}

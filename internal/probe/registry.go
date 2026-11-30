@@ -92,6 +92,8 @@ const MaxTools = 48
 // available tools is reported on the ToolSet instead.
 var ErrTooManyTools = errors.New("too many tools")
 
+const requestToolsName = "request_tools"
+
 func NewToolRegistry(definitions []Tool) (*ToolRegistry, error) {
 	r := &ToolRegistry{}
 	names := map[string]bool{}
@@ -105,7 +107,7 @@ func NewToolRegistry(definitions []Tool) (*ToolRegistry, error) {
 		if !tool.Risk.Valid() {
 			return nil, fmt.Errorf("tool %s has an unknown risk level %q", tool.Name, tool.Risk)
 		}
-		if tool.Name == "" || tool.Execute == nil || tool.Timeout < 0 || names[tool.Name] || tool.Receipt != ReceiptNone && tool.Receipt != ReceiptAtomic {
+		if tool.Name == "" || tool.Name == requestToolsName || tool.Execute == nil || tool.Timeout < 0 || names[tool.Name] || tool.Receipt != ReceiptNone && tool.Receipt != ReceiptAtomic {
 			return nil, errors.New("invalid or duplicate tool definition")
 		}
 		schema, err := parseParameterSchema(tool.Parameters)
@@ -127,6 +129,10 @@ func NewToolRegistry(definitions []Tool) (*ToolRegistry, error) {
 }
 
 func (r *ToolRegistry) Resolve(ctx context.Context, step StepContext) (*ToolSet, error) {
+	return r.resolve(ctx, step, nil, nil)
+}
+
+func (r *ToolRegistry) resolve(ctx context.Context, step StepContext, requested []string, request func([]string)) (*ToolSet, error) {
 	set := &ToolSet{step: step, byName: map[string]registeredTool{}}
 	if !step.ToolsAllowed {
 		return set, ctx.Err()
@@ -153,21 +159,24 @@ func (r *ToolRegistry) Resolve(ctx context.Context, step StepContext) (*ToolSet,
 	// recorded and reported, because a capability that quietly disappears is
 	// indistinguishable to the model from one that was never installed.
 	if len(admitted) > MaxTools {
-		used := make(map[string]bool, len(step.UsedTools))
-		for _, name := range step.UsedTools {
-			used[name] = true
+		limit := MaxTools
+		if request != nil && !step.Proactive {
+			limit--
 		}
-		keep := make(map[string]bool, MaxTools)
+		eligible := make(map[string]bool, len(admitted))
 		for _, tool := range admitted {
-			if len(keep) >= MaxTools {
-				break
-			}
-			if used[tool.definition.Name] {
-				keep[tool.definition.Name] = true
+			eligible[tool.definition.Name] = true
+		}
+		keep := make(map[string]bool, limit)
+		for _, names := range [][]string{requested, step.UsedTools} {
+			for _, name := range names {
+				if eligible[name] && len(keep) < limit {
+					keep[name] = true
+				}
 			}
 		}
 		for _, tool := range admitted {
-			if len(keep) >= MaxTools {
+			if len(keep) >= limit {
 				break
 			}
 			keep[tool.definition.Name] = true
@@ -180,6 +189,13 @@ func (r *ToolRegistry) Resolve(ctx context.Context, step StepContext) (*ToolSet,
 			}
 			set.deferred = append(set.deferred, tool.definition.Name)
 		}
+		if limit < MaxTools {
+			discovery, err := toolRequest(set.deferred, request)
+			if err != nil {
+				return nil, err
+			}
+			kept = append(kept, discovery)
+		}
 		admitted = kept
 	}
 	set.ordered = admitted
@@ -187,6 +203,42 @@ func (r *ToolRegistry) Resolve(ctx context.Context, step StepContext) (*ToolSet,
 		set.byName[tool.definition.Name] = tool
 	}
 	return set, nil
+}
+
+func toolRequest(deferred []string, request func([]string)) (registeredTool, error) {
+	raw := json.RawMessage(`{"type":"object","properties":{"names":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":6}},"required":["names"],"additionalProperties":false}`)
+	schema, err := parseParameterSchema(raw)
+	if err != nil {
+		return registeredTool{}, err
+	}
+	allowed := make(map[string]bool, len(deferred))
+	for _, name := range deferred {
+		allowed[name] = true
+	}
+	return registeredTool{schema: schema, definition: Tool{
+		Name: requestToolsName, Description: "Request up to six currently available tools omitted from this step because of the tool budget.",
+		Parameters: raw, Receipt: ReceiptNone,
+		Execute: func(ctx context.Context, input json.RawMessage) (ToolResult, error) {
+			var args struct {
+				Names []string `json:"names"`
+			}
+			if err := json.Unmarshal(input, &args); err != nil {
+				return ToolResult{}, err
+			}
+			seen := map[string]bool{}
+			for _, name := range args.Names {
+				if !allowed[name] || seen[name] {
+					return ToolResult{}, errors.New("request distinct tools from the current deferred list")
+				}
+				seen[name] = true
+			}
+			if err := ctx.Err(); err != nil {
+				return ToolResult{}, err
+			}
+			request(args.Names)
+			return ToolResult{Output: "Requested for the next step, subject to its normal checks: " + strings.Join(args.Names, ", ")}, nil
+		},
+	}}, nil
 }
 
 // Deferred names the available tools this step could not offer, in catalog order.
@@ -221,7 +273,12 @@ func (s *ToolSet) guidance() string {
 	if len(s.deferred) > 0 {
 		// Naming them is the point: the model should read this as "not this turn"
 		// and say so, not conclude the deployment has no such capability.
-		fmt.Fprintf(&b, "\nInstalled but not offered in this turn because the tool budget is full: %s. They are not callable now; ask the person to narrow the task rather than claiming the capability is unavailable.\n", strings.Join(s.deferred, ", "))
+		fmt.Fprintf(&b, "\nAvailable but not offered in this turn's current step because of the tool budget: %s. ", strings.Join(s.deferred, ", "))
+		if _, ok := s.byName[requestToolsName]; ok {
+			b.WriteString("Use request_tools for the needed names; call them only after the host offers them on a later step.\n")
+		} else {
+			b.WriteString("Ask the person to narrow the task if a deferred tool is essential.\n")
+		}
 	}
 	return b.String()
 }

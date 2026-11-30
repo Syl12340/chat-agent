@@ -59,6 +59,10 @@ func TestQQSharesAppTranscriptAndLoadsAttachments(t *testing.T) {
 			}
 			return
 		}
+		if r.URL.Path == "/paper" {
+			_, _ = w.Write([]byte("%PDF-1.4\n/Type /Page\n1 0 obj\n<< /Length 26 >>\nstream\nBT (QQ PDF evidence) Tj ET\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n"))
+			return
+		}
 		_, _ = w.Write([]byte("QQ attachment marker"))
 	}))
 	t.Cleanup(cdn.Close)
@@ -77,9 +81,11 @@ func TestQQSharesAppTranscriptAndLoadsAttachments(t *testing.T) {
 	content, images := q.prepareAttachments(context.Background(), "companion", appID, "看看", []channel.Attachment{
 		{URL: cdn.URL + "/sticker", ContentType: "file", Filename: "sticker.gif"},
 		{URL: cdn.URL + "/text", ContentType: "text/plain", Filename: "notes.txt"},
-		{URL: cdn.URL + "/unsupported", Filename: "notes.pdf"},
+		{URL: cdn.URL + "/paper", ContentType: "application/pdf", Filename: "notes.pdf"},
+		{URL: cdn.URL + "/unsupported", Filename: "notes.bin"},
 	}, true)
-	if len(images) != 1 || images[0].MIMEType != "image/png" || !strings.Contains(content, "QQ attachment marker") || !strings.Contains(content, "当前无法读取此格式的正文") {
+	if len(images) != 1 || images[0].MIMEType != "image/png" || !strings.Contains(content, "QQ attachment marker") ||
+		!strings.Contains(content, "QQ PDF evidence") || !strings.Contains(content, "当前无法读取此格式的正文") {
 		t.Fatalf("unexpected QQ attachments: %d images, %s", len(images), content)
 	}
 }

@@ -50,12 +50,13 @@ var widerModes = map[string][]string{
 const writeLimit = 256 << 10
 
 type Plugin struct {
-	path       string
-	root       *os.Root
-	actions    map[string][]string
-	writeMu    sync.Mutex
-	jobs       shellJobs
-	webRuntime *webscript.Runtime
+	path         string
+	root         *os.Root
+	actions      map[string][]string
+	writeMu      sync.Mutex
+	jobs         shellJobs
+	webRuntime   *webscript.Runtime
+	desktopLocal bool
 	// web is the host's egress client. Download needs it because the confined
 	// shell has no sockets; without a client the tool stays absent rather than
 	// falling back to an unchecked fetch.
@@ -65,6 +66,15 @@ type Plugin struct {
 // SetWeb lets the host hand over its egress client. It is optional: a deployment
 // without web access simply does not offer workspace_download.
 func (p *Plugin) SetWeb(client *webtools.Client) { p.web = client }
+
+func (p *Plugin) SetDesktopLocal(local bool) { p.desktopLocal = local }
+
+func (p *Plugin) executionTarget() string {
+	if p.desktopLocal {
+		return "desktop-local"
+	}
+	return "server"
+}
 
 func New(path, dataDir, actionsJSON string) (*Plugin, error) {
 	if !filepath.IsAbs(path) {
@@ -100,7 +110,7 @@ func New(path, dataDir, actionsJSON string) (*Plugin, error) {
 			}
 		}
 	}
-	return &Plugin{path: resolved, actions: actions, jobs: shellJobs{dir: filepath.Join(data, "shell-operations")}, webRuntime: webscript.NewRuntime()}, nil
+	return &Plugin{path: resolved, actions: actions, jobs: shellJobs{dir: filepath.Join(data, "shell-operations")}, webRuntime: webscript.NewPersistentRuntime(filepath.Join(data, "runtime"))}, nil
 }
 
 func under(base, path string) bool {
@@ -840,6 +850,7 @@ func (p *Plugin) webScript(ctx context.Context, raw json.RawMessage) (pluginapi.
 		Runtime:         p.webRuntime,
 		Pages:           p.web.Observations(),
 		Source:          p.web,
+		ExecutionTarget: p.executionTarget(),
 		Files:           webscript.NewWorkspaceFS(p.root, allowedPath, &p.writeMu),
 		Session:         probe.ToolSessionID(ctx),
 		HostOperationID: probe.ToolOperationID(ctx),

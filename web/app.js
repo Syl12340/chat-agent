@@ -523,18 +523,25 @@ async function copyText(text, button) {
   } catch { notice('暂时无法复制，请长按或选中文字复制。'); }
 }
 
-function card(role, text = '', key = '', images = [], context = null, container = ui.messages) {
+const historyCards = new WeakMap();
+
+function reconcileChildren(parent, desired) {
+  const keep = new Set(desired);
+  for (const node of [...parent.childNodes]) if (!keep.has(node)) node.remove();
+  let cursor = parent.firstChild;
+  for (const node of desired) {
+    if (node === cursor) cursor = cursor.nextSibling;
+    else parent.insertBefore(node, cursor);
+  }
+}
+
+function card(role, key) {
   ui.welcome.hidden = true;
   const article = document.createElement('article'); article.className = `message ${role}`; article.dataset.role = role;
   if (key) article.dataset.messageId = key;
-  if (context?.messageID) article.dataset.sourceMessageId = context.messageID;
   const avatar = document.createElement('div'); avatar.className = 'message-avatar'; avatar.textContent = 'P'; avatar.setAttribute('aria-hidden', 'true');
   const content = document.createElement('div'); content.className = 'message-content';
-  const label = document.createElement('span'); label.className = 'message-role'; const proactive = context?.origin === 'proactive'; if (proactive) article.classList.add('message-proactive');
-  // A stopped answer kept its text; say so, or the person cannot tell it was cut
-  // off rather than finished in a short sentence.
-  const interrupted = context?.interrupted === true; if (interrupted) article.classList.add('message-interrupted');
-  label.textContent = proactive ? roleName() + ' · 主动关心' : roleName(); if (interrupted) label.textContent += ' · 已停止';
+  const label = document.createElement('span'); label.className = 'message-role';
   // Tools, thinking and prose share one column so they stay in the order they
   // happened. Two containers meant a turn read as "one folded pile of calls, then
   // a paragraph", which loses where the work sat relative to the answer.
@@ -544,7 +551,6 @@ function card(role, text = '', key = '', images = [], context = null, container 
   const body = flow;
   const status = document.createElement('div'); status.className = 'message-status';
   const attachments=document.createElement('div'); attachments.className='message-attachments';
-  chatInput.renderImages(attachments,images);
   const actions=document.createElement('div'); actions.className='message-actions';
   const copy=document.createElement('button'); copy.type='button'; copy.className='message-copy'; copy.textContent='复制'; copy.setAttribute('aria-label','复制这条回答');
   // Attachments trail the flow: pictures a turn produced are its results, so they
@@ -572,12 +578,41 @@ function card(role, text = '', key = '', images = [], context = null, container 
   }
   if (!label.parentNode) content.append(label);
   content.append(flow, attachments, status); if(role==='assistant'){actions.append(copy);content.append(actions);}
-  article.append(avatar, content); container.append(article);
-  const result = { node: article, flow, body: flow, logs: flow, status, attachments, tools: new Map(), text: '',
+  article.append(avatar, content);
+  const segments = new Map();
+  const result = { node: article, flow, body: flow, status, attachments, tools: new Map(), text: '',
     startedAt: Date.now(), currentTool: '',
+    begin(text, images, context) {
+      this.flowItems = [];
+      this.pendingTools = new Map();
+      this.segmentKeys = new Set();
+      this.text = role === 'user' ? text : '';
+      this.currentTool = '';
+      const folded = foldedTurnProcesses.has(key);
+      const proactive = context?.origin === 'proactive', interrupted = context?.interrupted === true;
+      article.className = [`message ${role}`, folded && 'turn-process-folded', proactive && 'message-proactive', interrupted && 'message-interrupted'].filter(Boolean).join(' ');
+      if (context?.messageID) article.dataset.sourceMessageId = context.messageID;
+      else delete article.dataset.sourceMessageId;
+      label.textContent = roleName() + (proactive ? ' · 主动关心' : '') + (interrupted ? ' · 已停止' : '');
+      status.textContent = '';
+      const imageKey = JSON.stringify(images);
+      if (this.imageKey !== imageKey) { this.imageKey = imageKey; chatInput.renderImages(attachments, images); }
+      if (role === 'user' && this.renderedText !== text) {
+        this.renderedText = text;
+        renderUserContent(body, text);
+      }
+    },
     appendSegment(value,source) {
       this.text=[this.text,value].filter(Boolean).join('\n\n');
       copy.disabled=!this.text;
+      const id = source.messageID || String(source.messageIndex);
+      const revision = JSON.stringify([value, source, state.replyRhythm]);
+      this.segmentKeys.add(id);
+      const previous = segments.get(id);
+      if (previous?.revision === revision) {
+        this.flowItems.push(...previous.nodes);
+        return;
+      }
       const budget=richText.createBudget();
       let cached=null, ordinal=0;
       if(source.messageIndex>=0){
@@ -598,24 +633,31 @@ function card(role, text = '', key = '', images = [], context = null, container 
         return node;
       };
       const pieces = source.segmented && state.replyRhythm !== 'single' ? splitReply(value) : [value];
-      for (const piece of pieces) {
+      const nodes = pieces.map(piece => {
         const bubble = document.createElement('div'); bubble.className = pieces.length > 1 ? 'reply-bubble reply-conversational' : 'reply-bubble';
-        bubble.append(interactiveUI.renderMessage(piece,source,renderPart)); body.append(bubble);
-      }
+        bubble.append(interactiveUI.renderMessage(piece,source,renderPart));
+        return bubble;
+      });
+      segments.set(id, {revision, nodes});
+      this.flowItems.push(...nodes);
     },
-    setText(value,source=context) {
-      this.text=''; body.replaceChildren();
-      if (role==='user') { this.text=value; renderUserContent(body,value); }
-      // An assistant message that only carries tool calls has no prose; a bubble
-      // for it used to be invisible as the body's only child, but in the shared
-      // flow it would draw an empty bordered box above the first tool row.
-      else if (value) this.appendSegment(value,source || {role:state.roleID,session:state.current,messageIndex:-1,sha256:'',eligible:false,floor:uiFloor});
+    finish() {
+      if (role !== 'assistant') return;
+      for (const id of segments.keys()) if (!this.segmentKeys.has(id)) segments.delete(id);
+      for (const id of this.tools.keys()) if (!this.pendingTools.has(id)) this.tools.delete(id);
+      const nodes = this.flowItems.map(item => {
+        if (typeof item !== 'string') return item;
+        const call = this.pendingTools.get(item);
+        return toolLog(this, call.data, call.pending);
+      });
+      reconcileChildren(flow, nodes);
+      copy.disabled = !this.text;
+      if (article.classList.contains('pending')) status.textContent = stepLabel(this);
     }
   };
   copy.addEventListener('click',()=>copyText(result.text,copy));
-  copy.disabled=!text;
-  const original=result.setText; result.setText=function(value){original.call(this,value);copy.disabled=!value;};
-  result.setText(text); liveMessages.add(result); return result;
+  historyCards.set(article, result);
+  return result;
 }
 
 function renderUserContent(body,text) {
@@ -626,6 +668,7 @@ function renderUserContent(body,text) {
   if (response.component_type==='quiz.single_choice' && typeof response.answer?.option_id==='string') summary.textContent=`互动答案 · 选择 ${response.answer.option_id}`;
   else if (Array.isArray(response.answer?.fields) && response.answer.fields.every(f=>typeof f.id==='string' && typeof f.value==='string')) summary.textContent=`互动答案 · ${response.answer.fields.map(f=>`${f.id}：${f.value}`).join(' / ')}`;
   else {body.textContent=text;return;}
+  body.replaceChildren();
   const details=document.createElement('details'), label=document.createElement('summary'), source=document.createElement('pre');
   label.textContent='查看原始答案'; source.textContent=text; details.append(label,source); body.append(summary,details);
 }
@@ -661,14 +704,14 @@ function stepLabel(message) {
 // into one folded group before the answer erased that order: a turn that read a
 // clock, then wrote two paragraphs, then searched, read as "three calls, some
 // prose". Twenty calls now mean twenty 24px rows, which is what the turn did.
-function placeToolRow(message, node) {
-  (message.flow || message.logs).append(node);
+function queueHistoryTool(message, data, pending = false) {
+  if (!message.pendingTools.has(data.id)) message.flowItems.push(data.id);
+  message.pendingTools.set(data.id, {data, pending});
 }
 
 function toolLog(message, data, pending = false) {
   // The turn is alive as long as a tool is being added or resolved.
-  message.currentTool = pending ? (data.name || '') : '';
-  if (message.node.classList.contains('pending')) message.status.textContent = stepLabel(message);
+  if (pending) message.currentTool = data.name || '';
   let log = message.tools.get(data.id);
   if (!log) {
     const details = document.createElement('details'); details.className = 'tool-log';
@@ -686,10 +729,12 @@ function toolLog(message, data, pending = false) {
     const body = document.createElement('div'); body.className = 'tool-body';
     body.append(args, presentation, output);
     details.append(summary, body);
-    placeToolRow(message, details);
     log = { summary, heading, meta, args, presentation, output, body, node: details };
     message.tools.set(data.id, log);
   }
+  const fingerprint = JSON.stringify([data, pending]);
+  if (log.fingerprint === fingerprint) return log.node;
+  log.fingerprint = fingerprint;
   const view = describeTool(data, pending);
   log.node.dataset.kind = data.view?.kind || 'other';
   log.node.dataset.card = data.view?.card || 'generic';
@@ -739,6 +784,7 @@ function toolLog(message, data, pending = false) {
       return cancel ? json(path + '/cancel', {method:'POST'}) : json(path);
     }, attach);
   }
+  return log.node;
 }
 
 function workspaceDownload(data) {
@@ -814,8 +860,8 @@ function reasoningHeadline(text, running) {
   return running ? '' : strip(text.split('\n')[0] || '');
 }
 
-function showReasoning(article, text, key, status = 'completed', atStart = false) {
-  if (!text || !article) return;
+function showReasoning(message, text, key, status = 'completed', atStart = false) {
+  if (!text || !message) return;
   let view = reasoningViews.get(key);
   if (!view) {
     const node=document.createElement('details'), summary=document.createElement('summary'), body=document.createElement('div');
@@ -830,12 +876,12 @@ function showReasoning(article, text, key, status = 'completed', atStart = false
   const running = status === 'running';
   const headline = reasoningHeadline(text, running);
   const label = running ? '正在思考' : status === 'completed' ? '思考' : '思考 · 未完成';
-  view.label.textContent = headline ? `${label} · ${headline}` : label;
+  const title = headline ? `${label} · ${headline}` : label;
+  if (view.label.textContent !== title) view.label.textContent = title;
   view.summary.title = headline || label;
   if (view.body.textContent!==text) view.body.textContent=text;
-  const flow = article.querySelector('.message-flow');
-  if (flow) { if (atStart) flow.prepend(view.node); else flow.append(view.node); }
-  else article.querySelector('.message-role')?.after(view.node);
+  if (atStart) message.flowItems.unshift(view.node);
+  else message.flowItems.push(view.node);
   while(reasoningViews.size>96) {
     const unused=[...reasoningViews].find(([k,v])=>k!==key && !v.node.isConnected);
     if (!unused) break; reasoningViews.delete(unused[0]);
@@ -1121,8 +1167,21 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
     const scroll = node.querySelector('.reasoning-body, .tool-output');
     details.set(historyDetailKey(node), {open: node.open, top: scroll?.scrollTop || 0, left: scroll?.scrollLeft || 0});
   }
-  const fragment = document.createDocumentFragment();
-  const makeCard = (role,text,key,images,context) => card(role,text,key,images,context,fragment);
+  const previousCards = new Map();
+  if (sameSession) for (const node of ui.messages.children) {
+    const view = historyCards.get(node);
+    if (!view) continue;
+    const key = node.dataset.messageId;
+    if (!previousCards.has(key)) previousCards.set(key, []);
+    previousCards.get(key).push(view);
+  }
+  const nextCards = [];
+  const makeCard = (role, text, key, images = [], context = null) => {
+    const view = previousCards.get(key)?.shift() || card(role, key);
+    view.begin(text, images, context);
+    nextCards.push(view);
+    return view;
+  };
   ui.welcome.hidden = messages.length > 0;
   const relevant = turns.filter(t => t.content || t.text || t.reasoning_content || t.error || t.images?.length);
   const roots = relevant.filter(t => t.batch_id === t.id && t.status !== 'withdrawn');
@@ -1161,12 +1220,12 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
     const delivered = steps.filter(Boolean).join('\n\n');
     const combined = root.reasoning_content || '';
     const pending = delivered === '' ? combined : combined.startsWith(delivered + '\n\n') ? combined.slice(delivered.length + 2) : '';
-    if (pending) showReasoning(current.node, pending, reasoningKey(root, steps.length), root.status);
+    if (pending) showReasoning(current, pending, reasoningKey(root, steps.length), root.status);
     if (remainder) current.appendSegment(remainder,{role:state.roleID,session:state.current,messageIndex:-1,sha256:'',eligible:false,floor:uiFloor});
     for (const tool of root.tools || []) if (!calls.has(`${root.id}:${tool.id}`)) {
       const active = root.status === 'running';
       const event = !active && tool.status === 'running' ? {...tool,status:'unfinished'} : tool;
-      toolLog(current,event,active && !tool.output && !tool.error);
+      queueHistoryTool(current,event,active && !tool.output && !tool.error);
       calls.set(`${root.id}:${tool.id}`,{card:current,name:tool.name});
     }
     current.node.classList.add(root.status === 'running' ? 'pending':'unfinished');
@@ -1188,12 +1247,12 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
         thoughtKey = reasoningKey(root, steps.length);
         steps.push(message.reasoning_content || '');
       }
-      showReasoning(current.node, message.reasoning_content, thoughtKey, message.interrupted ? 'interrupted' : 'completed');
+      showReasoning(current, message.reasoning_content, thoughtKey, message.interrupted ? 'interrupted' : 'completed');
       if (message.content) current.appendSegment(message.content,source);
-      for (const call of message.tool_calls || []) { toolLog(current,{id:call.id,name:call.function.name},true); calls.set(`${root?.id || `legacy-${legacyUser}`}:${call.id}`,{card:current,name:call.function.name}); }
+      for (const call of message.tool_calls || []) { queueHistoryTool(current,{id:call.id,name:call.function.name},true); calls.set(`${root?.id || `legacy-${legacyUser}`}:${call.id}`,{card:current,name:call.function.name}); }
       if (!message.tool_calls?.length) {
         if (!root || root.status === 'completed') {
-          voiceUI.attach(current);
+          if (!current.node.querySelector('.voice-read')) voiceUI.attach(current);
           const voice=current.node.querySelector('.voice-read');
           if(voice)current.node.querySelector('.message-actions')?.append(voice);
         }
@@ -1203,45 +1262,24 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
       const call = calls.get(`${root?.id || `legacy-${legacyUser}`}:${message.tool_call_id}`);
       if (call) {
         const event = root?.tools?.find(tool => tool.id === message.tool_call_id);
-        toolLog(call.card,event?.view ? event : {id:message.tool_call_id,name:call.name,output:message.content,error:message.content.startsWith('Error: ') ? message.content.slice(7):''});
+        queueHistoryTool(call.card,event?.view ? event : {id:message.tool_call_id,name:call.name,output:message.content,error:message.content.startsWith('Error: ') ? message.content.slice(7):''});
       }
     }
   }
   for (const root of roots) if (root.status === 'running' || ['failed','canceled','interrupted'].includes(root.status) && root.end_index >= messages.length) incomplete(root);
   for (const root of roots) if (root.status === 'completed' && !reasoningSteps.get(root.id)?.some(Boolean)) {
-    showReasoning(fragment.querySelector(`[data-message-id="${CSS.escape(`${state.current}:turn:${root.id}`)}"].assistant`),
+    showReasoning(nextCards.find(view => view.node.dataset.messageId === `${state.current}:turn:${root.id}`),
       root.reasoning_content, reasoningKey(root, 0), root.status, true);
   }
   for (const t of relevant.filter(t => t.status === 'queued').sort((a,b) => a.sequence - b.sequence)) {
     const pending = makeCard('user',t.content,`${state.current}:user:${t.id}`,t.images || []); pending.node.classList.add('queued'); pending.status.textContent = '待发送';
   }
-  for (const node of fragment.querySelectorAll('[data-history-details]')) {
-    const saved = details.get(historyDetailKey(node));
-    if (saved) node.open = saved.open;
+  liveMessages.clear();
+  for (const view of nextCards) {
+    view.finish();
+    if (view.node.classList.contains('pending')) liveMessages.add(view);
   }
-  // Reuse unchanged cards instead of replacing the whole list. A rebuilt node
-  // loses what the reader had open - tool details, reasoning sections, and the
-  // scroll position inside them - which is why a refresh mid-conversation felt
-  // like it jumped. Only nodes whose class and rendered text are identical are
-  // reused, so anything that actually changed (the streaming reply, a new tool
-  // row, a status label) still gets a fresh node.
-  if (sameSession && ui.messages.childElementCount) {
-    const previous = new Map();
-    for (const node of ui.messages.children) {
-      if (node.dataset.messageId) previous.set(node.dataset.messageId, node);
-    }
-    let reused = 0, considered = 0;
-    if (previous.size) for (const node of Array.from(fragment.children)) {
-      const old = node.dataset.messageId && previous.get(node.dataset.messageId);
-      if (!old) continue;
-      considered++;
-      if (old.isConnected && old.className === node.className && old.textContent === node.textContent) { fragment.replaceChild(old, node); reused++; }
-    }
-    // Kept on the window so a person (or a test) can tell whether reuse is
-    // actually happening instead of inferring it from how the page feels.
-    window.__renderReuse = { reused, considered, session: state.current };
-  }
-  ui.messages.replaceChildren(fragment);
+  reconcileChildren(ui.messages, nextCards.map(view => view.node));
   renderedSession = state.current;
   // A completed turn can still carry a note: the reply reads as a finished job,
   // but an operation behind it failed. Show it instead of letting silence look
@@ -1261,9 +1299,13 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
     if (!artifacts.length) continue;
     const card = ui.messages.querySelector(`[data-message-id="${CSS.escape(`${state.current}:turn:${root.id}`)}"]`);
     const host = card?.querySelector('.message-content');
-    if (!host || host.querySelector('.task-artifacts')) continue;
-    const box = document.createElement('div');
+    if (!host) continue;
+    const box = host.querySelector('.task-artifacts') || document.createElement('div');
+    const fingerprint = JSON.stringify(artifacts);
+    if (box.dataset.fingerprint === fingerprint) continue;
     box.className = 'task-artifacts';
+    box.dataset.fingerprint = fingerprint;
+    box.replaceChildren();
     for (const artifact of artifacts) {
       // A plain anchor would be fetched without the bearer token and come back
       // 401, so the bytes are pulled through the authenticated transport and handed
@@ -1279,7 +1321,8 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
     // Deliverables sit in the turn tail, beside the cost line, the way DSH keeps
     // them at the end of the turn instead of inside whichever tool produced them.
     const tail = host.querySelector('.message-actions');
-    if (tail) host.insertBefore(box, tail); else host.append(box);
+    const before = host.querySelector('.turn-stats') || tail;
+    if (!box.isConnected) host.insertBefore(box, before);
   }
   // What the turn cost and how fast it ran, from the numbers the provider and the
   // clock reported. An estimate computed here would sit next to real measurements
@@ -1289,22 +1332,25 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
     if (!stats || !stats.steps) continue;
     const card = ui.messages.querySelector(`[data-message-id="${CSS.escape(`${state.current}:turn:${turn.id}`)}"]`);
     const host = card?.querySelector('.message-content');
-    if (!host || host.querySelector('.turn-stats')) continue;
+    if (!host) continue;
     const summary = describeStats(stats);
     if (!summary) continue;
-    const line = document.createElement('p');
+    const line = host.querySelector('.turn-stats') || document.createElement('p');
     line.className = 'turn-stats';
     line.textContent = summary;
     line.title = describeStatsDetail(stats);
     // The cost line closes the turn: it belongs under the results, above the
     // message actions, instead of floating after them.
     const tail = host.querySelector('.message-actions');
-    if (tail) host.insertBefore(line, tail); else host.append(line);
+    if (!line.isConnected) host.insertBefore(line, tail);
   }
   for (const node of ui.messages.querySelectorAll('[data-history-details]')) {
     const saved = details.get(historyDetailKey(node));
     const scroll = saved && node.querySelector('.reasoning-body, .tool-output');
-    if (scroll) { scroll.scrollTop = saved.top; scroll.scrollLeft = saved.left; }
+    if (!saved) continue;
+    if (node.open !== saved.open) node.open = saved.open;
+    if (scroll?.scrollTop !== saved.top && scroll) scroll.scrollTop = saved.top;
+    if (scroll?.scrollLeft !== saved.left && scroll) scroll.scrollLeft = saved.left;
   }
   updateDock(turns);
   workspace.reconcile();
@@ -1313,17 +1359,22 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
   if(richFocus?.isConnected && document.activeElement===document.body)richFocus.focus({preventScroll:true});
   for (const root of roots) if(root.model) {
     for(const node of ui.messages.querySelectorAll(`[data-message-id="${CSS.escape(`${state.current}:turn:${root.id}`)}"] .message-actions`)) {
-      const label=document.createElement('span'); label.className='message-model';
-      label.textContent=root.model+({medium:' · 思考 中',high:' · 思考 高',ultra:' · 思考 超高'}[root.thinking] || ''); node.append(label);
+      const label=node.querySelector('.message-model') || document.createElement('span'); label.className='message-model';
+      label.textContent=root.model+({medium:' · 思考 中',high:' · 思考 高',ultra:' · 思考 超高'}[root.thinking] || '');
+      if (!label.isConnected) node.append(label);
     }
   }
   void refreshSurfaces();
   // Only the newest completed turn can be purged: removing an older one would
   // leave later turns pointing at message indexes that no longer exist.
   const newest = [...roots].filter(t => t.status === 'completed').pop();
+  const newestKey = newest?.end_index === messages.length ? `${state.current}:user:${newest.id}` : '';
+  for (const button of ui.messages.querySelectorAll('.delete-turn')) {
+    if (button.parentElement.dataset.messageId !== newestKey) button.remove();
+  }
   if (newest && newest.end_index === messages.length) {
-    const node = ui.messages.querySelector(`[data-message-id="${CSS.escape(`${state.current}:user:${newest.id}`)}"]`);
-    if (node) {
+    const node = ui.messages.querySelector(`[data-message-id="${CSS.escape(newestKey)}"]`);
+    if (node && !node.querySelector('.delete-turn')) {
       const remove = document.createElement('button');
       remove.className = 'delete-turn'; remove.type = 'button';
       remove.textContent = '删除这轮记录';

@@ -236,8 +236,9 @@ type Agent struct {
 	supplements  []pendingSupplement
 	// usedMu guards usedTools, which the step's availability conditions read while
 	// the same turn may still be recording a tool it just ran.
-	usedMu    sync.Mutex
-	usedTools []string
+	usedMu         sync.Mutex
+	usedTools      []string
+	requestedTools []string
 	// turnHasURL records that the person supplied an address this turn. It is set
 	// once when the turn starts and read by every step of it.
 	turnHasURL bool
@@ -482,6 +483,9 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 		return err
 	}
 	prior := a.session.Messages()
+	a.usedMu.Lock()
+	a.requestedTools = nil
+	a.usedMu.Unlock()
 	a.turnStart = len(prior)
 	a.recentWeb = hasRecentWebResult(prior[max(0, len(prior)-24):])
 	if err := a.session.append(inputs...); err != nil {

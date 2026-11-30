@@ -105,6 +105,47 @@ func TestDeferredToolsAreNamedToTheModel(t *testing.T) {
 	}
 }
 
+func TestRequestedToolsAreAdmittedOnlyWhileEligible(t *testing.T) {
+	ctx := context.Background()
+	definitions := manyTools(MaxTools + 3)
+	definitions[len(definitions)-1].Available = func(_ context.Context, step StepContext) (bool, error) {
+		return step.Number < 3, nil
+	}
+	name := definitions[len(definitions)-1].Name
+	registry, err := NewToolRegistry(definitions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := StepContext{Number: 1, ToolsAllowed: true}
+	var selected []string
+	choose := func(names []string) { selected = names }
+	first, err := registry.resolve(ctx, step, nil, choose)
+	if err != nil {
+		t.Fatal(err)
+	}
+	discovery, exists := first.byName[requestToolsName]
+	if !exists || len(first.ordered) != MaxTools {
+		t.Fatal("the request tool must fit inside the step budget")
+	}
+	if _, err := discovery.definition.Execute(ctx, []byte(`{"names":["not_installed"]}`)); err == nil {
+		t.Fatal("the model requested an unavailable tool")
+	}
+	if _, err := discovery.definition.Execute(ctx, []byte(`{"names":["`+name+`"]}`)); err != nil {
+		t.Fatal(err)
+	}
+	for _, number := range []int{2, 3} {
+		step.Number = number
+		next, err := registry.resolve(ctx, step, selected, choose)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, allowed := next.byName[name]
+		if allowed != (number == 2) || len(next.ordered) > MaxTools {
+			t.Fatalf("request bypassed eligibility or budget at step %d", number)
+		}
+	}
+}
+
 // Availability is a step-time question, and it receives the turn's context.
 func TestAvailabilitySeesTheTurnContext(t *testing.T) {
 	shell := catalogTool("shell", 0)

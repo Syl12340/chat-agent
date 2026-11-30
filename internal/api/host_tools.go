@@ -45,6 +45,7 @@ func (c Config) hostPlugins() ([]pluginapi.Plugin, error) {
 		if err != nil {
 			return nil, err
 		}
+		p.SetDesktopLocal(c.DesktopLocal)
 		plugins = append(plugins, p)
 	}
 	if c.InstanceName != "" {

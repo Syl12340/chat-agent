@@ -35,6 +35,8 @@ type operation struct {
 	// the run's own state.
 	stepsDone int
 	stepCount int
+	artifacts []Artifact
+	restored  bool
 	// cancelRequested distinguishes "the caller cancelled it" from "the caller's
 	// connection went away", which are different outcomes for the model.
 	cancelRequested bool
@@ -42,12 +44,13 @@ type operation struct {
 }
 
 type operationStore struct {
-	mu     sync.Mutex
-	ops    map[string]*operation
-	order  []string
-	now    func() time.Time
-	closed bool
-	wg     sync.WaitGroup
+	mu       sync.Mutex
+	ops      map[string]*operation
+	order    []string
+	now      func() time.Time
+	closed   bool
+	wg       sync.WaitGroup
+	receipts string
 }
 
 func newOperationStore(now func() time.Time) *operationStore {
@@ -56,16 +59,19 @@ func newOperationStore(now func() time.Time) *operationStore {
 
 // create registers a run. A duplicate id inside the same conversation is refused
 // because silently replacing it would destroy the reply the caller is polling for.
-func (s *operationStore) create(id, session, digest string, stepCount int, lookupOnly bool) (*operation, bool) {
+func (s *operationStore) create(id, session, digest string, stepCount int, lookupOnly bool) (*operation, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pruneLocked()
 	if existing := s.ops[id]; existing != nil {
 		snapshot := *existing
-		return &snapshot, false
+		return &snapshot, false, nil
+	}
+	if existing, err := s.readReceipt(session, id); err != nil || existing != nil {
+		return existing, false, err
 	}
 	if s.closed || lookupOnly {
-		return nil, false
+		return nil, false, nil
 	}
 	count := 0
 	for _, entry := range s.ops {
@@ -85,7 +91,7 @@ func (s *operationStore) create(id, session, digest string, stepCount int, looku
 			break
 		}
 		if len(s.ops) >= maxOperations {
-			return nil, false
+			return nil, false, nil
 		}
 		count = 0
 		for _, entry := range s.ops {
@@ -94,14 +100,17 @@ func (s *operationStore) create(id, session, digest string, stepCount int, looku
 			}
 		}
 		if count >= maxOperationsPerSession {
-			return nil, false
+			return nil, false, nil
 		}
 	}
 	entry := &operation{id: id, session: session, digest: digest, status: StatusRunning, started: s.now(), stepCount: stepCount}
+	if err := s.prepareReceipt(entry); err != nil {
+		return nil, false, err
+	}
 	s.ops[id] = entry
 	s.order = append(s.order, id)
 	s.wg.Add(1)
-	return nil, true
+	return nil, true, nil
 }
 
 func (s *operationStore) close() {
@@ -119,13 +128,14 @@ func (s *operationStore) close() {
 	s.wg.Wait()
 }
 
-func (s *operationStore) get(id string) (*operation, bool) {
+func (s *operationStore) get(id, session string) (*operation, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pruneLocked()
 	entry, ok := s.ops[id]
 	if !ok {
-		return nil, false
+		entry, err := s.readReceipt(session, id)
+		return entry, err == nil && entry != nil
 	}
 	snapshot := *entry
 	return &snapshot, true
@@ -145,12 +155,15 @@ func (s *operationStore) setCancel(id string, cancel context.CancelFunc) {
 	}
 }
 
-func (s *operationStore) progress(id string, stepsDone int) {
+func (s *operationStore) progress(id string, stepsDone int, artifacts []Artifact) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if entry := s.ops[id]; entry != nil {
 		entry.stepsDone = stepsDone
+		entry.artifacts = append(entry.artifacts[:0], artifacts...)
+		return s.writeReceipt(entry)
 	}
+	return nil
 }
 
 // finish records the terminal reply once. A cancelled run may finish after the
@@ -168,6 +181,11 @@ func (s *operationStore) finish(id string, envelope *Envelope) {
 	entry.status = envelope.Status
 	entry.ended = s.now()
 	entry.cancel = nil
+	if err := s.writeReceipt(entry); err != nil {
+		out := unknownReceipt(entry, "the plan ran but its terminal receipt could not be saved; verify its files before retrying")
+		*envelope = out
+		entry.status = out.Status
+	}
 }
 
 // requestCancel marks the run and returns whether it was still running. The caller
