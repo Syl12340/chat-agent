@@ -1,20 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { useEffect, useId, useRef, useState } from 'react'
 import clsx from 'clsx'
-import { MenuGroup, MenuSurface, useAnchoredMaxHeight, useDismissOnOutsidePointer } from '../dsh/index.ts'
+import { MenuGroup } from '../dsh/index.ts'
 import { describeSelection, THINKING_LABELS, THINKING_ORDER, type ModelState } from './bridge.ts'
 import css from './ModelThinking.module.css'
-
-/** Design cap for the panel, before the viewport clamp in useAnchoredMaxHeight. */
-const PANEL_MAX_HEIGHT = 420
-/** Keep the panel off the very edge of the viewport on narrow screens. */
-const VIEWPORT_GUTTER = 12
-
-interface Placement {
-  left: number
-  bottom: number
-  width: number
-}
 
 export interface ModelThinkingProps {
   state: ModelState
@@ -27,60 +15,52 @@ export interface ModelThinkingProps {
  * own selects always have, so there is no separate save step to lose.
  * @param props.state - current selection, read from the composer on every render.
  * @param props.onSelect - apply a choice; the composer validates it.
- * @returns the trigger and, while open, a body-portaled panel.
+ * @returns the trigger and, a native dialog that participates in the system back behavior.
  */
 export function ModelThinking({ state, onSelect }: ModelThinkingProps) {
   const [open, setOpen] = useState(false)
-  const [placement, setPlacement] = useState<Placement | null>(null)
-  const rootRef = useRef<HTMLDivElement>(null)
+  const id = useId()
   const triggerRef = useRef<HTMLButtonElement>(null)
-  const surfaceRef = useRef<HTMLDivElement>(null)
-  const maxHeight = useAnchoredMaxHeight(surfaceRef, PANEL_MAX_HEIGHT, open, VIEWPORT_GUTTER + 8)
+  const panelRef = useRef<HTMLDialogElement>(null)
 
-  useDismissOnOutsidePointer(rootRef, open, setOpen, surfaceRef)
+  function position() {
+    const panel = panelRef.current
+    const trigger = triggerRef.current
+    if (!panel?.open || !trigger) return
+    const rect = trigger.getBoundingClientRect()
+    const composer = trigger.closest('form')?.getBoundingClientRect() ?? rect
+    const viewport = window.visualViewport
+    const left = viewport?.offsetLeft ?? 0
+    const top = viewport?.offsetTop ?? 0
+    const width = Math.min(344, (viewport?.width ?? window.innerWidth) - 24)
+    panel.style.setProperty('--panel-left', Math.max(left + 12, Math.min(rect.left, left + (viewport?.width ?? window.innerWidth) - width - 12)) + 'px')
+    panel.style.setProperty('--panel-width', width + 'px')
+    panel.style.setProperty('--panel-bottom', window.innerHeight - composer.top + 8 + 'px')
+    panel.style.setProperty('--panel-space', Math.max(0, composer.top - top - 20) + 'px')
+  }
 
-  // The panel is portaled to the body, so its coordinates are the trigger's,
-  // measured against the visual viewport. It grows upward from the composer.
-  useLayoutEffect(() => {
-    if (!open) return
-    const place = () => {
-      const trigger = triggerRef.current
-      if (!trigger) return
-      const rect = trigger.getBoundingClientRect()
-      // Anchor to the composer card, not the trigger: the trigger sits inside it,
-      // so anchoring there floated the panel over the very text being typed.
-      const card = trigger.closest('form, .composer') || trigger
-      const cardTop = card.getBoundingClientRect().top
-      const width = Math.min(Math.max(rect.width, 280), window.innerWidth - VIEWPORT_GUTTER * 2)
-      const left = Math.min(Math.max(VIEWPORT_GUTTER, rect.left), window.innerWidth - width - VIEWPORT_GUTTER)
-      setPlacement({ left, bottom: window.innerHeight - cardTop + 8, width })
-    }
-    place()
-    window.addEventListener('resize', place)
-    window.addEventListener('scroll', place, true)
+  useEffect(() => {
+    const viewport = window.visualViewport
+    window.addEventListener('resize', position)
+    viewport?.addEventListener('resize', position)
+    viewport?.addEventListener('scroll', position)
     return () => {
-      window.removeEventListener('resize', place)
-      window.removeEventListener('scroll', place, true)
+      window.removeEventListener('resize', position)
+      viewport?.removeEventListener('resize', position)
+      viewport?.removeEventListener('scroll', position)
     }
-  }, [open])
-
-  const close = useCallback(() => {
-    setOpen(false)
-    triggerRef.current?.focus()
   }, [])
 
-  // Escape returns to the composer, matching the rest of the page's layers.
-  useEffect(() => {
-    if (!open) return
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation()
-        close()
-      }
-    }
-    document.addEventListener('keydown', onKey)
-    return () => { document.removeEventListener('keydown', onKey) }
-  }, [open, close])
+  function show() {
+    const panel = panelRef.current
+    if (!panel || panel.open) return
+    panel.showModal()
+    position()
+    panel.querySelector<HTMLElement>('[aria-pressed="true"], .sheet-close')?.focus({preventScroll: true})
+    setOpen(true)
+  }
+
+  function close() { panelRef.current?.close() }
 
   const selected = state.models.find(item => item.id === state.model)
   const levels = THINKING_ORDER.filter(level => selected?.thinking.includes(level))
@@ -91,19 +71,27 @@ export function ModelThinking({ state, onSelect }: ModelThinkingProps) {
     close()
   }
 
-  const panel = open && placement ? (
-    <MenuSurface
-      ref={surfaceRef}
+  const panel = (
+    <dialog
+      ref={panelRef}
+      id={id}
       role="dialog"
       aria-label="选择模型与思考强度"
-      className={css.panel}
-      style={{
-        left: `${placement.left}px`,
-        bottom: `${placement.bottom}px`,
-        width: `${placement.width}px`,
-        maxHeight: `${maxHeight}px`,
+      className={clsx('chat-sheet', css.panel)}
+      onClose={() => {
+        setOpen(false)
+        triggerRef.current?.focus({preventScroll: true})
+      }}
+      onClick={event => {
+        const rect = event.currentTarget.getBoundingClientRect()
+        if (event.target === event.currentTarget &&
+            (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom)) close()
       }}
     >
+      <header className="sheet-heading">
+        <h2>模型与思考强度</h2>
+        <button className="icon-button sheet-close" type="button" aria-label="关闭模型选择" onClick={close}>×</button>
+      </header>
       <div className={css.scroll}>
         <MenuGroup label="对话模型">
           {state.models.map(item => (
@@ -136,11 +124,11 @@ export function ModelThinking({ state, onSelect }: ModelThinkingProps) {
           <p className={css.note}>{selected?.label || state.model} 会记住你手选的档位</p>
         </MenuGroup>
       </div>
-    </MenuSurface>
-  ) : null
+    </dialog>
+  )
 
   return (
-    <div className={css.root} ref={rootRef}>
+    <div className={css.root}>
       <button
         ref={triggerRef}
         type="button"
@@ -148,7 +136,9 @@ export function ModelThinking({ state, onSelect }: ModelThinkingProps) {
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={`对话模型 ${label.model}，${label.thinking}`}
-        onClick={() => setOpen(value => !value)}
+        aria-controls={id}
+        disabled={!selected}
+        onClick={show}
       >
         <span className={css.triggerModel}>{label.model}</span>
         <span className={css.triggerSep} aria-hidden="true" />
@@ -157,7 +147,7 @@ export function ModelThinking({ state, onSelect }: ModelThinkingProps) {
           <path d="m6 9 6 6 6-6" />
         </svg>
       </button>
-      {panel ? createPortal(panel, document.body) : null}
+      {panel}
     </div>
   )
 }

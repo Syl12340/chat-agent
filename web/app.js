@@ -118,12 +118,18 @@ function bindActionPanel(triggerID, dialogID, placement) {
   const viewport = window.visualViewport;
   function position() {
     if (!dialog.open) return;
+    if (dialog.classList.contains('chat-sheet') && window.matchMedia('(max-width: 760px)').matches) {
+      dialog.style.removeProperty('left');
+      dialog.style.removeProperty('top');
+      dialog.style.removeProperty('max-height');
+      return;
+    }
     const rect = trigger.getBoundingClientRect();
     const top = viewport?.offsetTop || 0;
     const left = viewport?.offsetLeft || 0;
     const width = viewport?.width || window.innerWidth;
     const height = viewport?.height || window.innerHeight;
-    const panelWidth = Math.min(256, width - 24);
+    const panelWidth = dialog.offsetWidth;
     const x = placement === 'below' ? rect.right - panelWidth : rect.left;
     dialog.style.left = Math.max(left + 12, Math.min(x, left + width - panelWidth - 12)) + 'px';
     const space = placement === 'below' ? top + height - rect.bottom : rect.top - top;
@@ -158,10 +164,17 @@ $('pick-courseware').addEventListener('click', () => {
 $('mobile-new-chat').addEventListener('click', () => ui['new-chat'].click());
 const updateMobileViewport = () => {
   const viewport = window.visualViewport;
-  if (viewport && viewport.scale === 1) document.documentElement.style.setProperty('--chat-visible-height', viewport.height + 'px');
-  else document.documentElement.style.removeProperty('--chat-visible-height');
+  const style = document.documentElement.style;
+  if (viewport && viewport.scale === 1) {
+    style.setProperty('--chat-visible-height', viewport.height + 'px');
+    style.setProperty('--chat-viewport-bottom', Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop) + 'px');
+  } else {
+    style.removeProperty('--chat-visible-height');
+    style.removeProperty('--chat-viewport-bottom');
+  }
 };
 window.visualViewport?.addEventListener('resize', updateMobileViewport);
+window.visualViewport?.addEventListener('scroll', updateMobileViewport);
 updateMobileViewport();
 interactiveUI = createUIRenderer({onSubmit:submitUIAnswer,onExpand:(node,meta)=>workspace.expand(node,meta),onPlace:node=>workspace.placement(node),canSubmit:uiSubmitPermission});
 // A manual connection owns authentication immediately, even while native restore awaits.
@@ -247,6 +260,8 @@ function updateUI() {
   ui.conversation.setAttribute('aria-busy', String(busy || state.loading));
   ui.sessions.querySelectorAll('button:not(.session-delete)').forEach(button => { button.disabled = navigationLocked; });
   ui['connection-label'].textContent = state.transport.phase === 'offline' ? '网络离线 · 状态会在恢复后同步' : state.transport.phase === 'reconnecting' ? '正在重新连接 · 不会重复提交' : state.loading ? '正在读取会话' : state.submitting ? '正在提交，你可以继续输入' : state.queuePaused ? '队列已暂停，可手动继续' : busy ? '正在回复，可以继续输入或停止' : state.config ? state.config.demo ? '本地演示 · 未连接真实模型' : '已连接 · 随时可以开始' : '等待连接';
+  ui['connection-label'].parentElement.dataset.quiet = String(Boolean(state.config && !state.config.demo &&
+    !['offline', 'reconnecting'].includes(state.transport.phase) && !state.loading && !state.submitting && !state.queuePaused && !busy));
   lifeUI.lock();
   topicsUI.lock();
   activitiesUI.lock();
@@ -1135,17 +1150,17 @@ async function fetchBytes(path) {
   return response.blob();
 }
 
-async function openArtifact(artifact, trigger, label) {
-  const restore = () => {
-    trigger.disabled = false;
-    trigger.textContent = artifact.sha256 ? `${label} · ${artifact.sha256.slice(0, 8)}` : label;
-  };
+function artifactName(artifact) {
+  return String(artifact.ref || '').split(/[\\/]/).filter(Boolean).pop() || '未命名成果';
+}
+
+async function openArtifact(artifact, trigger, action, label) {
   // A popup opened after an await is blocked, so the window is reserved while the
   // click is still the user's gesture and pointed at the blob once it exists.
   const preview = artifact.kind === 'image' ? window.open('', '_blank') : null;
   if (preview) preview.opener = null;
   trigger.disabled = true;
-  trigger.textContent = '正在获取…';
+  action.textContent = '正在获取…';
   let url = '';
   try {
     const response = await request(artifact.download);
@@ -1156,15 +1171,17 @@ async function openArtifact(artifact, trigger, label) {
     } else {
       const anchor = document.createElement('a');
       anchor.href = url;
-      anchor.download = String(artifact.ref || 'artifact').split('/').pop() || 'artifact';
+      anchor.download = artifactName(artifact);
       document.body.append(anchor);
       anchor.click();
       anchor.remove();
     }
-    restore();
+    action.textContent = label;
+    action.removeAttribute('title');
   } catch (error) {
     preview?.close();
-    trigger.textContent = error?.message ? `打不开：${error.message}` : '打不开这个成果';
+    action.textContent = '重试';
+    action.title = error?.message || '打不开这个成果';
   } finally {
     trigger.disabled = false;
     // The preview tab still needs the object URL; a download does not.
@@ -1409,10 +1426,22 @@ function renderTurnArtifacts(turns = []) {
       // to the browser as a local object URL.
       const link = document.createElement('button');
       link.type = 'button';
-      link.className = 'life-action task-artifact';
+      link.className = 'task-artifact';
       const label = artifact.kind === 'image' ? '查看图片' : '下载成果';
-      link.textContent = artifact.sha256 ? `${label} · ${artifact.sha256.slice(0, 8)}` : label;
-      link.addEventListener('click', () => openArtifact(artifact, link, label));
+      const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      icon.setAttribute('viewBox', '0 0 24 24');
+      icon.setAttribute('aria-hidden', 'true');
+      const glyph = document.createElementNS(icon.namespaceURI, 'path');
+      glyph.setAttribute('d', 'M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6');
+      icon.append(glyph);
+      const name = document.createElement('span'), action = document.createElement('span');
+      name.className = 'task-artifact-name';
+      name.textContent = artifactName(artifact);
+      action.className = 'task-artifact-action';
+      action.textContent = label;
+      action.setAttribute('aria-live', 'polite');
+      link.append(icon, name, action);
+      link.addEventListener('click', () => openArtifact(artifact, link, action, label));
       box.append(link);
     }
     // Deliverables sit in the turn tail, beside the cost line, the way DSH keeps
@@ -1718,7 +1747,6 @@ ui.conversation.addEventListener('scroll', event => {
 }, { capture: true, passive: true });
 document.addEventListener('focusin',event=>{ if(event.target.closest?.('.chat-ui-card')) {state.follow=false;updateLatest();} });
 $('scroll-latest').addEventListener('click',()=>scrollBottom(true));
-if(window.ResizeObserver)new ResizeObserver(entries=>{document.querySelector('.main-panel').style.setProperty('--composer-height',`${Math.ceil(entries[0].target.getBoundingClientRect().height)}px`);}).observe(document.querySelector('.composer-area'));
 document.querySelectorAll('[data-prompt]').forEach(button => button.addEventListener('click', () => { if (!state.streaming && !state.external && !state.loading) { ui.prompt.value = button.dataset.prompt; sendMessage(); } }));
 document.addEventListener('keydown', event => { if (event.key === 'Escape') drawer(false); if (event.key.toLowerCase() === 'n' && !event.ctrlKey && !event.metaKey && !event.altKey && !['INPUT', 'TEXTAREA', 'BUTTON'].includes(document.activeElement.tagName) && ui['login-overlay'].hidden && !document.querySelector('dialog[open]')) newChat(); });
 ui['delete-session'].addEventListener('click', () => {

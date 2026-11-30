@@ -30,6 +30,10 @@
   --surface: var(--dsw-alias-bg-base); --surface-low: var(--dsw-alias-bg-layer-1); --surface-container: var(--dsw-alias-card-fill); --surface-high: var(--dsw-alias-interactive-bg-hover); --surface-highest: var(--dsw-alias-interactive-bg-active);
   --on-surface: var(--dsw-alias-label-primary); --on-surface-variant: var(--dsw-alias-label-secondary); --outline: var(--dsw-alias-border-l4); --outline-variant: var(--dsw-alias-border-l2);
   --sidebar: var(--surface-low);
+  --chat-page: var(--surface);
+  --chat-bubble: #eef0f4;
+  --chat-panel: #f5f6f8;
+  --chat-control: #e9ecf1;
   --scrim: #0f111566;
   --shadow: 0 0 0 .5px #0000000a, 0 4px 16px #0000000f;
 
@@ -84,6 +88,10 @@
     --surface: var(--dsw-alias-bg-base); --surface-low: var(--dsw-alias-bg-layer-1); --surface-container: var(--dsw-alias-card-fill); --surface-high: var(--dsw-alias-interactive-bg-hover); --surface-highest: var(--dsw-alias-interactive-bg-active);
     --on-surface: var(--dsw-alias-label-primary); --on-surface-variant: var(--dsw-alias-label-secondary); --outline: var(--dsw-alias-border-l4); --outline-variant: var(--dsw-alias-border-l2);
     --sidebar: #151517;
+    --chat-page: #101114;
+    --chat-bubble: #202126;
+    --chat-panel: #1b1d22;
+    --chat-control: #272a31;
     --scrim: #000000cc;
     --shadow: 0 0 0 .5px #ffffff12, 0 8px 32px #000000b3;
   }

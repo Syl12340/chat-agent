@@ -1,4 +1,100 @@
-/* Third clone step: the message column, measured against DSH rather than guessed.
+/* The chat shell owns the space above and below the transcript. The inner
+   composer can scroll when the keyboard leaves very little vertical room. */
+.app-shell {
+  display: flex;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--chat-page);
+}
+
+.main-panel {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--chat-page);
+}
+
+.topbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 60px;
+  padding: max(6px, env(safe-area-inset-top)) 20px 6px;
+  background: var(--chat-page);
+}
+
+.topbar .conversation-heading { flex: 1; min-width: 0; max-width: none; }
+.topbar #chat-title { font-size: var(--text-md); font-weight: 600; }
+.topbar .topbar-actions { flex: none; }
+.topbar .conversation-heading small[data-quiet="true"] { display: none; }
+
+.conversation {
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  scrollbar-color: var(--outline-variant) transparent;
+}
+
+.composer-area {
+  position: relative;
+  flex: none;
+  inline-size: min(100%, 796px);
+  margin-inline: auto;
+}
+
+.composer-stack {
+  max-height: min(55dvh, calc(var(--chat-visible-height, 100dvh) * .56));
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: var(--space-2) var(--space-5) max(12px, env(safe-area-inset-bottom));
+  background: var(--chat-page);
+}
+
+.composer {
+  max-width: none;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-panel);
+  padding: var(--space-3);
+  background: var(--chat-panel);
+  color: var(--on-surface);
+}
+
+.composer:focus-within { border-color: var(--outline); }
+.composer #prompt { font-size: var(--text-md); line-height: 1.5; }
+.composer .composer-spacer { flex: 1 0 0; }
+.composer .model-thinking-host { flex: 0 1 auto; }
+
+.scroll-latest {
+  position: absolute;
+  z-index: 3;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: calc(100% - 24px);
+  min-height: var(--control-md);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-pill);
+  color: var(--on-surface);
+  background: var(--chat-panel);
+  box-shadow: var(--shadow);
+  white-space: nowrap;
+}
+
+/* Message column: the message column, measured against DSH rather than guessed.
 
    DSH does not space messages apart. Its flow gap is 4px, or 12px between parts
    of one response, and the breathing room comes from the 16px gap *inside* the
@@ -21,21 +117,40 @@
 /* Round-level separation survives as a single gap; within a turn the body's own
    16px block gap does the work. */
 .message {
-  margin-bottom: 12px;
+  margin-bottom: var(--space-5);
 }
 
 .message-body {
-  font-size: 14px;
-  line-height: 24px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--text-md);
+  line-height: 1.65;
 }
 
 .message.user .message-body {
-  font-size: 13px;
-  line-height: 18px;
+  font-size: var(--text-md);
+  line-height: 1.55;
+}
+
+.message.user {
+  flex-flow: column nowrap;
+  align-items: flex-end;
+  gap: var(--space-1);
 }
 
 .message.user .message-content {
-  max-width: 82%;
+  max-width: 85%;
+  background: var(--chat-bubble);
+  border-radius: var(--radius-xl);
+}
+
+.message.user > .delete-turn { min-block-size: var(--control-sm); }
+.message-flow > .reply-bubble {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  box-shadow: none;
 }
 
 /* DSH's block rhythm: consecutive markdown blocks sit 16px apart, which is what
@@ -46,32 +161,6 @@
 
 .message-body > * {
   margin-block-end: 0;
-}
-
-/* The card is DSH's InputBar `.card`: radius-panel (28px from base.css), an
-   input-major fill (white on light, rgb(44,44,46) on dark), a hairline stroke drawn
-   as elevation rather than a border, and 14px/24px draft type. We had 20px, a
-   page-white fill and a 2px accent glow on focus, which read as a rounded textbox
-   rather than a raised input surface. */
-.composer {
-  border: 0;
-  border-radius: 28px;
-  padding: 8px 14px 10px;
-  background: var(--dsw-specific-input-major);
-  /* DSH supplies --dsw-elevation-soft from its upstream theme package, which is not
-     in this archive; the stroke colour it rebinds is, so rebuild the pair here. */
-  box-shadow: 0 0 0 0.5px var(--dsw-alias-border-l2), 0 4px 16px rgba(0, 0, 0, 0.06);
-  font-size: 14px;
-  line-height: 24px;
-}
-
-.composer:focus-within {
-  border: 0;
-  box-shadow: 0 0 0 1px var(--dsw-alias-border-l4), 0 4px 16px rgba(0, 0, 0, 0.06);
-}
-
-.composer-bottom {
-  margin-top: 12px;
 }
 
 /* U+25B8 has no glyph in several of the fonts on this stack and fell back to a
@@ -229,9 +318,7 @@
 
 @media (max-width: 760px) {
   .messages { padding: 12px 16px 20px; }
-  .message-body { font-size: 15px; line-height: 24px; }
-  .message.user .message-body { font-size: 14px; }
-  .composer { border-radius: 22px; }
+
 }
 
 /* 第四步：过程行。DSH 的助手回合是一列内容，不是"抽屉 + 正文"两段。
@@ -559,8 +646,8 @@
   background: var(--surface-container);
   box-shadow: 0 8px 28px #0003;
 }
-.action-panel::backdrop { background: #0003; }
-.action-panel button {
+.action-panel::backdrop, .chat-sheet::backdrop { background: var(--scrim); }
+.action-panel > button {
   inline-size: 100%;
   min-block-size: 44px;
   padding-inline: 12px;
@@ -575,20 +662,137 @@
 .action-panel button:disabled { opacity: .5; }
 .action-panel .danger-action { color: var(--error, #bd3434); }
 
+.sheet-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-inline: var(--space-2);
+}
+
+.sheet-heading h2 {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+.sheet-heading .sheet-close {
+  inline-size: var(--control-lg);
+  block-size: var(--control-lg);
+  font-size: var(--text-xl);
+}
+
+#composer-materials { inline-size: min(320px, calc(100% - 24px)); }
+.materials-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-2);
+}
+
+.materials-grid button {
+  display: grid;
+  flex: 1 1 68px;
+  justify-items: center;
+  align-content: center;
+  gap: var(--space-2);
+  min-height: 72px;
+  padding: var(--space-2);
+  border: 0;
+  border-radius: var(--radius-lg);
+  color: var(--on-surface);
+  background: var(--chat-control);
+  font: inherit;
+  font-size: var(--text-base);
+  white-space: normal;
+}
+
+.materials-grid svg, .task-artifact svg {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+:is(.settings-dialog, .knowledge-dialog, .chat-sheet) {
+  max-block-size: min(85dvh, calc(var(--chat-visible-height, 100dvh) - 20px));
+  background: var(--chat-panel);
+  color: var(--on-surface);
+  overscroll-behavior: contain;
+}
+
+:is(.settings-dialog, .knowledge-dialog) {
+  border-radius: var(--radius-panel);
+}
+
+:is(.settings-dialog, .knowledge-dialog) :is(input:not([type=checkbox], [type=radio], [type=color]), select, textarea) {
+  max-inline-size: 100%;
+  min-block-size: var(--control-md);
+  color: var(--on-surface);
+  background: var(--chat-page);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-md);
+}
+
+.task-artifacts { gap: var(--space-2); margin-block: var(--space-4); }
+.task-artifacts .task-artifact {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  inline-size: min(100%, 440px);
+  min-inline-size: 0;
+  min-block-size: var(--control-lg);
+  text-align: start;
+  white-space: normal;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-lg);
+  background: var(--chat-panel);
+}
+
+.task-artifact-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.task-artifact-action { flex: 0 1 auto; color: var(--primary); font-size: var(--text-sm); }
+
 @media (max-width: 760px) {
   .app-shell { height: var(--chat-visible-height, 100dvh); }
   .topbar {
-    min-height: 58px;
-    gap: 8px;
-    padding: max(6px, env(safe-area-inset-top)) 12px 6px;
+    min-height: 60px;
+    padding-inline: var(--space-3);
   }
+  .composer-stack { padding-inline: var(--space-3); }
+  .composer { border-radius: var(--radius-xl); }
+  .message-body, .message.user .message-body { font-size: var(--text-md); line-height: 1.6; }
+  .tool-log summary, .reasoning-log summary, .tool-group-summary {
+    min-block-size: var(--control-lg);
+  }
+  .reasoning-body { max-height: none; overflow: visible; }
+  .sidebar .session-row, .sidebar .new-chat { min-height: var(--control-lg); }
+  .sidebar .session-filter { min-height: var(--control-md); }
+  .sidebar .sidebar-footer { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+
+  .chat-sheet,
+  #composer-materials {
+    position: fixed;
+    inset: auto 0 var(--chat-viewport-bottom, 0px);
+    inline-size: 100%;
+    max-inline-size: none;
+    max-block-size: calc(var(--chat-visible-height, 100dvh) - 12px);
+    margin: 0;
+    padding: var(--space-2) var(--space-3) max(16px, env(safe-area-inset-bottom));
+    border-radius: var(--radius-panel) var(--radius-panel) 0 0;
+  }
+
   .topbar .conversation-heading { min-width: 0; }
   .topbar .conversation-heading span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .topbar .conversation-heading small { display: flex; margin-top: 2px; }
   .topbar .mobile-chat-action { display: inline-flex; }
   .topbar :is(.mobile-menu, .mobile-chat-action) { width: 44px; min-width: 44px; height: 44px; }
   .topbar-actions > :is(#settings, #reset-chat, #delete-session) { display: none; }
-  .composer { border-radius: 20px; }
+
   .composer :is(#image-add, #send, #stop) { inline-size: 44px; min-inline-size: 44px; block-size: 44px; }
   .composer-hint { display: none; }
   .tool-log .tool-title { min-width: 0; max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

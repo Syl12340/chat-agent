@@ -6,10 +6,10 @@ JavaScript; only components that are genuinely declarative live here.
 ## Build
 
 ```sh
-npm install
+npm ci
 npm run build     # esbuild → ../web/dist/
 npm run typecheck  # tsc --noEmit
-npm run check      # fail if web/dist is missing or older than src/
+npm run check      # compare web/dist with a fresh build in memory
 ```
 
 Node is a build-time dependency only. The bundles in `../web/dist/` are

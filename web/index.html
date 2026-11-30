@@ -12,14 +12,9 @@
   <link rel="icon" href="/icon-192.png" type="image/png">
   <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="stylesheet" href="/dsw-tokens.css">
-  <!-- DSH global sheets, copied from deepseek-harness fcc0ad46: they define the
-       radius, elevation, menu material and content-font variables the reused
-       components read. They set custom properties only. -->
+  <!-- Tokens used by the vendored DSH components. -->
   <link rel="stylesheet" href="/vendor/dsh/base.css">
   <link rel="stylesheet" href="/vendor/dsh/gradient-shadow-text.css">
-  <link rel="stylesheet" href="/vendor/dsh/corner-shape.css">
-  <link rel="stylesheet" href="/vendor/dsh/focus.css">
-  <link rel="stylesheet" href="/vendor/dsh/scrollbar.css">
 <link rel="stylesheet" href="/tokens.css">
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/chat-ui.css">
@@ -87,8 +82,9 @@
         <div id="surface-stack" class="surface-stack" hidden></div>
       </section>
 
-      <button id="scroll-latest" class="scroll-latest" type="button" aria-label="回到最新消息" hidden><strong aria-hidden="true">↓</strong><span id="scroll-latest-label">回到最新消息</span></button>
       <div class="composer-area">
+        <button id="scroll-latest" class="scroll-latest" type="button" aria-label="回到最新消息" hidden><strong aria-hidden="true">↓</strong><span id="scroll-latest-label">回到最新消息</span></button>
+        <div class="composer-stack">
         <div id="notice" class="notice" role="status" hidden></div>
 <div id="turn-queue" class="turn-queue" role="region" aria-label="消息发送状态" hidden>
   <div class="turn-queue-heading"><span id="turn-queue-label" role="status"></span><div class="turn-queue-actions"><button id="turn-resume" type="button" hidden>继续发送</button><button id="turn-refresh" type="button">查询状态</button></div></div>
@@ -113,6 +109,7 @@
         </form>
         <div id="composer-dock" class="composer-dock" hidden><button id="dock-activity" class="dock-pill" type="button" aria-haspopup="dialog" aria-controls="dock-details" hidden></button><button id="dock-usage" class="dock-pill" type="button" aria-haspopup="dialog" aria-controls="dock-details" hidden></button><span class="dock-spacer"></span><button id="dock-context" class="dock-pill dock-context" type="button" aria-haspopup="dialog" aria-controls="dock-details" hidden></button></div>
         <p class="composer-hint"><span>Enter 发送 · Shift + Enter 换行</span><span>AI 的回答可能存在偏差，请核实重要信息</span></p>
+        </div>
       </div>
     </main>
     <button id="desktop-workbench-scrim" class="desktop-workbench-scrim" type="button" aria-label="收回互动工作台" hidden></button>
@@ -123,10 +120,16 @@
     </aside>
   </div>
 
-  <dialog id="composer-materials" class="action-panel" aria-label="添加资料">
-    <button id="pick-camera" type="button" hidden>拍照</button>
-    <button id="pick-photos" type="button">选择照片</button>
-    <button id="pick-courseware" type="button">上传学习资料</button>
+  <dialog id="composer-materials" class="action-panel chat-sheet" aria-labelledby="materials-title">
+    <header class="sheet-heading">
+      <h2 id="materials-title">添加资料</h2>
+      <button class="icon-button sheet-close" type="button" aria-label="关闭添加资料">×</button>
+    </header>
+    <div class="materials-grid">
+      <button id="pick-camera" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h4l2-3h4l2 3h4v13H4z"/><circle cx="12" cy="13" r="3"/></svg>拍照</button>
+      <button id="pick-photos" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m4 17 5-5 4 4 3-3 4 4"/><circle cx="16.5" cy="8.5" r="1"/></svg>照片</button>
+      <button id="pick-courseware" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6"/></svg>课件文件</button>
+    </div>
   </dialog>
   <dialog id="mobile-chat-menu" class="action-panel" aria-label="会话操作">
     <button type="button" data-forward="settings">连接与设置</button>

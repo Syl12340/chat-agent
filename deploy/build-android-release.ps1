@@ -8,6 +8,8 @@ param(
 $ErrorActionPreference = 'Stop'
 if (!$VersionCode -or !$VersionName) { throw 'Set -VersionCode and -VersionName for the production release.' }
 $repository = Split-Path -Parent $PSScriptRoot
+& npm --prefix (Join-Path $repository 'frontend') run check
+if ($LASTEXITCODE -ne 0) { throw 'Frontend bundle verification failed.' }
 $keystore = Join-Path $SigningDirectory 'signing.p12'
 $pin = Join-Path $SigningDirectory 'chatwire-public.pem'
 $passwordFile = Join-Path $SigningDirectory 'signing-password.dpapi'

@@ -28,9 +28,8 @@ body{width:100%;overflow-x:hidden}
 .topbar,.sidebar,.main-panel,.tool-log,.settings-dialog,.knowledge-dialog,.dialog{box-sizing:border-box}
 
 /* 整体骨架：平铺，不做悬浮卡片 */
-.app-shell{background:var(--surface);gap:0}
+
 .sidebar{width:280px;padding:14px 12px 0;background:var(--surface-low);border-right:1px solid var(--outline-variant)}
-.main-panel{margin:0;border:0;border-radius:0;background:var(--surface);box-shadow:none}
 
 /* 品牌区：贴近 DSH 的左对齐标识 */
 .brand{font-size:17px;font-weight:650;letter-spacing:-.2px;color:var(--on-surface);gap:9px;padding:4px 6px}
@@ -55,7 +54,7 @@ body{width:100%;overflow-x:hidden}
 .session-delete{width:26px;height:26px;font-size:14px}
 
 /* 顶栏：不再有独立的标题块，只留一条极淡分隔线 */
-.topbar{min-height:52px;padding:0 20px;background:var(--surface);border-bottom:1px solid var(--outline-variant)}
+
 .conversation-heading>span{font-size:14px;font-weight:600;letter-spacing:0}
 .conversation-heading small{font-size:11px;color:var(--on-surface-variant)}
 .icon-button{width:32px;height:32px;border-radius:var(--dsh-radius-sm);color:var(--on-surface-variant)}
@@ -97,17 +96,7 @@ body{width:100%;overflow-x:hidden}
 .tool-log summary{font-size:12px;color:var(--on-surface-variant);padding:7px 10px}
 
 /* 输入区：16px 大圆角，工具栏内嵌 */
-.composer-area{padding:0 24px 18px}
-.composer{
-  max-width:var(--dsh-content);
-  margin:0 auto;
-  border-radius:var(--dsh-radius-lg);
-  background:var(--surface-container);
-  border:1px solid var(--outline-variant);
-  box-shadow:none;
-  padding:11px 13px 9px;
-}
-.composer:focus-within{border-color:var(--outline);box-shadow:none}
+
 .composer textarea,.composer input{font-size:14px;line-height:1.6;background:transparent}
 .composer-hint{font-size:11px;color:var(--on-surface-variant);text-align:center;padding-top:6px}
 
@@ -149,10 +138,9 @@ body{width:100%;overflow-x:hidden}
 @media(max-width:760px){
   .sidebar{width:min(300px,86vw);padding:max(20px,env(safe-area-inset-top)) 12px 0}
   .messages{max-width:none;padding:20px 16px 12px}
-  .composer-area{padding:0 12px max(12px,env(safe-area-inset-bottom))}
-  .composer{max-width:none;padding:11px 12px 9px;border-radius:14px}
+
   .welcome{max-width:none;padding:30px 16px 18px}
-  .topbar{padding:0 14px;min-height:56px}
+
   .suggestion{padding:13px 14px}
   .message.user .reply-bubble,.message.user .message-content{max-width:88%}
   /* 窄屏上「删除这轮记录」会和气泡抢宽度，让它掉到气泡下方。 */
