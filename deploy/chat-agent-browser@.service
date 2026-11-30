@@ -1,0 +1,27 @@
+[Unit]
+Description=Isolated Chat Agent browser
+
+[Service]
+DynamicUser=yes
+PrivateNetwork=yes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+InaccessiblePaths=-/var/lib/chat-agent -/etc/chat-agent -/run/dbus -/run/user
+TemporaryFileSystem=/opt
+BindReadOnlyPaths=/opt/chat-agent-browser/current/chromium:/opt/google/chrome
+BindReadOnlyPaths=/opt/chat-agent-browser/current/worker.sh:/opt/chat-agent-browser/worker.sh
+WorkingDirectory=/tmp
+StandardInput=socket
+StandardOutput=inherit
+StandardError=journal
+RuntimeMaxSec=18s
+TimeoutStopSec=2s
+MemoryMax=480M
+MemorySwapMax=0
+TasksMax=192
+CPUQuota=85%
+ExecStart=/bin/sh /opt/chat-agent-browser/worker.sh

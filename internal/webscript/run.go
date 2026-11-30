@@ -27,6 +27,17 @@ type WebSource interface {
 	SearchEnabled() bool
 }
 
+type browserSource interface {
+	BrowserEnabled() bool
+	FetchBrowser(context.Context, string) (webtools.Page, error)
+	FetchStatic(context.Context, string) (webtools.Page, error)
+}
+
+func (e *Environment) browser() browserSource {
+	backend, _ := e.Source.(browserSource)
+	return backend
+}
+
 // Limits bound one call. They are values rather than constants so a test can shrink
 // them, but the defaults are what a deployment gets and what the help text promises.
 type Limits struct {
@@ -189,7 +200,8 @@ func (e *Environment) Run(ctx context.Context, request Request) (Envelope, error
 // runPlan validates the plan, registers the operation, and then either runs the plan
 // in this call or hands it to a detached goroutine when the caller asked for a job.
 func (e *Environment) runPlan(ctx context.Context, request Request, limits Limits) (Envelope, error) {
-	if request.Target == TargetBrowser {
+	browser := e.browser()
+	if request.Target == TargetBrowser && (browser == nil || !browser.BrowserEnabled()) {
 		return e.refuse(TargetBrowser, &Failure{
 			Stage:   StageBackend,
 			Code:    CodeBrowserUnavailable,
@@ -303,9 +315,10 @@ func (e *Environment) execute(ctx context.Context, request Request, operationID 
 	runCtx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
 	call := &runner{
-		env:    e,
-		ctx:    runCtx,
-		limits: limits,
+		env:             e,
+		ctx:             runCtx,
+		limits:          limits,
+		requestedTarget: request.Target,
 		envelope: Envelope{
 			Protocol: Protocol, Untrusted: true, Action: ActionRun,
 			OperationID: operationID, Target: effectiveTarget(request.Target),
@@ -375,7 +388,7 @@ func (e *Environment) refuse(target string, bad *Failure) Envelope {
 func nextFor(bad *Failure) string {
 	switch bad.Code {
 	case webtools.CodeNeedsRender, CodeBrowserUnavailable:
-		return "this address needs a browser to produce its text and this host has none; report that limit, or try a server-rendered address for the same content"
+		return "the selected reader did not obtain dynamic text; report that limit, or try a server-rendered address for the same content"
 	case webtools.CodePolicyDenied, webtools.CodePrivateDestination, webtools.CodeRedirectBlocked:
 		return "the address is outside what this host may reach; do not look for another way around the boundary, explain it"
 	case webtools.CodeRateLimited:

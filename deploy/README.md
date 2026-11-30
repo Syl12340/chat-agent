@@ -153,6 +153,8 @@ go build -trimpath -buildvcs=false -ldflags '-s -w' -o bin/chat-agent-linux-amd6
 
 网页工具支持公网域名和公网 IPv4/IPv6。HTTPS 默认端口为 443。将 `builtin.search:network:public-http` 加入 `CHAT_PLUGIN_GRANTS` 可以读取 HTTP 页面，默认端口为 80。配置了 `CHAT_WEB_HOSTS` 时，标准端口只接受列出的域名或公网 IP。非默认端口用 `CHAT_WEB_ORIGINS` 配置协议、主机和端口，例如 `https://docs.example.com:8443`。初始请求和每次重定向均拒绝私有及保留地址，并检查所用端口。配置的搜索引擎继续使用标准 HTTPS。
 
+Linux 可选浏览器仅在静态抓取成功但正文为空时启动。将签名校验后的 Chrome Stable 文件和所需运行库放入 root 拥有的 `/opt/chat-agent-browser/current/chromium`，把 `start-browser-worker.sh` 安装为同一发布目录的 `worker.sh`，安装并启用 `chat-agent-browser.socket` 和对应服务模板。最后将 `CHAT_WEB_BROWSER_SOCKET=/run/chat-agent-browser.sock` 加入 CA 配置。浏览器由 systemd 按连接启动，一次处理一页。页面及同源脚本、样式和只读请求经过 CA 原有出站规则。空配置、套接字不可用或渲染超时均沿用静态读取及 `NEEDS_RENDER`。独立浏览器组件需随上游安全版本更新。
+
 服务器运维和预设动作仍由 `CHAT_HOST_TOOL_SESSIONS` 或当前会话的运维开关授权。将 `builtin.server:filesystem:diagnostics://host` 加入 `CHAT_PLUGIN_GRANTS` 可启用运维插件。停用插件可将对应 ID 加入 `CHAT_PLUGINS_DISABLED`。
 
 工作区指向 `CHAT_WORKSPACE_ROOT` 的独立目录。执行动作可选，由 `CHAT_WORKSPACE_ACTIONS` 的 JSON 对象定义。键是模型可选的动作名，值是宿主配置的完整 argv 数组。只把受信动作放入白名单。执行器在 Linux 上以 CA 服务账号运行，使用进程组取消和固定超时。它继承服务单元的访问权限，适用于受信任务。

@@ -36,6 +36,7 @@ type Page struct {
 	// Content is the readable text, still what most answers quote from.
 	Content   string `json:"content"`
 	Truncated bool   `json:"truncated,omitempty"`
+	Rendered  bool   `json:"rendered,omitempty"`
 
 	// RequestedURL is what the caller passed, before redirects. FinalURL is only set
 	// when the two differ, so a citation can name the address it actually read.

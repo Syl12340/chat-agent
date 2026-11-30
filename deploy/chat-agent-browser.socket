@@ -1,0 +1,14 @@
+[Unit]
+Description=Optional Chat Agent browser socket
+
+[Socket]
+ListenStream=/run/chat-agent-browser.sock
+SocketUser=root
+SocketGroup=chat-agent
+SocketMode=0660
+Accept=yes
+MaxConnections=1
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

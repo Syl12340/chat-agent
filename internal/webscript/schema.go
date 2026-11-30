@@ -32,7 +32,7 @@ const schema = `{` +
 	`"deadline_seconds":{"type":"integer","minimum":1,"maximum":120,` +
 	`"description":"Optional wall-clock budget for the plan. The host may apply a smaller one."},` +
 	`"target":{"type":"string","enum":["static","auto","browser"],` +
-	`"description":"Which backend to use. static (default) is the host's HTTPS reader; auto picks the best available backend, which today is static; browser is reserved for a dynamic backend and fails closed with BROWSER_UNAVAILABLE because this host has none."},` +
+	`"description":"static (default) reads HTML directly. auto can invoke the optional browser if static HTML has no readable text. browser requests rendered HTML and returns BROWSER_UNAVAILABLE if this host has no configured worker."},` +
 	`"topic":{"type":"string","maxLength":32,` +
 	`"description":"For action=help: overview (default), ops, plan, errors or security."},` +
 	`"continue_on_error":{"type":"boolean",` +

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -29,6 +30,8 @@ type Config struct {
 	// commas or whitespace: they are the authorized sources a search may fall back
 	// to, in order. They are read and parsed directly; no wrapper sits in between.
 	SearchURL string
+	// BrowserSocket optionally points to a local, isolated renderer.
+	BrowserSocket string
 }
 type Resolver interface {
 	LookupIPAddr(context.Context, string) ([]net.IPAddr, error)
@@ -62,6 +65,7 @@ type Client struct {
 	http     *http.Client
 	resolver Resolver
 	pages    ObservationStore
+	browser  *browserRenderer
 }
 
 // Observations is shared by the page tools attached to this client's exit.
@@ -162,6 +166,9 @@ func New(c Config) (*Client, error) {
 		return nil, nil
 	}
 	client := &Client{hosts: map[string]bool{}, origins: map[string]bool{}, allowHTTP: c.AllowHTTP, resolver: net.DefaultResolver}
+	if c.BrowserSocket != "" && filepath.IsAbs(c.BrowserSocket) {
+		client.browser = &browserRenderer{socket: c.BrowserSocket, slot: make(chan struct{}, 1)}
+	}
 	for _, value := range c.AllowedHosts {
 		value = strings.TrimSpace(value)
 		if value == "" {
@@ -257,7 +264,8 @@ type requestPolicy struct {
 	// allowlist says the fetch allowlist governs this request's destinations. It is
 	// false for a search request: where an engine's own results page redirects is
 	// transport, while the allowlist answers "which pages may the model read".
-	allowlist bool
+	allowlist  bool
+	originOnly string
 	// hops records the redirect chain, so an observation can say where it ended up.
 	hops *[]string
 }
@@ -312,6 +320,9 @@ func (client *Client) checkRedirect(req *http.Request, via []*http.Request) erro
 		return &Failure{Stage: StagePolicy, Code: CodeRedirectBlocked, Message: "the redirect address is invalid, private or reserved", Host: req.URL.Hostname()}
 	}
 	policy := policyFrom(req.Context())
+	if policy.originOnly != "" && origin(target) != policy.originOnly {
+		return &Failure{Stage: StagePolicy, Code: CodeRedirectBlocked, Message: "browser resources must stay on the page origin", Host: target.Hostname()}
+	}
 	if denied := client.checkDestination(target, policy.allowlist); denied != nil {
 		denied.Code = CodeRedirectBlocked
 		return denied
@@ -387,9 +398,10 @@ func (c *Client) sourceHosts() []string {
 // response is one completed request: the bytes, what kind they are, and where they
 // actually came from once redirects were followed.
 type response struct {
-	Body      []byte
-	Kind      string
-	Truncated bool
+	Body           []byte
+	Kind           string
+	Truncated      bool
+	BrowserHeaders http.Header
 	// FinalURL is the address the body was served from, after the redirect chain.
 	FinalURL *url.URL
 	// Hops records each redirect destination, as host and path.
@@ -472,6 +484,14 @@ func (c *Client) get(ctx context.Context, u *url.URL, spec requestSpec) (respons
 	}
 	out.Body = data
 	out.Kind = strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
+	if c.browser != nil {
+		out.BrowserHeaders = http.Header{}
+		for _, name := range []string{"Content-Type", "Content-Security-Policy", "X-Content-Type-Options", "Permissions-Policy"} {
+			for _, value := range resp.Header.Values(name) {
+				out.BrowserHeaders.Add(name, value)
+			}
+		}
+	}
 	return out, nil
 }
 
@@ -520,6 +540,20 @@ func bounded(text string, n int) string {
 // actually landed, when it was read, and the fragment the address carried — that is
 // what makes a citation point at an observation instead of a guess.
 func (c *Client) Fetch(ctx context.Context, value string) (Page, error) {
+	return c.fetch(ctx, value, true, false)
+}
+
+func (c *Client) FetchStatic(ctx context.Context, value string) (Page, error) {
+	return c.fetch(ctx, value, false, false)
+}
+
+func (c *Client) FetchBrowser(ctx context.Context, value string) (Page, error) {
+	return c.fetch(ctx, value, true, true)
+}
+
+func (c *Client) BrowserEnabled() bool { return c != nil && c.browser != nil }
+
+func (c *Client) fetch(ctx context.Context, value string, allowBrowser, requireBrowser bool) (Page, error) {
 	if !c.FetchEnabled() {
 		return Page{}, failure(StagePolicy, CodePolicyDenied, "web fetch is disabled on this host")
 	}
@@ -555,8 +589,13 @@ func (c *Client) Fetch(ctx context.Context, value string) (Page, error) {
 		}
 		// An empty shell is what a JavaScript application looks like to a reader that
 		// does not run scripts. Retrying the same fetch cannot change that.
-		if page.Kind == KindEmpty {
-			return Page{}, &Failure{Stage: StageContent, Code: CodeNeedsRender, Message: "the page carries no readable text without running its scripts; this needs a rendering path", Host: observed.Hostname()}
+		if page.Kind == KindEmpty || requireBrowser {
+			if allowBrowser {
+				if rendered, ok := c.render(ctx, observed, response); ok {
+					return stamp(rendered), nil
+				}
+			}
+			return Page{}, &Failure{Stage: StageContent, Code: CodeNeedsRender, Message: "the selected browser reader did not produce readable page text", Host: observed.Hostname()}
 		}
 		if len(page.Content) > 12<<10 {
 			page.Truncated = true

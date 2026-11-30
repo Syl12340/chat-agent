@@ -41,17 +41,18 @@ const (
 
 // runner is the state of one plan execution.
 type runner struct {
-	env        *Environment
-	ctx        context.Context
-	limits     Limits
-	envelope   Envelope
-	aliases    map[string]*value
-	stepsDone  int
-	completed  int
-	totalSteps int
-	fetches    int
-	sources    []Source
-	artifacts  []Artifact
+	requestedTarget string
+	env             *Environment
+	ctx             context.Context
+	limits          Limits
+	envelope        Envelope
+	aliases         map[string]*value
+	stepsDone       int
+	completed       int
+	totalSteps      int
+	fetches         int
+	sources         []Source
+	artifacts       []Artifact
 	// firstFailure is kept so a plan that continues past an error still reports it.
 	firstFailure *Failure
 }
@@ -308,7 +309,16 @@ func (c *runner) fetch(index int, step Step, url string) (*webtools.Page, string
 		})
 	}
 	c.fetches++
-	page, err := c.env.Source.Fetch(c.ctx, url)
+	fetch := c.env.Source.Fetch
+	if browser := c.env.browser(); browser != nil {
+		switch c.requestedTarget {
+		case TargetBrowser:
+			fetch = browser.FetchBrowser
+		case TargetStatic, "":
+			fetch = browser.FetchStatic
+		}
+	}
+	page, err := fetch(c.ctx, url)
 	if err != nil {
 		return nil, "", stepFailure(index, step, classify(err))
 	}
@@ -319,13 +329,24 @@ func (c *runner) fetch(index int, step Step, url string) (*webtools.Page, string
 	if id == "" {
 		return nil, "", stepFailure(index, step, failure(StageOperation, CodeUnknownRef, "could not allocate a page handle"))
 	}
+	via := pageBackend(page)
+	if page.Rendered {
+		c.envelope.Target = TargetBrowser
+	}
 	c.addSource(Source{
-		URL: page.URL, Via: "static-http", PageID: id, Revision: revision,
+		URL: page.URL, Via: via, PageID: id, Revision: revision,
 		Kind: page.Kind, Bytes: page.Bytes,
 		FetchedAt: page.FetchedAt, Step: stepName(index, step),
 	})
 	page.PageID, page.Revision = id, revision
 	return &page, id, nil
+}
+
+func pageBackend(page webtools.Page) string {
+	if page.Rendered {
+		return "dynamic-browser"
+	}
+	return "static-http"
 }
 
 func (c *runner) addSource(source Source) {
@@ -352,6 +373,7 @@ func pageValue(page *webtools.Page, id string) *value {
 		"link_count":    page.LinkCount,
 		"table_count":   page.TableCount,
 		"truncated":     page.Truncated,
+		"rendered":      page.Rendered,
 		"excerpt":       clip(page.Content, maxExcerpt),
 		"next":          "read it with page.outline, page.content, page.links, page.table or page.find, using this step's alias in \"from\"",
 	}}
@@ -359,6 +381,8 @@ func pageValue(page *webtools.Page, id string) *value {
 
 func (c *runner) webInfo() *value {
 	searchable := c.env.Source != nil && c.env.Source.SearchEnabled()
+	browser := c.env.browser()
+	browserConfigured := browser != nil && browser.BrowserEnabled()
 	return &value{kind: kindObject, data: map[string]any{
 		"protocol":         Protocol,
 		"target":           TargetStatic,
@@ -366,11 +390,11 @@ func (c *runner) webInfo() *value {
 		"backends": []any{
 			map[string]any{
 				"name": "static-http", "available": c.env.Source != nil,
-				"notes": "the host's egress client: HTTPS only, private and reserved addresses refused, redirects are bounded and checked at each hop, size and time bounded",
+				"notes": "the host's public HTTP(S) egress rules apply at every hop, with bounded size and time",
 			},
 			map[string]any{
-				"name": "dynamic-browser", "available": false,
-				"notes": "this endpoint has no configured browser worker; target=browser returns BROWSER_UNAVAILABLE",
+				"name": "dynamic-browser", "available": browserConfigured,
+				"notes": "uses a configured worker for read-only rendering, with same-origin resource requests mediated by the host",
 			},
 		},
 		"workspace": c.env.Files.Status(),
@@ -470,7 +494,7 @@ func (c *runner) pageUse(index int, step Step) (*value, *Failure) {
 	if step.Revision > 0 && step.Revision != entry.Revision {
 		return nil, stepFailure(index, step, errStaleRef())
 	}
-	c.addSource(Source{URL: entry.URL, Via: "static-http", PageID: entry.PageID, Revision: entry.Revision,
+	c.addSource(Source{URL: entry.URL, Via: pageBackend(entry), PageID: entry.PageID, Revision: entry.Revision,
 		Kind: entry.Kind, Bytes: entry.Bytes, FetchedAt: entry.FetchedAt, Step: stepName(index, step)})
 	return pageValue(&entry, step.PageID), nil
 }

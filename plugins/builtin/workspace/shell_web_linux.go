@@ -42,6 +42,7 @@ type shellWebPage struct {
 	Revision  int             `json:"revision"`
 	Links     []webtools.Link `json:"links,omitempty"`
 	Truncated bool            `json:"truncated,omitempty"`
+	Rendered  bool            `json:"rendered,omitempty"`
 }
 
 // The child inherits two pipes, never a socket. The host accepts a closed
@@ -134,7 +135,7 @@ func (b *shellWebAccess) request(ctx context.Context, req shellWebRequest) shell
 		links := page.Links[:min(len(page.Links), 12)]
 		return shellWebResponse{Code: "OK", Result: shellWebPage{
 			URL: page.URL, Title: page.Title, Content: page.Content, PageID: id, Revision: revision,
-			Links: links, Truncated: page.Truncated || len(links) < page.LinkCount,
+			Links: links, Truncated: page.Truncated || len(links) < page.LinkCount, Rendered: page.Rendered,
 		}}
 	case "search":
 		report, results, err := b.client.SearchDetailed(ctx, req.Value)
