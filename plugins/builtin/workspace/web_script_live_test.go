@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"encoding/json"
+	"image/png"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -41,7 +42,8 @@ func TestLiveWebScriptPlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := webtools.New(webtools.Config{Enabled: true, AllowedHosts: []string{parsed.Hostname()}})
+	browserSocket := os.Getenv("CA_LIVE_BROWSER_SOCKET")
+	client, err := webtools.New(webtools.Config{Enabled: true, AllowedHosts: []string{parsed.Hostname()}, BrowserSocket: browserSocket})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,6 +80,12 @@ func TestLiveWebScriptPlan(t *testing.T) {
 		},
 		"state": map[string]any{"phase": "live-verification"},
 	}
+	if browserSocket != "" {
+		steps := plan["steps"].([]map[string]any)
+		plan["steps"] = append(steps, map[string]any{
+			"op": "page.screenshot", "from": "home", "path": "exports/viewport.png", "as": "capture",
+		})
+	}
 	arguments, err := json.Marshal(plan)
 	if err != nil {
 		t.Fatal(err)
@@ -107,6 +115,19 @@ func TestLiveWebScriptPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	file.Close()
+	if browserSocket != "" {
+		receipt := objectOf(objectOf(result.Results["capture"])["artifact"])
+		digest, _ := receipt["sha256"].(string)
+		image, _, mediaType, _, err := OpenDownload(root, "exports/viewport.png", digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		config, err := png.DecodeConfig(image)
+		image.Close()
+		if err != nil || receipt["format"] != "png" || len(digest) != 64 || mediaType != "image/png" || config.Width != 1000 || config.Height != 760 {
+			t.Fatalf("invalid screenshot or receipt: %+v, %+v, %v", receipt, config, err)
+		}
+	}
 	reader, exists := catalog.Tool("web_read")
 	if !exists {
 		t.Fatal("web_read is not registered")

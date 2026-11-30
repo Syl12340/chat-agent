@@ -97,7 +97,7 @@
           <div class="composer-bottom"><button id="image-add" class="image-add" type="button" aria-label="添加资料" aria-haspopup="dialog" aria-controls="composer-materials" disabled>＋</button><label id="permission-control" class="permission-control" title="这台机器对这个会话开放什么" hidden><span class="sr-only">服务器运维访问</span><svg class="permission-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4-2.7 7.7-7 10-4.3-2.3-7-6-7-10V6l7-3z"/><path d="m9 12 2 2 4-4"/></svg><select id="permission-picker" class="permission-picker" aria-label="服务器运维访问" disabled><option value="conversation">运维关闭</option></select></label><button id="supplement-send" class="text-button" type="submit" hidden>补充当前任务</button><span class="composer-spacer"></span><label class="thinking-control"><span class="sr-only">思考强度</span><select id="thinking-picker" class="thinking-picker" aria-label="选择思考强度" title="更高强度可能增加等待时间与用量" disabled><option value="off">关闭思考</option></select></label><label class="model-select-label"><span class="sr-only">对话模型</span><select id="model-picker" class="model-picker" aria-label="选择对话模型" disabled><option>chat-agent</option></select></label><span id="model-label" class="sr-only" aria-hidden="true">chat-agent</span><button id="voice-input" class="voice-input" type="button" title="系统识别可能联网；文字确认后才发送" hidden>语音输入</button><button id="send" class="send-button" type="submit" aria-label="发送消息" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button><button id="stop" class="stop-button" type="button" aria-label="停止生成" title="停止生成" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2.5"/></svg></button></div>
           <p id="image-hint" class="image-hint" role="status" hidden></p>
         </form>
-        <div id="composer-dock" class="composer-dock" hidden><span id="dock-activity" class="dock-pill" role="status" hidden></span><span id="dock-usage" class="dock-pill" role="status" hidden></span><span class="dock-spacer"></span><span id="dock-context" class="dock-pill dock-context" role="status" hidden></span></div>
+        <div id="composer-dock" class="composer-dock" hidden><button id="dock-activity" class="dock-pill" type="button" aria-haspopup="dialog" aria-controls="dock-details" hidden></button><button id="dock-usage" class="dock-pill" type="button" aria-haspopup="dialog" aria-controls="dock-details" hidden></button><span class="dock-spacer"></span><button id="dock-context" class="dock-pill dock-context" type="button" aria-haspopup="dialog" aria-controls="dock-details" hidden></button></div>
         <p class="composer-hint"><span>Enter 发送 · Shift + Enter 换行</span><span>AI 的回答可能存在偏差，请核实重要信息</span></p>
       </div>
     </main>
@@ -120,6 +120,10 @@
     <button type="button" data-forward="memory-open">记忆管理</button>
     <button type="button" data-forward="reset-chat">重置会话</button>
     <button type="button" data-forward="delete-session" class="danger-action">删除会话</button>
+  </dialog>
+  <dialog id="dock-details" class="knowledge-dialog dock-details" aria-labelledby="dock-details-title">
+    <div class="dialog-heading"><h2 id="dock-details-title">对话用量</h2><form method="dialog"><button class="icon-button" aria-label="关闭对话用量" autofocus>×</button></form></div>
+    <dl id="dock-detail-values"></dl>
   </dialog>
   <dialog id="image-viewer" class="image-viewer" aria-label="图片预览"><button id="image-viewer-close" type="button" aria-label="关闭图片预览">×</button><img id="image-viewer-image" alt="放大的对话图片"></dialog>
 

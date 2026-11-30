@@ -4,6 +4,8 @@
 
 后续实施和验证见 [0.7.68 沙箱执行与网页交接](shell-runtime-0.7.68.md)。下方保留原始工作树交接记录。
 
+0.7.73 接手状态：会话过程按提供商返回的步骤显示思考，输入区统计支持展开查看用量，`web_script` 可将浏览器视口截图交付为工作区 PNG。Q3 过程折叠、Q6 运行中补充、Q8 跨轮网页发现与多来源配置已有实现。Q1 采用按模型配置，ECNU Max 和 Plus 的默认值可对照 [ECNU 模型文档](https://developer.ecnu.edu.cn/vitepress/llm/model.html)。权限档位和按上下文水位压缩属于独立策略决策。
+
 ## 1. 项目与硬约束
 
 - **chat-agent（CA）**：Go 1.26 单体服务 + 嵌入式 PWA（`web/`，原生 JS，无框架）+ Android WebView 外壳（APK 内只多一个 `assets/export-bridge.js`）。

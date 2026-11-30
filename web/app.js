@@ -814,7 +814,7 @@ function reasoningHeadline(text, running) {
   return running ? '' : strip(text.split('\n')[0] || '');
 }
 
-function showReasoning(article, text, key, status = 'completed') {
+function showReasoning(article, text, key, status = 'completed', atStart = false) {
   if (!text || !article) return;
   let view = reasoningViews.get(key);
   if (!view) {
@@ -823,9 +823,8 @@ function showReasoning(article, text, key, status = 'completed') {
     // flex row cannot, and a long sentence then widened the whole message column
     // past the viewport on a phone.
     const labelText=document.createElement('span'); labelText.className='reasoning-label';
-    node.className='reasoning-log'; node.dataset.historyDetails='reasoning'; body.className='reasoning-body'; summary.append(labelText); node.append(summary,body);
-    view={node,summary,label:labelText,body,manual:false};
-    summary.addEventListener('click',()=>{view.manual=true;});
+    node.className='reasoning-log'; node.dataset.historyDetails=key; body.className='reasoning-body'; summary.append(labelText); node.append(summary,body);
+    view={node,summary,label:labelText,body};
     reasoningViews.set(key,view);
   }
   const running = status === 'running';
@@ -835,7 +834,7 @@ function showReasoning(article, text, key, status = 'completed') {
   view.summary.title = headline || label;
   if (view.body.textContent!==text) view.body.textContent=text;
   const flow = article.querySelector('.message-flow');
-  if (flow) { if (flow.firstElementChild !== view.node) flow.prepend(view.node); }
+  if (flow) { if (atStart) flow.prepend(view.node); else flow.append(view.node); }
   else article.querySelector('.message-role')?.after(view.node);
   while(reasoningViews.size>96) {
     const unused=[...reasoningViews].find(([k,v])=>k!==key && !v.node.isConnected);
@@ -920,7 +919,7 @@ function describeStatsDetail(stats) {
 // measurements; the context share is the newest request's prompt side, which is
 // what the next request starts from.
 function summarizeDock(turns) {
-  const totals = { turns: 0, steps: 0, decodeMs: 0, decodeTokens: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, latestPrompt: 0, latestWindow: 0, latestSequence: -Infinity };
+  const totals = { turns: 0, steps: 0, decodeMs: 0, decodeTokens: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0, latestPrompt: 0, latestWindow: 0, latestSequence: -Infinity };
   for (const turn of turns) {
     const stats = turn?.stats;
     if (!stats || !stats.steps) continue;
@@ -935,6 +934,7 @@ function summarizeDock(turns) {
     totals.cacheRead += usage.cache_read_tokens || 0;
     totals.cacheWrite += usage.cache_write_tokens || 0;
     totals.output += usage.output_tokens || 0;
+    totals.reasoning += usage.reasoning_tokens || 0;
     const prompt = stats.latest_prompt_tokens || 0;
     const sequence = Number.isFinite(turn.sequence) ? turn.sequence : totals.turns;
     if (sequence >= totals.latestSequence) { totals.latestPrompt = prompt; totals.latestWindow = stats.context_window || 0; totals.latestSequence = sequence; }
@@ -981,10 +981,50 @@ function dockRing(percent) {
   return svg;
 }
 
+let dockTotals, dockSession;
+
+function renderDockDetails(totals) {
+  const billed = totals.input + totals.cacheRead + totals.cacheWrite;
+  const rows = [
+    ['累计轮次 / 模型调用', `${totals.turns} / ${totals.steps}`],
+    ['未缓存输入', totals.input],
+    ['缓存读取', totals.cacheRead],
+    ['缓存写入', totals.cacheWrite],
+    ...(billed ? [['提示缓存命中率', `${(totals.cacheRead / billed * 100).toFixed(1)}%`]] : []),
+    ['输出 token', totals.output],
+    ...(totals.reasoning ? [['其中思考 token', totals.reasoning]] : []),
+    ...(totals.decodeMs ? [['实际生成累计耗时', `${(totals.decodeMs / 1000).toFixed(1)} 秒`], ['生成速度', dockSpeedText(totals)]] : []),
+    ...(totals.latestPrompt ? [['最近一次上下文', `${totals.latestPrompt.toLocaleString()} token`]] : []),
+    ...(totals.latestPrompt && totals.latestWindow ? [['该模型上下文上限', `${totals.latestWindow.toLocaleString()} token`]] : []),
+  ];
+  const detail = $('dock-detail-values');
+  detail.replaceChildren(...rows.flatMap(([label, value]) => {
+    const term = document.createElement('dt'), entry = document.createElement('dd');
+    term.textContent = label;
+    entry.textContent = value.toLocaleString();
+    return [term, entry];
+  }));
+}
+
+for (const id of ['dock-activity', 'dock-usage', 'dock-context']) {
+  $(id).addEventListener('click', () => {
+    const dialog = $('dock-details');
+    if (dockTotals && dockSession === state.current && !dialog.open) {
+      renderDockDetails(dockTotals);
+      dialog.showModal();
+    }
+  });
+}
+
 function updateDock(turns) {
   const dock = $('composer-dock');
   if (!dock) return;
   const totals = summarizeDock(turns);
+  const dialog = $('dock-details');
+  if (dialog.open && dockSession !== state.current) dialog.close();
+  dockTotals = totals;
+  dockSession = state.current;
+  if (dialog.open) renderDockDetails(totals);
   const activity = $('dock-activity'), usage = $('dock-usage'), context = $('dock-context');
 
   const ran = totals.steps ? `${totals.turns} 轮 · ${totals.steps} 步` : '';
@@ -1104,7 +1144,8 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
   }
   const owner = index => [...turns].reverse().find(root => root.batch_id===root.id && index >= root.start_index && (root.status === 'running' || index < root.end_index));
   let current = null, currentStart = -1;
-  const calls = new Map(), inserted = new Set();
+  const calls = new Map(), inserted = new Set(), reasoningSteps = new Map();
+  const reasoningKey = (root, index) => `${state.current}:reasoning:${root.id}:${index}`;
   let legacyUser = 0;
   const incomplete = root => {
     if (inserted.has(root.id)) return; inserted.add(root.id);
@@ -1116,7 +1157,12 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
     const remainder = root.text?.startsWith(committed) ? root.text.slice(committed.length) : root.text || '';
     if (root.status === 'running' && !remainder && committed && messages.slice(root.start_index,end).some(m => m.role === 'assistant' && !m.tool_calls?.length && m.content)) return;
     if (!current || currentStart < root.start_index) { current = makeCard('assistant','',`${state.current}:turn:${root.id}`); currentStart = end; }
-    if (remainder) current.setText([current.text,remainder].filter(Boolean).join('\n\n'));
+    const steps = reasoningSteps.get(root.id) || [];
+    const delivered = steps.filter(Boolean).join('\n\n');
+    const combined = root.reasoning_content || '';
+    const pending = delivered === '' ? combined : combined.startsWith(delivered + '\n\n') ? combined.slice(delivered.length + 2) : '';
+    if (pending) showReasoning(current.node, pending, reasoningKey(root, steps.length), root.status);
+    if (remainder) current.appendSegment(remainder,{role:state.roleID,session:state.current,messageIndex:-1,sha256:'',eligible:false,floor:uiFloor});
     for (const tool of root.tools || []) if (!calls.has(`${root.id}:${tool.id}`)) {
       const active = root.status === 'running';
       const event = !active && tool.status === 'running' ? {...tool,status:'unfinished'} : tool;
@@ -1134,9 +1180,16 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
     else if (message.role === 'assistant') {
       const final = !message.tool_calls?.length && (!root || root.status === 'completed' && index === root.end_index - 1);
       const source={role:state.roleID,session:state.current,messageID:message.id || '',messageIndex:index,sha256:hashes.get(index) || '',eligible:Boolean(hashes.get(index) && root && final),floor:uiFloor,segmented:final,origin:message.origin || '',interrupted:message.interrupted === true};
-      if (!current) { current = makeCard('assistant',message.content,key,[],source); currentStart = index; }
-      else if (message.content) current.appendSegment(message.content,source);
-      if (!root && message.reasoning_content) showReasoning(current.node,message.reasoning_content,`${state.current}:reasoning:${index}`);
+      if (!current) { current = makeCard('assistant','',key,[],source); currentStart = index; }
+      let thoughtKey = `${state.current}:reasoning:${stableKey}`;
+      if (root) {
+        if (!reasoningSteps.has(root.id)) reasoningSteps.set(root.id, []);
+        const steps = reasoningSteps.get(root.id);
+        thoughtKey = reasoningKey(root, steps.length);
+        steps.push(message.reasoning_content || '');
+      }
+      showReasoning(current.node, message.reasoning_content, thoughtKey, message.interrupted ? 'interrupted' : 'completed');
+      if (message.content) current.appendSegment(message.content,source);
       for (const call of message.tool_calls || []) { toolLog(current,{id:call.id,name:call.function.name},true); calls.set(`${root?.id || `legacy-${legacyUser}`}:${call.id}`,{card:current,name:call.function.name}); }
       if (!message.tool_calls?.length) {
         if (!root || root.status === 'completed') {
@@ -1155,17 +1208,16 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
     }
   }
   for (const root of roots) if (root.status === 'running' || ['failed','canceled','interrupted'].includes(root.status) && root.end_index >= messages.length) incomplete(root);
-  for (const root of roots) {
-    const end=root.status==='running' ? messages.length : root.end_index;
-    const reasoning=root.reasoning_content || messages.slice(root.start_index,end).filter(m=>m.role==='assistant').map(m=>m.reasoning_content || '').filter(Boolean).join('\n\n');
-    showReasoning(fragment.querySelector(`[data-message-id="${CSS.escape(`${state.current}:turn:${root.id}`)}"].assistant`),reasoning,`${state.current}:reasoning:turn:${root.id}`,root.status);
+  for (const root of roots) if (root.status === 'completed' && !reasoningSteps.get(root.id)?.some(Boolean)) {
+    showReasoning(fragment.querySelector(`[data-message-id="${CSS.escape(`${state.current}:turn:${root.id}`)}"].assistant`),
+      root.reasoning_content, reasoningKey(root, 0), root.status, true);
   }
   for (const t of relevant.filter(t => t.status === 'queued').sort((a,b) => a.sequence - b.sequence)) {
     const pending = makeCard('user',t.content,`${state.current}:user:${t.id}`,t.images || []); pending.node.classList.add('queued'); pending.status.textContent = '待发送';
   }
   for (const node of fragment.querySelectorAll('[data-history-details]')) {
     const saved = details.get(historyDetailKey(node));
-    if (saved && node.dataset.historyDetails !== 'reasoning') node.open = saved.open;
+    if (saved) node.open = saved.open;
   }
   // Reuse unchanged cards instead of replacing the whole list. A rebuilt node
   // loses what the reader had open - tool details, reasoning sections, and the

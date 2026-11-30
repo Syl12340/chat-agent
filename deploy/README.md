@@ -153,7 +153,9 @@ go build -trimpath -buildvcs=false -ldflags '-s -w' -o bin/chat-agent-linux-amd6
 
 网页工具支持公网域名和公网 IPv4/IPv6。HTTPS 默认端口为 443。将 `builtin.search:network:public-http` 加入 `CHAT_PLUGIN_GRANTS` 可以读取 HTTP 页面，默认端口为 80。配置了 `CHAT_WEB_HOSTS` 时，标准端口只接受列出的域名或公网 IP。非默认端口用 `CHAT_WEB_ORIGINS` 配置协议、主机和端口，例如 `https://docs.example.com:8443`。初始请求和每次重定向均拒绝私有及保留地址，并检查所用端口。配置的搜索引擎继续使用标准 HTTPS。
 
-Linux 可选浏览器仅在静态抓取成功但正文为空时启动。将签名校验后的 Chrome Stable 文件和所需运行库放入 root 拥有的 `/opt/chat-agent-browser/current/chromium`，把 `start-browser-worker.sh` 安装为同一发布目录的 `worker.sh`，安装并启用 `chat-agent-browser.socket` 和对应服务模板。最后将 `CHAT_WEB_BROWSER_SOCKET=/run/chat-agent-browser.sock` 加入 CA 配置。浏览器由 systemd 按连接启动，一次处理一页。页面及同源脚本、样式和只读请求经过 CA 原有出站规则。空配置、套接字不可用或渲染超时均沿用静态读取及 `NEEDS_RENDER`。独立浏览器组件需随上游安全版本更新。
+Linux 默认网页读取在静态抓取成功而正文为空时尝试可选浏览器。将签名校验后的 Chrome Stable 文件和所需运行库放入 root 拥有的 `/opt/chat-agent-browser/current/chromium`，把 `start-browser-worker.sh` 安装为同一发布目录的 `worker.sh`，安装并启用 `chat-agent-browser.socket` 和对应服务模板。最后将 `CHAT_WEB_BROWSER_SOCKET=/run/chat-agent-browser.sock` 加入 CA 配置。浏览器由 systemd 按连接启动，一次处理一页。页面及同源脚本、样式和只读请求经过 CA 原有出站规则。空配置、套接字不可用或渲染超时均沿用静态读取及 `NEEDS_RENDER`。独立浏览器组件需随上游安全版本更新。
+
+`web_script` 的 `page.screenshot` 从已经打开或恢复的页面取网址，再用独立浏览器拍摄当时的 1000×760 视口。给 `from` 传页面别名，给 `path` 传批准工作区内的新 `.png` 文件名。响应带实际到达的网址和文件校验和，文件经 `workspace_share` 交付。
 
 服务器运维和预设动作仍由 `CHAT_HOST_TOOL_SESSIONS` 或当前会话的运维开关授权。将 `builtin.server:filesystem:diagnostics://host` 加入 `CHAT_PLUGIN_GRANTS` 可启用运维插件。停用插件可将对应 ID 加入 `CHAT_PLUGINS_DISABLED`。
 

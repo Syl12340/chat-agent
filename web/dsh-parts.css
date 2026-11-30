@@ -456,6 +456,17 @@
 
 .dock-pill:hover { background: var(--surface-container); color: var(--on-surface); }
 
+.dock-details { width: min(380px, calc(100vw - 24px)); }
+.dock-details dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px 16px;
+  margin: 12px 0 0;
+  font-size: 14px;
+}
+.dock-details dt { color: var(--on-surface-variant); }
+.dock-details dd { margin: 0; text-align: end; font-variant-numeric: tabular-nums; }
+
 .dock-pill svg { width: 13px; height: 13px; flex: none; }
 
 .dock-pill .dock-sep { opacity: .55; margin: 0 1px; }

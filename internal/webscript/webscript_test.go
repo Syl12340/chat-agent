@@ -351,7 +351,7 @@ func TestImpossiblePlansAreRefusedBeforeAnyFetch(t *testing.T) {
 		steps []Step
 		code  string
 	}{
-		{"unknown op", []Step{{Op: "page.screenshot"}}, CodeUnknownOp},
+		{"unknown op", []Step{{Op: "page.execute_raw"}}, CodeUnknownOp},
 		{"from a later step", []Step{{Op: OpPageContent, From: "home"}}, CodeInvalidStep},
 		{"read a page from links", []Step{
 			{Op: OpPageOpen, URL: homeURL, As: "home"},

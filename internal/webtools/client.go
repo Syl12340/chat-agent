@@ -591,7 +591,7 @@ func (c *Client) fetch(ctx context.Context, value string, allowBrowser, requireB
 		// does not run scripts. Retrying the same fetch cannot change that.
 		if page.Kind == KindEmpty || requireBrowser {
 			if allowBrowser {
-				if rendered, ok := c.render(ctx, observed, response); ok {
+				if rendered, _, ok := c.render(ctx, observed, response, false); ok {
 					return stamp(rendered), nil
 				}
 			}

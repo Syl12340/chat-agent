@@ -226,6 +226,8 @@ func (c *runner) execute(index int, step Step) (*value, *Failure) {
 		return c.pageFind(index, step)
 	case OpPageFollow:
 		return c.pageFollow(index, step)
+	case OpScreenshot:
+		return c.screenshot(index, step)
 	case OpLocator:
 		return c.locate(index, step)
 	case OpDataFilter, OpDataSort, OpDataProject, OpDataTake, OpDataCount:

@@ -25,6 +25,7 @@ const (
 	OpPageTable     = "page.table"
 	OpPageFind      = "page.find"
 	OpPageFollow    = "page.follow"
+	OpScreenshot    = "page.screenshot"
 	OpLocator       = "locator.query"
 	OpDataFilter    = "data.filter"
 	OpDataSort      = "data.sort"
@@ -42,7 +43,7 @@ const (
 // OpNames is the discoverable vocabulary, in the order web.info and help report it.
 var OpNames = []string{
 	OpWebSearch, OpWebInfo,
-	OpPageOpen, OpPageUse, OpPageOutline, OpPageContent, OpPageLinks, OpPageTable, OpPageFind, OpPageFollow,
+	OpPageOpen, OpPageUse, OpPageOutline, OpPageContent, OpPageLinks, OpPageTable, OpPageFind, OpPageFollow, OpScreenshot,
 	OpLocator,
 	OpDataFilter, OpDataSort, OpDataProject, OpDataTake, OpDataCount,
 	OpExport, OpArtifacts,
@@ -75,7 +76,7 @@ func stepProducedKind(op string) string {
 		return kindSearch
 	case OpPageOpen, OpPageUse, OpPageFollow:
 		return kindPage
-	case OpPageOutline, OpExport, OpArtifacts, OpWorkspaceRead, OpWorkspaceList, OpDownload, OpStateSet, OpWebInfo:
+	case OpPageOutline, OpScreenshot, OpExport, OpArtifacts, OpWorkspaceRead, OpWorkspaceList, OpDownload, OpStateSet, OpWebInfo:
 		return kindObject
 	case OpPageTable:
 		return kindRows
@@ -199,7 +200,7 @@ func sourceKindAllowed(op, kind string) bool {
 	switch op {
 	case OpPageOpen, OpDownload:
 		return kind == kindSearch
-	case OpPageOutline, OpPageContent, OpPageLinks, OpPageTable, OpPageFind, OpPageFollow:
+	case OpPageOutline, OpPageContent, OpPageLinks, OpPageTable, OpPageFind, OpPageFollow, OpScreenshot:
 		return kind == kindPage
 	case OpLocator:
 		return kind == kindPage || kind == kindLinks || kind == kindTables
@@ -219,7 +220,7 @@ func sourceKindHint(op string) string {
 	switch op {
 	case OpPageOpen, OpDownload:
 		return "use the alias of web.search and the zero-based index of the result"
-	case OpPageOutline, OpPageContent, OpPageLinks, OpPageTable, OpPageFind, OpPageFollow:
+	case OpPageOutline, OpPageContent, OpPageLinks, OpPageTable, OpPageFind, OpPageFollow, OpScreenshot:
 		return "it needs a page: open or restore one with page.open, page.use or page.follow"
 	case OpLocator:
 		return "it needs a page or a links result"
@@ -277,6 +278,12 @@ func validateStepFields(index int, step Step, limits Limits) *Failure {
 		return needs(strings.TrimSpace(step.PageID) != "", "page_id is required; take it from an earlier page.open result or from state")
 	case OpPageOutline:
 		return needs(step.From != "", "from is required: the alias of a page step")
+	case OpScreenshot:
+		if bad := needs(step.From != "", "from must name an observed page"); bad != nil {
+			return bad
+		}
+		return needs(strings.HasSuffix(strings.ToLower(step.Path), ".png") && len(step.Path) <= 200,
+			"path must be a relative .png workspace path up to 200 bytes")
 	case OpPageContent:
 		if bad := needs(step.From != "", "from is required: the alias of a page step"); bad != nil {
 			return bad

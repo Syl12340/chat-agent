@@ -49,6 +49,7 @@ func helpFor(topic string, limits Limits) *Help {
 			Text: "web.search(query, limit) · web.info() reports backends, limits and the step list. " +
 				"page.open(url or from + zero-based search index) · page.use(page_id, revision) · page.outline · page.content(offset, limit) · page.links(filter, limit) · page.table(ref|index) · page.find(query) · page.follow(ref|url). " +
 				"workspace.download(url or from + zero-based search index, path, optional expected_sha256) saves up to 4 MiB to a new workspace file through the same host egress policy. " +
+				"page.screenshot(from, path ending in .png) captures a fresh viewport of an observed page with the optional browser; use workspace_share to present the file. " +
 				"locator.query(from, field=link|table, filter, ref, limit) selects without opening anything. " +
 				"data.filter(from, field, filter) · data.sort(from, field, desc) · data.project(from, fields) · data.take(from, offset, limit) · data.count(from). " +
 				"artifacts.export(from, name, format=json|csv|md|txt, expected_sha256) · artifacts.list. " +
