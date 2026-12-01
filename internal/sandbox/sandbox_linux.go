@@ -230,14 +230,22 @@ func Run(policy Policy, argv []string) error {
 	// the whole service down. They stay looser than the service's own ceiling
 	// (MemoryMax=256M, TasksMax=128) because the shell needs room to start a Python or
 	// Node interpreter; the cgroup remains the outer bound for the unit.
-	for resource, limit := range map[int]syscall.Rlimit{
+	limits := map[int]syscall.Rlimit{
 		syscall.RLIMIT_CORE:   {Cur: 0, Max: 0},
 		syscall.RLIMIT_FSIZE:  {Cur: 32 << 20, Max: 32 << 20},
 		syscall.RLIMIT_NOFILE: {Cur: 64, Max: 64},
 		syscall.RLIMIT_CPU:    {Cur: 15, Max: 15},
 		syscall.RLIMIT_AS:     {Cur: 512 << 20, Max: 512 << 20},
 		rlimitProcesses:       {Cur: 64, Max: 64},
-	} {
+	}
+	if os.Getenv(TaskCgroupEnv) != "" {
+		delete(limits, syscall.RLIMIT_AS)
+		delete(limits, rlimitProcesses)
+		delete(limits, syscall.RLIMIT_CPU)
+		limits[syscall.RLIMIT_FSIZE] = syscall.Rlimit{Cur: 128 << 20, Max: 128 << 20}
+		limits[syscall.RLIMIT_NOFILE] = syscall.Rlimit{Cur: 1024, Max: 1024}
+	}
+	for resource, limit := range limits {
 		if err := syscall.Setrlimit(resource, &limit); err != nil {
 			return fmt.Errorf("设置沙箱资源限制失败：%w", err)
 		}
@@ -247,7 +255,7 @@ func Run(policy Policy, argv []string) error {
 	if err != nil {
 		return fmt.Errorf("找不到命令 %q：%w", argv[0], err)
 	}
-	env := []string{"PATH=/usr/bin:/bin:/usr/local/bin", "LANG=C.UTF-8", "HOME=/nonexistent"}
+	env := []string{"PATH=/usr/local/go/bin:/usr/bin:/bin:/usr/local/bin", "LANG=C.UTF-8", "HOME=/nonexistent"}
 	if tmp := os.Getenv("TMPDIR"); filepath.IsAbs(tmp) {
 		for _, writable := range policy.Writable {
 			if filepath.Clean(writable) == filepath.Clean(tmp) {
@@ -255,6 +263,12 @@ func Run(policy Policy, argv []string) error {
 				env = append(env, "TMPDIR="+tmp)
 				break
 			}
+		}
+	}
+	// These values are supplied by the launcher, whose environment starts empty.
+	for _, key := range []string{"GOCACHE", "GOMODCACHE", "XDG_CACHE_HOME", "PIP_CACHE_DIR", "NPM_CONFIG_CACHE", "GOTOOLCHAIN", "GOMAXPROCS"} {
+		if value := os.Getenv(key); value != "" {
+			env = append(env, key+"="+value)
 		}
 	}
 	return syscall.Exec(binary, argv, env)

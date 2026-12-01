@@ -1,0 +1,127 @@
+.welcome {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: 12px;
+  padding: min(12vh, 84px) 12px 24px;
+}
+
+.welcome img {
+  border-radius: 14px;
+}
+
+.welcome h1 {
+  margin: 4px 0 0;
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.4px;
+}
+
+.welcome p {
+  margin: 0;
+  max-width: 480px;
+  color: var(--ink-secondary);
+  font-size: 14px;
+}
+
+.suggestions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+  width: 100%;
+  margin-top: 14px;
+}
+
+.suggestionBtn {
+  display: grid;
+  gap: 4px;
+  padding: 14px 16px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  background: var(--surface-card);
+  color: var(--ink-primary);
+  text-align: left;
+  transition: background-color 140ms var(--ease-standard), border-color 140ms var(--ease-standard);
+}
+
+.suggestionBtn:hover:not(:disabled) {
+  background: var(--surface-elevated);
+  border-color: var(--border-strong);
+}
+
+.suggestionBtn strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.suggestionBtn small {
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.suggestionIcon {
+  font-size: 16px;
+  color: var(--accent-primary);
+}
+
+.turnsList {
+  display: flex;
+  flex-direction: column;
+}
+
+.noticeBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  max-width: var(--canvas-max-width);
+  margin: 0 auto 6px;
+  padding: 6px 14px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent-primary);
+  font-size: 12px;
+}
+
+.noticeBar button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.queueBar {
+  display: grid;
+  gap: 4px;
+  max-width: var(--canvas-max-width);
+  margin: 0 auto 6px;
+  padding: 0 16px;
+}
+
+.queueRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-card);
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.queueActions {
+  display: flex;
+  gap: 6px;
+}
+
+.queueRow button {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-pill);
+  background: var(--surface-canvas);
+  color: var(--accent-primary);
+  padding: 2px 10px;
+  font-size: 12px;
+}

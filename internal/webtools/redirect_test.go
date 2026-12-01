@@ -48,6 +48,24 @@ func redirectClient(t *testing.T, hosts ...string) (*Client, *redirectFake) {
 // A public HTTPS redirect is ordinary navigation and used to be reported as a wall.
 // The page must land, remember where it landed, and resolve its relative links
 // against the address the bytes actually came from.
+func TestOperationApprovedDownloadChecksEveryHop(t *testing.T) {
+	client, fake := redirectClient(t, "origin.example", "moved.example")
+	fake.location = func(req *http.Request) (int, string) {
+		if req.URL.Hostname() == "origin.example" {
+			return http.StatusFound, "https://moved.example/archive"
+		}
+		return 0, ""
+	}
+	_, _, err := client.DownloadApproved(context.Background(), "https://origin.example/archive", 1024, []string{"origin.example"})
+	if failure := FailureOf(err); failure == nil || failure.Code != CodeRedirectBlocked || len(fake.requests) != 1 {
+		t.Fatalf("redirect left the operation allowlist: %v", err)
+	}
+	_, _, err = client.DownloadApproved(context.Background(), "https://origin.example/archive", 1024, []string{"origin.example", "moved.example"})
+	if err != nil || len(fake.requests) != 3 {
+		t.Fatalf("approved redirect failed: %v", err)
+	}
+}
+
 func TestPublicRedirectIsFollowed(t *testing.T) {
 	client, fake := redirectClient(t, "origin.example", "moved.example")
 	fake.location = func(req *http.Request) (int, string) {

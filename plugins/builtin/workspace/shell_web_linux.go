@@ -48,6 +48,7 @@ type shellWebPage struct {
 // The child inherits two pipes, never a socket. The host accepts a closed
 // request schema and runs only the existing public web client's operations.
 func (b *shellWebAccess) run(ctx context.Context, cmd *exec.Cmd, tmp string) (setupErr, runErr error) {
+	b.dir = tmp
 	if err := os.WriteFile(filepath.Join(tmp, "ca-web"), shellWebClient, 0700); err != nil {
 		return err, nil
 	}
@@ -125,6 +126,25 @@ func (b *shellWebAccess) request(ctx context.Context, req shellWebRequest) shell
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
+	if len(b.domains) != 0 {
+		if req.Action != "get" {
+			return shellWebResponse{Code: "INVALID_WEB_REQUEST"}
+		}
+		data, _, err := b.client.DownloadApproved(ctx, req.Value, 8<<20, b.domains)
+		if err != nil {
+			return shellWebFailure(err)
+		}
+		file, err := os.CreateTemp(b.dir, "ca-download-")
+		if err != nil {
+			return shellWebResponse{Code: "WEB_DOWNLOAD_WRITE_FAILED"}
+		}
+		_, writeErr := file.Write(data)
+		if err := errors.Join(writeErr, file.Close()); err != nil {
+			_ = os.Remove(file.Name())
+			return shellWebResponse{Code: "WEB_DOWNLOAD_WRITE_FAILED"}
+		}
+		return shellWebResponse{Code: "OK", Result: map[string]any{"path": file.Name(), "bytes": len(data)}}
+	}
 	switch req.Action {
 	case "fetch":
 		page, err := b.client.Fetch(ctx, req.Value)

@@ -264,8 +264,9 @@ type requestPolicy struct {
 	// allowlist says the fetch allowlist governs this request's destinations. It is
 	// false for a search request: where an engine's own results page redirects is
 	// transport, while the allowlist answers "which pages may the model read".
-	allowlist  bool
-	originOnly string
+	allowlist       bool
+	originOnly      string
+	exactHTTPSHosts map[string]bool
 	// hops records the redirect chain, so an observation can say where it ended up.
 	hops *[]string
 }
@@ -322,6 +323,9 @@ func (client *Client) checkRedirect(req *http.Request, via []*http.Request) erro
 	policy := policyFrom(req.Context())
 	if policy.originOnly != "" && origin(target) != policy.originOnly {
 		return &Failure{Stage: StagePolicy, Code: CodeRedirectBlocked, Message: "browser resources must stay on the page origin", Host: target.Hostname()}
+	}
+	if !policy.approvedHost(target) {
+		return failure(StagePolicy, CodeRedirectBlocked, "redirect is outside the operation-approved HTTPS domains")
 	}
 	if denied := client.checkDestination(target, policy.allowlist); denied != nil {
 		denied.Code = CodeRedirectBlocked
@@ -427,6 +431,9 @@ func (c *Client) get(ctx context.Context, u *url.URL, spec requestSpec) (respons
 	policy := spec.policy
 	if policy == nil {
 		policy = &requestPolicy{allowlist: true}
+	}
+	if !policy.approvedHost(u) {
+		return out, failure(StagePolicy, CodePolicyDenied, "download is outside the operation-approved HTTPS domains")
 	}
 	if denied := c.checkDestination(u, policy.allowlist); denied != nil {
 		return out, denied
@@ -636,6 +643,23 @@ func ResultURL(value string) (string, error) {
 // redirects - only the accepted content types and the size differ, because the
 // caller asked for bytes rather than for something to read.
 func (c *Client) Download(ctx context.Context, value string, maxBytes int64) ([]byte, string, error) {
+	return c.download(ctx, value, maxBytes, nil)
+}
+
+// DownloadApproved applies the operation's exact DNS host list on top of the deployment policy.
+func (c *Client) DownloadApproved(ctx context.Context, value string, maxBytes int64, hosts []string) ([]byte, string, error) {
+	approved := make(map[string]bool, len(hosts))
+	for _, host := range hosts {
+		approved[host] = true
+	}
+	return c.download(ctx, value, maxBytes, approved)
+}
+
+func (p *requestPolicy) approvedHost(u *url.URL) bool {
+	return p.exactHTTPSHosts == nil || (u.Scheme == "https" && u.Port() == "" && p.exactHTTPSHosts[u.Hostname()])
+}
+
+func (c *Client) download(ctx context.Context, value string, maxBytes int64, approved map[string]bool) ([]byte, string, error) {
 	if c == nil || !c.FetchEnabled() {
 		return nil, "", failure(StagePolicy, CodePolicyDenied, "web download is disabled on this host")
 	}
@@ -647,7 +671,7 @@ func (c *Client) Download(ctx context.Context, value string, maxBytes int64) ([]
 	if maxBytes <= 0 || maxBytes > 64<<20 {
 		maxBytes = 16 << 20
 	}
-	response, err := c.get(ctx, u, requestSpec{agent: browserAgent, limit: maxBytes, accept: "*/*", policy: &requestPolicy{allowlist: true}})
+	response, err := c.get(ctx, u, requestSpec{agent: browserAgent, limit: maxBytes, accept: "*/*", policy: &requestPolicy{allowlist: true, exactHTTPSHosts: approved}})
 	if err != nil {
 		return nil, "", err
 	}

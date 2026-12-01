@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,29 @@ import (
 	"chat-agent/internal/sandbox"
 	"chat-agent/internal/webtools"
 )
+
+func TestShellRetainsWorkspaceCwd(t *testing.T) {
+	if !sandboxReady() {
+		t.Skip("requires non-root Linux with Landlock")
+	}
+	p, root := open(t)
+	if err := os.Mkdir(filepath.Join(root, "build"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ session, operation, command, want string }{
+		{"first", "enter", "cd build", "build"},
+		{"first", "readback", "printf %s \"${PWD##*/}\"", "build"},
+		{"second", "separate", ":", "."},
+	} {
+		ctx := probe.ToolContext(context.Background(), tc.session, "role", tc.operation, tc.operation)
+		raw, _ := json.Marshal(shellRequest{Workspace: "server", Mode: "read-only", Command: tc.command})
+		result, err := p.shell(ctx, raw)
+		var receipt shellResult
+		if err != nil || json.Unmarshal([]byte(result.Output), &receipt) != nil || receipt.Status != "succeeded" || receipt.NextCwd != tc.want {
+			t.Fatalf("%s: %s %v", tc.operation, result.Output, err)
+		}
+	}
+}
 
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == sandbox.Marker {

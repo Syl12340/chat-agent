@@ -6,8 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
@@ -35,9 +37,11 @@ func openText(root *os.Root, path string) (*os.File, error) {
 }
 
 type cappedOutput struct {
-	limit int
-	buf   []byte
-	total int
+	limit    int
+	buf      []byte
+	tail     []byte
+	keepTail bool
+	total    int
 }
 
 func (b *cappedOutput) Write(p []byte) (int, error) {
@@ -45,6 +49,17 @@ func (b *cappedOutput) Write(p []byte) (int, error) {
 	room := b.limit - len(b.buf)
 	if room > 0 {
 		b.buf = append(b.buf, p[:min(len(p), room)]...)
+	}
+	if b.keepTail {
+		const tailLimit = 12 << 10
+		if len(p) >= tailLimit {
+			b.tail = append(b.tail[:0], p[len(p)-tailLimit:]...)
+		} else {
+			if excess := len(b.tail) + len(p) - tailLimit; excess > 0 {
+				b.tail = append(b.tail[:0], b.tail[excess:]...)
+			}
+			b.tail = append(b.tail, p...)
+		}
 	}
 	return len(p), nil
 }
@@ -127,11 +142,23 @@ func runShell(ctx context.Context, root, dir, command, mode, input string, stron
 	} else if mode != "read-only" {
 		return unavailableShell(), errors.New("unsupported sandbox mode")
 	}
+	if input == "" {
+		command = "trap 'pwd -P > \"$TMPDIR/.ca-cwd\"' EXIT\n" + command
+	}
 	argv = append(argv, "--no-network", "--", shellExecutable, "-c", command)
 
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = dir
-	cmd.Env = []string{"PATH=" + shellPATH, "LANG=C.UTF-8", "HOME=" + home, "TMPDIR=" + tmp}
+	cmd.Env = []string{"PATH=" + shellPATH, "LANG=C.UTF-8", "HOME=" + home, "TMPDIR=" + tmp, "GOTOOLCHAIN=local", "GOMAXPROCS=2"}
+	for _, key := range []string{"XDG_CACHE_HOME", "GOCACHE", "GOMODCACHE", "PIP_CACHE_DIR", "NPM_CONFIG_CACHE"} {
+		cmd.Env = append(cmd.Env, key+"="+filepath.Join(tmp, strings.ToLower(key)))
+	}
+	if mode == "workspace-write" && input == "" {
+		cache := filepath.Join(root, ".ca-cache")
+		for _, pair := range [][2]string{{"XDG_CACHE_HOME", "xdg"}, {"GOCACHE", "go-build"}, {"GOMODCACHE", "go-mod"}, {"PIP_CACHE_DIR", "pip"}, {"NPM_CONFIG_CACHE", "npm"}} {
+			cmd.Env = append(cmd.Env, pair[0]+"="+filepath.Join(cache, pair[1]))
+		}
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
 	group, err := newShellGroup()
 	if err != nil {
@@ -155,7 +182,8 @@ func runShell(ctx context.Context, root, dir, command, mode, input string, stron
 		return err
 	}
 	cmd.WaitDelay = time.Second
-	stdout, stderr := cappedOutput{limit: shellCapture}, cappedOutput{limit: shellCapture}
+	stdout := cappedOutput{limit: shellCapture, keepTail: input == ""}
+	stderr := cappedOutput{limit: shellCapture, keepTail: input == ""}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	var runErr error
 	if web == nil {
@@ -169,6 +197,12 @@ func runShell(ctx context.Context, root, dir, command, mode, input string, stron
 	}
 	out := shellResult{Status: "succeeded", Stdout: shellText(stdout.String()), Stderr: shellText(stderr.String()),
 		StdoutBytes: stdout.total, StderrBytes: stderr.total, Truncated: stdout.total > len(stdout.buf) || stderr.total > len(stderr.buf)}
+	if stdout.total > 16<<10 {
+		out.StdoutTail = shellText(string(stdout.tail))
+	}
+	if stderr.total > 16<<10 {
+		out.StderrTail = shellText(string(stderr.tail))
+	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		out.Status = "timed_out"
 	} else if ctx.Err() != nil {
@@ -193,6 +227,15 @@ func runShell(ctx context.Context, root, dir, command, mode, input string, stron
 	}
 	if web != nil && cmd.Process != nil && out.Status != "SANDBOX_UNAVAILABLE" {
 		out.Network = "public_web_broker"
+		if len(web.domains) != 0 {
+			out.Network = "approved_https_download"
+		}
+	}
+	if input == "" && out.Status == "succeeded" {
+		out.NextCwd = nextShellCwd(tmp, root)
+	}
+	if out.Status == "failed" {
+		out.PolicyDenied = classifyShellDenial(out.Stderr, web == nil)
 	}
 	if group != nil {
 		out.ResourceScope = "task_cgroup"
@@ -204,3 +247,30 @@ func runShell(ctx context.Context, root, dir, command, mode, input string, stron
 
 // sandboxStatus describes the enforcement available to this plugin.
 func sandboxStatus() string { return sandbox.Describe() }
+
+func nextShellCwd(tmp, workspace string) string {
+	dir, err := os.OpenRoot(tmp)
+	if err != nil {
+		return ""
+	}
+	defer dir.Close()
+	file, err := openText(dir, ".ca-cwd")
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 4096 {
+		return ""
+	}
+	value, err := io.ReadAll(io.LimitReader(file, 4097))
+	if err != nil || len(value) > 4096 {
+		return ""
+	}
+	path := strings.TrimSuffix(string(value), "\n")
+	rel, err := filepath.Rel(workspace, path)
+	if err != nil || len(rel) > 256 || !allowedPath(rel) {
+		return ""
+	}
+	return filepath.ToSlash(rel)
+}

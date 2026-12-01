@@ -39,8 +39,7 @@ const downloadLimit = 32 << 20
 // level the caller could have picked without asking. The executor asks the person
 // before any of these apply, and the grant covers one call.
 var widerModes = map[string][]string{
-	"read-only":       {"workspace-write", "danger-full-access"},
-	"workspace-write": {"danger-full-access"},
+	"read-only": {"workspace-write"},
 }
 
 // writeLimit bounds a whole file; limit bounds one read response. They used to be
@@ -196,15 +195,16 @@ func (p *Plugin) Register(registry *pluginapi.Registry) error {
 			"justification":{"type":"string","minLength":1,"maxLength":500},
 			"operation_id":{"type":"string","maxLength":128},
 			"background":{"type":"boolean"},
+			"allowed_domains":{"type":"array","maxItems":8,"items":{"type":"string","maxLength":253},"description":"Request approval for public HTTPS downloads from these exact domains through ca-web get. Requires justification."},
 			"web_access":{"type":"boolean","description":"Request approval to search and fetch public web pages through the host for this command only. Use workspace_env for availability and syntax."},
-			"timeout_seconds":{"type":"integer","minimum":1,"maximum":120},
+			"timeout_seconds":{"type":"integer","minimum":1,"maximum":300},
 			"offset":{"type":"integer","minimum":0,"maximum":262144}
 		},"required":["workspace"],"additionalProperties":false}`
 		tools = append(tools, pluginapi.Tool{
 			Name: "workspace_shell",
 			Description: "Run a confined shell command in the approved workspace. Choose read-only or workspace-write. The shell cannot open sockets. Optional web_access lets an approved command search and fetch through the host's public web policy; use workspace_download for public binary files. " +
 				"Use action=status with operation_id to read an existing job or page through captured output, and action=cancel to request cancellation.",
-			Usage:      "Use workspace_env to inspect the executor. Compose pipelines or scripts inside the workspace. Foreground runs allow up to 10 seconds; use background only if a task cgroup is available. Share generated files with workspace_share.",
+			Usage:      "Use workspace_env to inspect the executor. Compose pipelines inside the workspace. Foreground runs allow 10 seconds. For builds use a background operation with a task cgroup, then query its original operation ID. After a network denial, request allowed_domains and a justification instead of retrying direct sockets.",
 			Parameters: json.RawMessage(shell),
 			Kind:       "execute", Risk: string(probe.RiskHigh), Timeout: 15 * time.Second,
 			ApprovalWhen: shellApprovalReason,
@@ -648,12 +648,7 @@ func encoded(value any) (pluginapi.Result, error) {
 // past it asks. The reason is what the person reads, so it names both levels and
 // carries the model's own sentence.
 func shellApprovalReason(raw json.RawMessage) string {
-	var args struct {
-		Mode               string `json:"mode"`
-		SandboxPermissions string `json:"sandbox_permissions"`
-		Justification      string `json:"justification"`
-		WebAccess          bool   `json:"web_access"`
-	}
+	var args shellRequest
 	if json.Unmarshal(raw, &args) != nil {
 		return ""
 	}
@@ -663,6 +658,9 @@ func shellApprovalReason(raw json.RawMessage) string {
 	}
 	if args.WebAccess {
 		reasons = append(reasons, "允许本次 shell 命令向公开网页服务提交搜索词或请求地址")
+	}
+	if len(args.AllowedDomains) > 0 {
+		reasons = append(reasons, "允许本次命令下载这些域名的公开 HTTPS 文件（"+strings.Join(args.AllowedDomains, ", ")+"） "+strings.TrimSpace(args.Justification))
 	}
 	return strings.Join(reasons, "。")
 }
@@ -980,7 +978,7 @@ func (p *Plugin) shell(ctx context.Context, raw json.RawMessage) (pluginapi.Resu
 	switch args.Action {
 	case "status", "cancel":
 		if args.Command != "" || args.Mode != "" || args.Cwd != "" || args.Background ||
-			args.TimeoutSeconds != 0 || args.SandboxPermissions != "" || args.Justification != "" || args.WebAccess {
+			args.TimeoutSeconds != 0 || args.SandboxPermissions != "" || args.Justification != "" || args.WebAccess || len(args.AllowedDomains) != 0 {
 			return pluginapi.Result{}, errors.New("status and cancel accept only an operation_id and output offset")
 		}
 		return p.shellStatus(ctx, args)
@@ -990,19 +988,32 @@ func (p *Plugin) shell(ctx context.Context, raw json.RawMessage) (pluginapi.Resu
 	}
 	maxSeconds := 10
 	if args.Background {
-		maxSeconds = 120
+		maxSeconds = 300
 	}
 	if !storage.ValidID(probe.ToolOperationID(ctx)) || args.OperationID != "" || args.Offset != 0 ||
 		strings.TrimSpace(args.Command) == "" || len(args.Command) > 4096 || args.TimeoutSeconds < 0 || args.TimeoutSeconds > maxSeconds {
 		return pluginapi.Result{}, errors.New("run requires a recorded operation and one command within its timeout and size limits")
 	}
-	mode, err := resolveShellMode(args.Mode, args.SandboxPermissions, args.Justification)
-	if err != nil || mode == "danger-full-access" {
-		return pluginapi.Result{}, errors.New("a supported confined shell mode is required")
+	justification := strings.TrimSpace(args.Justification)
+	if len(args.AllowedDomains) != 0 {
+		if args.WebAccess || justification == "" || len(justification) > 500 || !validShellDomains(args.AllowedDomains) {
+			return pluginapi.Result{}, errors.New("allowed_domains requires exact public DNS names and a justification; omit web_access")
+		}
+		if args.SandboxPermissions == "" {
+			justification = ""
+		}
+	}
+	mode := args.Mode
+	if mode == "" {
+		mode = "workspace-write"
+	}
+	mode, err := resolveShellMode(mode, args.SandboxPermissions, justification)
+	if err != nil {
+		return pluginapi.Result{}, err
 	}
 	cwd := strings.TrimSpace(args.Cwd)
 	if cwd == "" {
-		cwd = "."
+		cwd = p.shellCwd(probe.ToolSessionID(ctx))
 	}
 	if !allowedPath(cwd) {
 		return pluginapi.Result{}, errors.New("cwd must be relative to the approved workspace")

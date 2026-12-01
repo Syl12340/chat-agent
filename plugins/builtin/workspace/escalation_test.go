@@ -19,7 +19,7 @@ func TestShellApprovalOnlyAsksForWidening(t *testing.T) {
 		{"plain workspace-write", `{"mode":"workspace-write","command":"make"}`, false},
 		{"repeated level", `{"mode":"workspace-write","command":"make","sandbox_permissions":"workspace-write","justification":"same"}`, false},
 		{"widen from read-only", `{"mode":"read-only","command":"make","sandbox_permissions":"workspace-write","justification":"build needs output"}`, true},
-		{"widen to unrestricted", `{"mode":"read-only","command":"curl x","sandbox_permissions":"danger-full-access","justification":"needs network"}`, true},
+		{"approved HTTPS domains", `{"command":"ca-web get ...","allowed_domains":["example.org"],"justification":"download input"}`, true},
 		{"malformed arguments still ask", `not json`, false},
 	}
 	for _, test := range cases {
@@ -52,11 +52,9 @@ func TestResolveShellModeEnforcesTheLadder(t *testing.T) {
 		{name: "no escalation", mode: "read-only", want: "read-only"},
 		{name: "workspace-write stays itself", mode: "workspace-write", want: "workspace-write"},
 		{name: "one step up", mode: "read-only", permissions: "workspace-write", justification: "needs to write", want: "workspace-write"},
-		{name: "to the top", mode: "read-only", permissions: "danger-full-access", justification: "needs network", want: "danger-full-access"},
-		{name: "from the middle", mode: "workspace-write", permissions: "danger-full-access", justification: "needs network", want: "danger-full-access"},
+		{name: "unrestricted mode is refused", mode: "read-only", permissions: "danger-full-access", justification: "needs network", wantErr: true},
 		{name: "repeating the level is not escalation", mode: "workspace-write", permissions: "workspace-write", justification: "same", wantErr: true},
 		{name: "narrowing is refused", mode: "workspace-write", permissions: "read-only", justification: "less", wantErr: true},
-		{name: "skipping from the floor", mode: "read-only", permissions: "danger-full-access", justification: "ok", want: "danger-full-access"},
 		{name: "reason without a target", mode: "read-only", justification: "orphan", wantErr: true},
 		{name: "target without a reason", mode: "read-only", permissions: "workspace-write", wantErr: true},
 		{name: "blank reason", mode: "read-only", permissions: "workspace-write", justification: "   ", wantErr: true},
@@ -83,11 +81,11 @@ func TestResolveShellModeEnforcesTheLadder(t *testing.T) {
 // The result has to report the level that actually applied, because a caller
 // reading "sockets denied" must be able to trust it.
 func TestEscalatedLevelIsWhatGetsReported(t *testing.T) {
-	effective, err := resolveShellMode("read-only", "danger-full-access", "needs network")
+	effective, err := resolveShellMode("read-only", "workspace-write", "needs to write")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if effective != "danger-full-access" {
+	if effective != "workspace-write" {
 		t.Fatalf("effective mode = %q", effective)
 	}
 	if effective == "read-only" {

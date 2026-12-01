@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"chat-agent/internal/pluginapi"
+	"chat-agent/internal/probe"
 	"chat-agent/internal/sandbox"
 )
 
@@ -19,7 +20,7 @@ import (
 // call rather than cached, because a cached capability list is exactly the kind of
 // claim that goes stale after a deploy.
 var probePrograms = []string{
-	"bash", "sh", "dash", "python3", "python", "node", "jq", "sed", "awk", "grep",
+	"bash", "sh", "dash", "go", "cargo", "rustc", "npm", "python3", "python", "node", "jq", "sed", "awk", "grep",
 	"curl", "wget", "tar", "gzip", "unzip", "xz", "git", "make", "gcc", "file",
 	"head", "tail", "sort", "uniq", "wc", "tr", "cut", "base64", "sha256sum",
 }
@@ -60,7 +61,7 @@ func (p *Plugin) environment(ctx context.Context, raw json.RawMessage) (pluginap
 		Limits:            map[string]string{},
 		WorkspaceRel:      ".",
 	}
-	description.Workdir = "."
+	description.Workdir = p.shellCwd(probe.ToolSessionID(ctx))
 	description.Available = sandboxReady()
 	description.TaskCgroupConfigured = description.Available && os.Getenv("CHAT_SHELL_CGROUP_ROOT") != ""
 	description.Network = "unavailable: no confined shell is enabled here"
@@ -75,7 +76,7 @@ func (p *Plugin) environment(ctx context.Context, raw json.RawMessage) (pluginap
 		}
 		description.Filesystem = "approved workspace and runtime paths; workspace writes require workspace-write"
 		description.Limits["foreground_seconds"] = "10"
-		description.Limits["background_seconds"] = "120 with a working task cgroup"
+		description.Limits["background_seconds"] = "300 with a working task cgroup"
 		description.Limits["capture"] = "64 KiB per stream, paged"
 		description.Limits["cgroup"] = "configuration is checked when starting the operation"
 	}
@@ -99,7 +100,7 @@ func (p *Plugin) environment(ctx context.Context, raw json.RawMessage) (pluginap
 	sort.Strings(description.Missing)
 	description.Sandbox = sandbox.Probe()
 	if description.Available {
-		description.Notes = append(description.Notes, "each call starts a fresh shell: cwd and variables do not persist; save reusable scripts and results in the approved workspace, then use workspace_share for delivery")
+		description.Notes = append(description.Notes, "each call starts a fresh process; successful shell commands preserve working directory per conversation. Workspace-write caches persist under .ca-cache. Persist environment settings in workspace scripts and use workspace_share for delivery")
 		description.Notes = append(description.Notes, "programs were found on the runner PATH; start-up can still depend on sandbox policy or runtime dependencies")
 	}
 	if description.Sandbox.ABI == 0 && description.Sandbox.Reason != "" {

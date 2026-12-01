@@ -11,6 +11,7 @@ const check = process.argv.includes('--check')
 
 const entries = {
   'model-thinking': path.join(here, 'src', 'entries', 'model-thinking.tsx'),
+  app: path.join(here, 'src', 'entries', 'app.tsx'),
 }
 
 const result = await esbuild.build({
@@ -20,6 +21,7 @@ const result = await esbuild.build({
   write: !check,
   bundle: true,
   format: 'esm',
+  external: ['/vendor/katex/katex.mjs'],
   // WebView and browser floor: the Android shell ships Chromium, the desktop PWA
   // runs whatever the user has. Both support these baselines comfortably.
   target: ['chrome100', 'safari15', 'firefox100'],

@@ -1,0 +1,197 @@
+.turn {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 24px;
+}
+
+.userTurn {
+  align-items: flex-end;
+}
+
+.assistantTurn {
+  align-items: stretch;
+}
+
+.userPill {
+  max-width: min(580px, 84%);
+  padding: 10px 16px;
+  border-radius: 20px;
+  background: var(--surface-user-pill);
+  color: var(--ink-primary);
+  font-size: 15px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.userMeta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+  padding: 0 4px;
+}
+
+.supplementTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent-primary);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.assistantHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.assistantBody {
+  min-width: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.imageBtn {
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-card);
+  overflow: hidden;
+  max-width: 220px;
+}
+
+.imageBtn img {
+  display: block;
+  max-width: 100%;
+  max-height: 220px;
+  object-fit: cover;
+}
+
+.imagePlaceholder {
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.statusLine {
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.statusError {
+  color: var(--status-danger);
+}
+
+.artifacts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.artifactBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 6px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  background: var(--surface-card);
+  color: var(--ink-primary);
+  font-size: 13px;
+}
+
+.artifactBtn:hover {
+  background: var(--surface-elevated);
+}
+
+.artifactAction {
+  color: var(--accent-primary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-height: 30px;
+  opacity: 0;
+  transition: opacity 150ms var(--ease-standard);
+}
+
+.turn:hover .actions,
+.turn:focus-within .actions,
+.actionsVisible {
+  opacity: 1;
+}
+
+.actionBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 12px;
+}
+
+.actionBtn:hover:not(:disabled) {
+  background: var(--surface-elevated);
+  color: var(--ink-primary);
+}
+
+.usagePopover {
+  margin-top: 4px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-card);
+  font-size: 12px;
+  color: var(--ink-secondary);
+  white-space: pre-line;
+  max-width: 360px;
+}
+
+.receiptDetails {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.receiptDetails pre {
+  margin: 4px 0 0;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-canvas);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (hover: none), (max-width: 760px) {
+  .actions {
+    opacity: 1;
+  }
+}

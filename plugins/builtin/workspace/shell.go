@@ -19,45 +19,53 @@ import (
 
 const (
 	shellExecutable = "/bin/sh"
-	shellPATH       = "/usr/bin:/bin:/usr/local/bin"
+	shellPATH       = "/usr/local/go/bin:/usr/bin:/bin:/usr/local/bin"
 	shellCapture    = 64 << 10
 	maxShellRecords = 128
 )
 
 type shellResult struct {
-	Status        string `json:"status"`
-	Stdout        string `json:"stdout,omitempty"`
-	Stderr        string `json:"stderr,omitempty"`
-	StdoutBytes   int    `json:"stdout_bytes"`
-	StderrBytes   int    `json:"stderr_bytes"`
-	ExitCode      *int   `json:"exit_code,omitempty"`
-	Truncated     bool   `json:"capture_truncated,omitempty"`
-	ResourceScope string `json:"resource_scope,omitempty"`
-	Network       string `json:"network,omitempty"`
-	Detail        string `json:"detail,omitempty"`
+	Status        string             `json:"status"`
+	Stdout        string             `json:"stdout,omitempty"`
+	Stderr        string             `json:"stderr,omitempty"`
+	StdoutTail    string             `json:"stdout_tail,omitempty"`
+	StderrTail    string             `json:"stderr_tail,omitempty"`
+	LogPath       string             `json:"log_path,omitempty"`
+	StdoutBytes   int                `json:"stdout_bytes"`
+	StderrBytes   int                `json:"stderr_bytes"`
+	ExitCode      *int               `json:"exit_code,omitempty"`
+	Truncated     bool               `json:"capture_truncated,omitempty"`
+	ResourceScope string             `json:"resource_scope,omitempty"`
+	Network       string             `json:"network,omitempty"`
+	NextCwd       string             `json:"next_cwd,omitempty"`
+	PolicyDenied  *shellPolicyDenial `json:"policy_denied,omitempty"`
+	Detail        string             `json:"detail,omitempty"`
 }
 
 func unavailableShell() shellResult { return shellResult{Status: "SANDBOX_UNAVAILABLE"} }
 func shellText(text string) string  { return strings.ToValidUTF8(text, "\uFFFD") }
 
 type shellRequest struct {
-	Workspace          string `json:"workspace"`
-	Action             string `json:"action"`
-	Command            string `json:"command"`
-	Cwd                string `json:"cwd"`
-	Mode               string `json:"mode"`
-	SandboxPermissions string `json:"sandbox_permissions"`
-	Justification      string `json:"justification"`
-	OperationID        string `json:"operation_id"`
-	TimeoutSeconds     int    `json:"timeout_seconds"`
-	Background         bool   `json:"background"`
-	WebAccess          bool   `json:"web_access,omitempty"`
-	Offset             int    `json:"offset"`
+	Workspace          string   `json:"workspace"`
+	Action             string   `json:"action"`
+	Command            string   `json:"command"`
+	Cwd                string   `json:"cwd"`
+	Mode               string   `json:"mode"`
+	SandboxPermissions string   `json:"sandbox_permissions"`
+	Justification      string   `json:"justification"`
+	OperationID        string   `json:"operation_id"`
+	TimeoutSeconds     int      `json:"timeout_seconds"`
+	Background         bool     `json:"background"`
+	AllowedDomains     []string `json:"allowed_domains,omitempty"`
+	WebAccess          bool     `json:"web_access,omitempty"`
+	Offset             int      `json:"offset"`
 }
 
 type shellWebAccess struct {
 	client  *webtools.Client
 	session string
+	domains []string
+	dir     string
 }
 
 func (p *Plugin) shellWebEnabled() bool {
@@ -71,6 +79,7 @@ func (p *Plugin) shellWebEnabled() bool {
 type shellRecord struct {
 	Session string      `json:"session"`
 	Mode    string      `json:"mode"`
+	Cwd     string      `json:"cwd,omitempty"`
 	Updated time.Time   `json:"updated"`
 	Result  shellResult `json:"result"`
 }
@@ -154,6 +163,9 @@ func shellReply(id, cwd, mode string, out shellResult, offset int) (pluginapi.Re
 	stdout, nextOut, moreOut := pageShellOutput(out.Stdout, offset)
 	stderr, nextErr, moreErr := pageShellOutput(out.Stderr, offset)
 	out.Stdout, out.Stderr = stdout, stderr
+	if offset != 0 {
+		out.StdoutTail, out.StderrTail = "", ""
+	}
 	out.Network = shellNetwork(out)
 	data, err := json.Marshal(struct {
 		shellResult
@@ -202,7 +214,7 @@ func (p *Plugin) readShellOperation(session string, args shellRequest) (pluginap
 			record.Result.Status = "cancel_requested"
 		}
 	}
-	return shellReply(id, "", record.Mode, record.Result, args.Offset)
+	return shellReply(id, record.Cwd, record.Mode, record.Result, args.Offset)
 }
 
 func (p *Plugin) runShellJob(ctx context.Context, args shellRequest, cwd, dir, mode string) (pluginapi.Result, error) {
@@ -211,15 +223,15 @@ func (p *Plugin) runShellJob(ctx context.Context, args shellRequest, cwd, dir, m
 	}
 	j := &p.jobs
 	id, session := probe.ToolOperationID(ctx), probe.ToolSessionID(ctx)
-	if !storage.ValidID(id) || session == "" {
+	if !storage.ValidID(id) || !storage.ValidID(session) {
 		return pluginapi.Result{}, errors.New("shell requires a recorded conversation operation")
 	}
 	var web *shellWebAccess
-	if args.WebAccess {
+	if args.WebAccess || len(args.AllowedDomains) != 0 {
 		if !p.shellWebEnabled() {
 			return pluginapi.Result{}, errors.New("WEB_BROKER_UNAVAILABLE: needs the configured web client and /usr/bin/python3")
 		}
-		web = &shellWebAccess{client: p.web, session: session}
+		web = &shellWebAccess{client: p.web, session: session, domains: args.AllowedDomains}
 	}
 	timeout := 10 * time.Second
 	if args.Background {
@@ -252,7 +264,7 @@ func (p *Plugin) runShellJob(ctx context.Context, args shellRequest, cwd, dir, m
 		cancel()
 		return pluginapi.Result{}, err
 	}
-	record := shellRecord{Session: session, Mode: mode, Updated: time.Now().UTC(), Result: shellResult{Status: "running"}}
+	record := shellRecord{Session: session, Mode: mode, Cwd: cwd, Updated: time.Now().UTC(), Result: shellResult{Status: "running"}}
 	if err := j.save(id, record); err != nil {
 		j.mu.Unlock()
 		cancel()
@@ -270,6 +282,19 @@ func (p *Plugin) runShellJob(ctx context.Context, args shellRequest, cwd, dir, m
 		defer cancel()
 		p.writeMu.Lock()
 		out, err := runShell(runCtx, p.path, dir, args.Command, mode, "", args.Background, web)
+		if mode == "workspace-write" && (out.StdoutTail != "" || out.StderrTail != "") {
+			out.LogPath = p.saveShellLog(id, out)
+		}
+		if out.NextCwd != "" {
+			if info, statErr := p.root.Stat(out.NextCwd); statErr == nil && info.IsDir() {
+				if saveErr := p.saveShellCwd(session, out.NextCwd); saveErr != nil {
+					out.Detail = "command finished, but the next working directory could not be saved"
+					out.NextCwd = ""
+				}
+			} else {
+				out.NextCwd = ""
+			}
+		}
 		p.writeMu.Unlock()
 		if err != nil {
 			out.Detail = "executor could not start or apply its configured confinement"

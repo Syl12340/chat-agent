@@ -10,7 +10,7 @@ import sys
 def main():
     if len(sys.argv) == 2 and sys.argv[1] in ("help", "--help", "-h"):
         print(json.dumps({
-            "usage": "ca-web fetch URL | ca-web search QUERY",
+            "usage": "ca-web fetch URL | ca-web search QUERY | ca-web get URL",
             "request_limit": 6,
             "response_limit_bytes": 65536,
             "network": "host broker; public destinations under host policy",
@@ -19,11 +19,12 @@ def main():
             "notes": ["Help does not consume a web request.",
                       "Quote URLs and multi-word queries.",
                       "LOW_RELEVANCE is not verified evidence; read candidate pages.",
-                      "Use workspace_download for binary files; workspace_share for delivery."]
+                      "With allowed_domains, get returns a temporary path to a file up to 8 MiB.",
+                      "Copy the file into the workspace if needed after this operation."]
         }, ensure_ascii=False))
         return 0
-    if len(sys.argv) != 3 or sys.argv[1] not in ("fetch", "search"):
-        print("usage: ca-web {fetch URL | search QUERY}", file=sys.stderr)
+    if len(sys.argv) != 3 or sys.argv[1] not in ("fetch", "search", "get"):
+        print("usage: ca-web {fetch URL | search QUERY | get URL}", file=sys.stderr)
         return 2
     request = (json.dumps({"action": sys.argv[1], "value": sys.argv[2]},
                           ensure_ascii=False) + "\n").encode()

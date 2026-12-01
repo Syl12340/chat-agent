@@ -1,0 +1,74 @@
+:root {
+  color-scheme: light dark;
+
+  /* 表面层级：高留白低噪点 */
+  --surface-canvas: light-dark(#ffffff, #131314);
+  --surface-sidebar: light-dark(#f8f9fa, #1e1f20);
+  --surface-elevated: light-dark(#f0f4f9, #282a2c);
+  --surface-user-pill: light-dark(#f0f4f9, #282a2c);
+  --surface-card: light-dark(#f8fafd, #1e1f20);
+
+  /* 文本与边框（深浅色正文均满足 WCAG >= 4.5:1） */
+  --ink-primary: light-dark(#1f1f1f, #e3e3e3);
+  --ink-secondary: light-dark(#5f6368, #9aa0a6);
+  --border-subtle: light-dark(#e3e7ed, #333537);
+  --border-strong: light-dark(#c4c7c5, #4a4d50);
+
+  /* 语义强调色（克制使用，仅用于主操作、思考脉冲与审批状态） */
+  --accent-primary: light-dark(#1a73e8, #8ab4f8);
+  --accent-on-primary: light-dark(#ffffff, #062e6f);
+  --accent-soft: light-dark(#e8f0fe, #1c2b45);
+  --status-warn: light-dark(#b06000, #fdd663);
+  --status-warn-soft: light-dark(#fef7e0, #2d2514);
+  --status-danger: light-dark(#c5221f, #f28b82);
+  --status-danger-soft: light-dark(#fce8e6, #3c1e1e);
+  --status-ok: light-dark(#137333, #81c995);
+
+  /* 排版、圆角与间距 */
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', 'SFMono-Regular', ui-monospace, monospace;
+  --radius-composer: 24px;
+  --radius-card: 16px;
+  --radius-pill: 999px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --canvas-max-width: 740px;
+
+  /* 阴影与遮罩 */
+  --shadow-composer: light-dark(
+    0 1px 3px rgba(0, 0, 0, 0.06), 0 6px 24px rgba(0, 0, 0, 0.06),
+    0 2px 12px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(255, 255, 255, 0.06)
+  );
+  --shadow-elevated: light-dark(
+    0 4px 16px rgba(0, 0, 0, 0.08), 0 0 0 1px rgba(0, 0, 0, 0.04),
+    0 8px 28px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.08)
+  );
+  --scrim-backdrop: light-dark(rgba(15, 17, 21, 0.38), rgba(0, 0, 0, 0.68));
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+
+  /* 渐进迁移期兼容映射：让现有未迁移页面片断同步使用统一语义色 */
+  --surface: var(--surface-canvas);
+  --surface-low: var(--surface-sidebar);
+  --surface-container: var(--surface-card);
+  --surface-high: var(--surface-elevated);
+  --surface-highest: var(--surface-elevated);
+  --on-surface: var(--ink-primary);
+  --on-surface-variant: var(--ink-secondary);
+  --outline: var(--border-strong);
+  --outline-variant: var(--border-subtle);
+  --primary: var(--accent-primary);
+  --on-primary: var(--accent-on-primary);
+  --primary-container: var(--accent-soft);
+  --on-primary-container: var(--ink-primary);
+  --error: var(--status-danger);
+  --error-container: var(--status-danger-soft);
+  --on-error-container: var(--status-danger);
+  --chat-page: var(--surface-canvas);
+  --chat-panel: var(--surface-card);
+  --chat-bubble: var(--surface-user-pill);
+  --chat-control: var(--surface-elevated);
+  --sidebar: var(--surface-sidebar);
+  --scrim: var(--scrim-backdrop);
+  --shadow: var(--shadow-elevated);
+  --font-ui: var(--font-sans);
+}

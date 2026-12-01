@@ -1,0 +1,102 @@
+package workspace
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"chat-agent/internal/storage"
+)
+
+func (p *Plugin) saveShellLog(id string, out shellResult) string {
+	const dir = "shell-logs"
+	if err := p.root.MkdirAll(dir, 0700); err != nil {
+		return ""
+	}
+	path := dir + "/" + id + ".log"
+	file, err := p.root.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return ""
+	}
+	write := func(label, captured, tail string, total int) error {
+		if _, err := fmt.Fprintf(file, "%s (%d bytes)\n%s\n", label, total, captured); err != nil {
+			return err
+		}
+		if total > shellCapture {
+			_, err := fmt.Fprintf(file, "[capture capped; final bytes follow]\n%s\n", tail)
+			return err
+		}
+		return nil
+	}
+	err = errors.Join(write("stdout", out.Stdout, out.StdoutTail, out.StdoutBytes),
+		write("stderr", out.Stderr, out.StderrTail, out.StderrBytes), file.Close())
+	if err != nil {
+		_ = p.root.Remove(path)
+		return ""
+	}
+	return path
+}
+
+func (p *Plugin) shellCwd(session string) string {
+	if p.root != nil && storage.ValidID(session) {
+		path := filepath.Join(p.jobs.dir, "cwd", session)
+		if value, err := os.ReadFile(path); err == nil && allowedPath(string(value)) {
+			if info, err := p.root.Stat(string(value)); err == nil && info.IsDir() {
+				return string(value)
+			}
+		}
+	}
+	return "."
+}
+
+func (p *Plugin) saveShellCwd(session, cwd string) error {
+	dir := filepath.Join(p.jobs.dir, "cwd")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	return storage.Replace(filepath.Join(dir, session), []byte(cwd))
+}
+
+func validShellDomains(domains []string) bool {
+	if len(domains) > 8 {
+		return false
+	}
+	for _, domain := range domains {
+		if len(domain) > 253 || !strings.Contains(domain, ".") || net.ParseIP(domain) != nil {
+			return false
+		}
+		for _, label := range strings.Split(domain, ".") {
+			if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+				return false
+			}
+			for _, c := range label {
+				if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+type shellPolicyDenial struct {
+	Code   string `json:"code"`
+	Reason string `json:"reason"`
+	Detail string `json:"detail"`
+}
+
+// Stderr is a diagnostic hint. It cannot authorize or retry an operation.
+func classifyShellDenial(stderr string, suggestDownload bool) *shellPolicyDenial {
+	message := strings.ToLower(stderr)
+	switch {
+	case suggestDownload && strings.Contains(message, "operation not permitted") && strings.Contains(message, "socket"):
+		return &shellPolicyDenial{"SANDBOX_POLICY_DENIED", "network_blocked", "Socket access may have been blocked. For files, request approved HTTPS domains and use ca-web get."}
+	case strings.Contains(message, "permission denied") || strings.Contains(message, "read-only file system"):
+		return &shellPolicyDenial{"SANDBOX_POLICY_DENIED", "path_blocked", "Check the workspace path and requested write scope. Host paths outside that scope cannot be approved."}
+	default:
+		return nil
+	}
+}

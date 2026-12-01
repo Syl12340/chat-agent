@@ -9,36 +9,43 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  height: 40px;
-  padding: 0 8px;
-  border: none;
-  border-radius: var(--dsw-radius-md);
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
   background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  font-size: var(--text-md);
-  line-height: 32px;
+  color: var(--ink-secondary, var(--on-surface-variant));
+  font-size: 13px;
+  line-height: 20px;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
-  transition: background var(--ds-transition-duration-fast, 100ms) ease;
+  transition: background-color 140ms var(--ease-standard, var(--ease)), color 140ms var(--ease-standard, var(--ease));
 }
 
 @media (hover: hover) {
-  .trigger:hover {
-    background: var(--dsw-alias-interactive-bg-hover);
-    color: var(--dsw-alias-label-primary);
+  .trigger:hover:not(:disabled) {
+    background: var(--surface-elevated, var(--surface-high));
+    color: var(--ink-primary, var(--on-surface));
   }
 }
 
 .triggerOpen {
-  background: var(--dsw-alias-interactive-bg-active);
-  color: var(--dsw-alias-label-primary);
+  background: var(--surface-elevated, var(--surface-high));
+  color: var(--ink-primary, var(--on-surface));
+}
+
+.trigger:disabled {
+  opacity: 0.5;
 }
 
 .triggerModel {
   min-width: 0;
+  max-width: 140px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-weight: 500;
+  color: var(--ink-primary, var(--on-surface));
 }
 
 .triggerSep {
@@ -46,13 +53,14 @@
   width: 2px;
   height: 2px;
   border-radius: 1px;
-  background: var(--dsw-alias-label-caption);
+  background: var(--ink-secondary, var(--on-surface-variant));
+  opacity: 0.7;
 }
 
 .triggerThinking {
   flex: none;
   white-space: nowrap;
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--ink-secondary, var(--on-surface-variant));
 }
 
 .chevron {
@@ -61,27 +69,61 @@
   height: 14px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.5;
+  stroke-width: 1.6;
   stroke-linecap: round;
   stroke-linejoin: round;
-  opacity: 0.7;
+  opacity: 0.75;
 }
 
 .panel {
   box-sizing: border-box;
-  padding: var(--space-2);
-  border: 1px solid var(--outline-variant);
-  border-radius: var(--radius-xl);
-  background: var(--chat-panel);
-  color: var(--on-surface);
-  box-shadow: var(--shadow);
+  padding: 10px;
+  border: 1px solid var(--border-subtle, var(--outline-variant));
+  border-radius: var(--radius-card, var(--radius-lg));
+  background: var(--surface-card, var(--surface-container));
+  color: var(--ink-primary, var(--on-surface));
+  box-shadow: var(--shadow-elevated, var(--shadow));
   overflow: auto;
+}
+
+.panel::backdrop {
+  background: var(--scrim-backdrop, var(--scrim));
+}
+
+.panelHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 6px 6px;
+}
+
+.panelHeader h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.closeBtn {
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--ink-secondary, var(--on-surface-variant));
+  font-size: 18px;
+  line-height: 1;
+}
+
+.closeBtn:hover {
+  background: var(--surface-elevated, var(--surface-high));
+  color: var(--ink-primary, var(--on-surface));
 }
 
 @media (min-width: 761px) {
   .panel {
     position: fixed;
-    inset: var(--panel-top) auto auto var(--panel-left);
+    inset: var(--panel-top, auto) auto var(--panel-bottom, auto) var(--panel-left);
     width: var(--panel-width);
     max-height: min(440px, var(--panel-space));
     margin: 0;
@@ -89,8 +131,23 @@
 }
 
 @media (max-width: 760px) {
-  .trigger { min-height: var(--control-lg); }
-  .panel .row, .panel .level { min-height: var(--control-lg); }
+  .trigger {
+    min-height: 36px;
+  }
+  .panel {
+    position: fixed;
+    inset: auto 0 0;
+    width: 100%;
+    max-width: none;
+    max-height: 80dvh;
+    margin: 0;
+    border-radius: var(--radius-card, var(--radius-lg)) var(--radius-card, var(--radius-lg)) 0 0;
+    padding: 12px 14px max(16px, env(safe-area-inset-bottom));
+  }
+  .panel .row,
+  .panel .level {
+    min-height: 44px;
+  }
 }
 
 .scroll {
@@ -98,7 +155,6 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
-  padding-bottom: 2px;
 }
 
 .row {
@@ -106,28 +162,28 @@
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 44px;
-  padding: 8px 10px;
+  min-height: 40px;
+  padding: 6px 10px;
   border: none;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--dsw-alias-label-primary);
+  color: var(--ink-primary, var(--on-surface));
   font: inherit;
-  font-size: 15px;
+  font-size: 14px;
   line-height: 20px;
   text-align: left;
   cursor: pointer;
-  box-sizing: border-box;
 }
 
 @media (hover: hover) {
   .row:hover {
-    background: var(--dsw-alias-interactive-bg-hover);
+    background: var(--surface-elevated, var(--surface-high));
   }
 }
 
 .rowActive {
-  background: var(--dsw-alias-interactive-bg-hover-solid);
+  background: var(--accent-soft, var(--primary-container));
+  color: var(--accent-primary, var(--primary));
 }
 
 .rowLabel {
@@ -141,53 +197,47 @@
 .rowMark {
   flex: none;
   font-size: 13px;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--accent-primary, var(--primary));
 }
 
 .levels {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 54px), 1fr));
-  gap: 4px;
+  gap: 6px;
   padding: 2px 0;
 }
 
 .level {
   min-width: 0;
-  min-height: 40px;
-  padding: 0 4px;
-  border: none;
-  border-radius: var(--dsw-radius-sm);
-  background: var(--dsw-alias-bg-layer-2);
-  color: var(--dsw-alias-label-secondary);
+  min-height: 36px;
+  padding: 0 6px;
+  border: 1px solid var(--border-subtle, var(--outline-variant));
+  border-radius: var(--radius-sm);
+  background: var(--surface-canvas, var(--surface));
+  color: var(--ink-secondary, var(--on-surface-variant));
   font: inherit;
   font-size: 13px;
-  line-height: 40px;
+  line-height: 34px;
   cursor: pointer;
-  transition: background var(--ds-transition-duration-fast, 100ms) ease;
+  transition: background-color 140ms var(--ease-standard, var(--ease)), color 140ms var(--ease-standard, var(--ease));
 }
 
 @media (hover: hover) {
   .level:hover {
-    background: var(--dsw-alias-interactive-bg-hover-solid);
-    color: var(--dsw-alias-label-primary);
+    background: var(--surface-elevated, var(--surface-high));
+    color: var(--ink-primary, var(--on-surface));
   }
 }
 
 .levelActive {
-  background: var(--dsw-alias-button-primary-fill);
-  color: var(--dsw-alias-label-primary-foreground);
+  border-color: var(--accent-primary, var(--primary));
+  background: var(--accent-primary, var(--primary));
+  color: var(--accent-on-primary, var(--on-primary));
 }
 
 .note {
   margin: 6px 2px 2px;
   font-size: 12px;
   line-height: 16px;
-  color: var(--dsw-alias-label-caption);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .trigger,
-  .level {
-    transition: none;
-  }
+  color: var(--ink-secondary, var(--on-surface-variant));
 }

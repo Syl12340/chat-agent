@@ -1,23 +1,48 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import clsx from 'clsx'
 import { MenuGroup } from '../dsh/index.ts'
-import { describeSelection, THINKING_LABELS, THINKING_ORDER, type ModelState } from './bridge.ts'
 import css from './ModelThinking.module.css'
+
+export interface ModelOption {
+  id: string
+  label: string
+  thinking: string[]
+  vision?: boolean
+}
+
+export interface ModelState {
+  models: ModelOption[]
+  model: string
+  thinking: string
+}
+
+export const THINKING_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  off: '关闭',
+  medium: '中',
+  high: '高',
+  ultra: '超高',
+})
+
+export const THINKING_ORDER: readonly string[] = Object.freeze(['off', 'medium', 'high', 'ultra'])
+
+export function describeSelection(state: ModelState): { model: string; thinking: string } {
+  const model = state.models.find(item => item.id === state.model)
+  return {
+    model: model?.label || state.model || '模型',
+    thinking: state.thinking === 'off' ? '不思考' : `思考 ${THINKING_LABELS[state.thinking] || state.thinking}`,
+  }
+}
 
 export interface ModelThinkingProps {
   state: ModelState
+  disabled?: boolean
   onSelect: (model: string, thinking: string) => void
 }
 
 /**
- * Composer entry for model and thinking level: one trigger that opens a panel
- * holding both choices. Selection applies immediately, the way the composer's
- * own selects always have, so there is no separate save step to lose.
- * @param props.state - current selection, read from the composer on every render.
- * @param props.onSelect - apply a choice; the composer validates it.
- * @returns the trigger and, a native dialog that participates in the system back behavior.
+ * Compact model & thinking level switcher embedded inside ComposerDock.
  */
-export function ModelThinking({ state, onSelect }: ModelThinkingProps) {
+export function ModelThinking({ state, disabled = false, onSelect }: ModelThinkingProps) {
   const [open, setOpen] = useState(false)
   const id = useId()
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -31,11 +56,23 @@ export function ModelThinking({ state, onSelect }: ModelThinkingProps) {
     const viewport = window.visualViewport
     const left = viewport?.offsetLeft ?? 0
     const top = viewport?.offsetTop ?? 0
-    const width = Math.min(344, (viewport?.width ?? window.innerWidth) - 24)
-    panel.style.setProperty('--panel-left', Math.max(left + 12, Math.min(rect.left, left + (viewport?.width ?? window.innerWidth) - width - 12)) + 'px')
-    panel.style.setProperty('--panel-width', width + 'px')
-    panel.style.setProperty('--panel-top', rect.bottom + 6 + 'px')
-    panel.style.setProperty('--panel-space', Math.max(0, top + (viewport?.height ?? window.innerHeight) - rect.bottom - 18) + 'px')
+    const vw = viewport?.width ?? window.innerWidth
+    const vh = viewport?.height ?? window.innerHeight
+    const width = Math.min(340, vw - 24)
+    const spaceAbove = rect.top - top - 14
+    const spaceBelow = top + vh - rect.bottom - 14
+    const placeAbove = spaceAbove >= 220 || spaceAbove > spaceBelow
+    panel.style.setProperty('--panel-left', `${Math.max(left + 12, Math.min(rect.right - width, left + vw - width - 12))}px`)
+    panel.style.setProperty('--panel-width', `${width}px`)
+    if (placeAbove) {
+      panel.style.removeProperty('--panel-top')
+      panel.style.setProperty('--panel-bottom', `${Math.max(12, top + vh - rect.top + 8)}px`)
+      panel.style.setProperty('--panel-space', `${Math.max(140, spaceAbove)}px`)
+    } else {
+      panel.style.removeProperty('--panel-bottom')
+      panel.style.setProperty('--panel-top', `${rect.bottom + 8}px`)
+      panel.style.setProperty('--panel-space', `${Math.max(140, spaceBelow)}px`)
+    }
   }
 
   useEffect(() => {
@@ -52,14 +89,16 @@ export function ModelThinking({ state, onSelect }: ModelThinkingProps) {
 
   function show() {
     const panel = panelRef.current
-    if (!panel || panel.open) return
+    if (!panel || panel.open || disabled) return
     panel.showModal()
     position()
-    panel.querySelector<HTMLElement>('[aria-pressed="true"], .sheet-close')?.focus({preventScroll: true})
+    panel.querySelector<HTMLElement>('[aria-pressed="true"], .sheet-close')?.focus({ preventScroll: true })
     setOpen(true)
   }
 
-  function close() { panelRef.current?.close() }
+  function close() {
+    panelRef.current?.close()
+  }
 
   const selected = state.models.find(item => item.id === state.model)
   const levels = THINKING_ORDER.filter(level => selected?.thinking.includes(level))
@@ -76,20 +115,26 @@ export function ModelThinking({ state, onSelect }: ModelThinkingProps) {
       id={id}
       role="dialog"
       aria-label="选择模型与思考强度"
-      className={clsx('chat-sheet', css.panel)}
+      className={css.panel}
       onClose={() => {
         setOpen(false)
-        triggerRef.current?.focus({preventScroll: true})
+        triggerRef.current?.focus({ preventScroll: true })
       }}
       onClick={event => {
         const rect = event.currentTarget.getBoundingClientRect()
-        if (event.target === event.currentTarget &&
-            (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom)) close()
+        if (
+          event.target === event.currentTarget &&
+          (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom)
+        ) {
+          close()
+        }
       }}
     >
-      <header className="sheet-heading">
+      <header className={css.panelHeader}>
         <h2>模型与思考强度</h2>
-        <button className="icon-button sheet-close" type="button" aria-label="关闭模型选择" onClick={close}>×</button>
+        <button className={clsx(css.closeBtn, 'sheet-close')} type="button" aria-label="关闭模型选择" onClick={close}>
+          ×
+        </button>
       </header>
       <div className={css.scroll}>
         <MenuGroup label="对话模型">
@@ -136,7 +181,7 @@ export function ModelThinking({ state, onSelect }: ModelThinkingProps) {
         aria-expanded={open}
         aria-label={`对话模型 ${label.model}，${label.thinking}`}
         aria-controls={id}
-        disabled={!selected}
+        disabled={disabled || !selected}
         onClick={show}
       >
         <span className={css.triggerModel}>{label.model}</span>
