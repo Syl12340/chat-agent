@@ -1,0 +1,305 @@
+package vmruntime
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"chat-agent/internal/hypercall"
+)
+
+const podman = "/usr/bin/podman"
+
+var imageID = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// OCIConfig is trusted launcher configuration. Every driver holds at most one
+// live instance. SocketRoot must be private and outside all guest workspaces.
+type OCIConfig struct {
+	ImageID    string
+	SocketRoot string
+	GraphRoot  string
+	MemoryMiB  int
+	PIDs       int
+	DiskMiB    int
+}
+
+type RootlessOCI struct {
+	config OCIConfig
+	mu     sync.Mutex
+	active bool
+}
+
+func NewRootlessOCI(config OCIConfig) (*RootlessOCI, error) {
+	if !imageID.MatchString(config.ImageID) || !filepath.IsAbs(config.SocketRoot) || !filepath.IsAbs(config.GraphRoot) ||
+		config.MemoryMiB < 128 || config.MemoryMiB > 8192 ||
+		config.PIDs < 16 || config.PIDs > 512 || config.DiskMiB < 512 || config.DiskMiB > 16384 {
+		return nil, fmt.Errorf("%w: invalid OCI image or resource configuration", ErrUnavailable)
+	}
+	return &RootlessOCI{config: config}, nil
+}
+
+func (d *RootlessOCI) Start(ctx context.Context, broker *hypercall.Broker) (Instance, error) {
+	if broker == nil || os.Geteuid() == 0 {
+		return nil, fmt.Errorf("%w: OCI driver requires a broker and a dedicated unprivileged service account", ErrUnavailable)
+	}
+	config := d.config
+	info, err := os.Lstat(config.SocketRoot)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 ||
+		strings.ContainsAny(config.SocketRoot, ":,\r\n") {
+		return nil, fmt.Errorf("%w: missing private socket directory", ErrUnavailable)
+	}
+	if err := checkGraphRoot(config); err != nil {
+		return nil, err
+	}
+	d.mu.Lock()
+	if d.active {
+		d.mu.Unlock()
+		return nil, fmt.Errorf("%w: OCI instance capacity exhausted", ErrUnavailable)
+	}
+	d.active = true
+	d.mu.Unlock()
+	started := false
+	var lock *os.File
+	defer func() {
+		if !started {
+			if lock != nil {
+				_ = lock.Close()
+			}
+			d.release()
+		}
+	}()
+
+	lock, err = os.OpenFile(filepath.Join(config.GraphRoot, ".ca-guest.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return nil, fmt.Errorf("%w: guest store is already in use", ErrUnavailable)
+	}
+	check := ociCommand(ctx, config.GraphRoot, "info", "--format", "{{.Host.Security.Rootless}} {{.Host.CgroupVersion}} {{.Host.CgroupManager}} {{.Store.GraphDriverName}}")
+	out, err := check.Output()
+	if err != nil || strings.TrimSpace(string(out)) != "true v2 systemd overlay" {
+		return nil, fmt.Errorf("%w: Podman must use rootless OverlayFS and delegated systemd cgroup v2", ErrUnavailable)
+	}
+	list := ociCommand(ctx, config.GraphRoot, "ps", "--all", "--quiet")
+	if out, err := list.Output(); err != nil || len(bytes.TrimSpace(out)) != 0 {
+		return nil, fmt.Errorf("%w: the dedicated store must have no existing containers", ErrUnavailable)
+	}
+	dir, err := os.MkdirTemp(config.SocketRoot, "ca-")
+	if err != nil {
+		return nil, err
+	}
+	// Long-lived broker lifetime is owned by Instance.Close, not the Start request.
+	closeBroker, err := broker.ListenUnix(context.Background(), dir)
+	if err != nil {
+		_ = os.Remove(dir)
+		return nil, err
+	}
+	instance := &ociInstance{
+		name: "chat-agent-" + filepath.Base(dir), scope: broker.Scope(), socketDir: dir,
+		graphRoot: config.GraphRoot, closeBroker: func() { broker.Revoke(); closeBroker() },
+		release: func() { _ = lock.Close(); d.release() },
+	}
+	cmd := ociCommand(ctx, config.GraphRoot, d.launchArgs(instance.name, dir)...)
+	if err := cmd.Run(); err != nil {
+		// A canceled client may leave a created container. Keep the capacity
+		// reserved if cleanup fails and return its handle for reconciliation.
+		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cleanupErr := instance.Close(cleanup)
+		started = true
+		if cleanupErr != nil {
+			return instance, errors.Join(ErrUnavailable, err, cleanupErr)
+		}
+		return nil, errors.Join(ErrUnavailable, err)
+	}
+	verify := ociCommand(ctx, config.GraphRoot, "exec", instance.name, "/bin/cat",
+		"/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.swap.max",
+		"/sys/fs/cgroup/pids.max", "/sys/fs/cgroup/cpu.max")
+	if out, err := verify.Output(); err != nil || !limitsApplied(out, config) {
+		started = true
+		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := instance.Close(cleanup); err != nil {
+			return instance, errors.Join(ErrUnavailable, err)
+		}
+		return nil, fmt.Errorf("%w: guest init or effective cgroup limits could not be verified", ErrUnavailable)
+	}
+	started = true
+	return instance, nil
+}
+
+func limitsApplied(raw []byte, config OCIConfig) bool {
+	fields := strings.Fields(string(raw))
+	if len(fields) != 5 || fields[1] != "0" {
+		return false
+	}
+	memory, memoryErr := strconv.ParseUint(fields[0], 10, 64)
+	pids, pidsErr := strconv.ParseUint(fields[2], 10, 64)
+	quota, quotaErr := strconv.ParseUint(fields[3], 10, 64)
+	period, periodErr := strconv.ParseUint(fields[4], 10, 64)
+	return memoryErr == nil && memory == uint64(config.MemoryMiB)<<20 &&
+		pidsErr == nil && pids == uint64(config.PIDs) &&
+		quotaErr == nil && periodErr == nil && period != 0 && quota/2 == period && quota%2 == 0
+}
+
+// Bound the complete graph store using a dedicated filesystem. Overlay project
+// quota support is not assumed for rootless Podman. Checking the capacity of a
+// distinct mounted filesystem keeps live writes inside this budget.
+func checkGraphRoot(config OCIConfig) error {
+	root := filepath.Clean(config.GraphRoot)
+	var own, parent syscall.Stat_t
+	var fs syscall.Statfs_t
+	if syscall.Lstat(root, &own) != nil || syscall.Stat(filepath.Dir(root), &parent) != nil ||
+		own.Mode&syscall.S_IFMT != syscall.S_IFDIR || own.Mode&0077 != 0 || own.Uid != uint32(os.Geteuid()) ||
+		own.Dev == parent.Dev || syscall.Statfs(root, &fs) != nil ||
+		(fs.Type != 0xef53 && fs.Type != 0x58465342) || fs.Bsize <= 0 || fs.Blocks == 0 ||
+		fs.Blocks > (uint64(config.DiskMiB)<<20)/uint64(fs.Bsize) {
+		return fmt.Errorf("%w: graph root requires a dedicated private ext4 or XFS mount within the disk budget", ErrUnavailable)
+	}
+	return nil
+}
+
+func (d *RootlessOCI) launchArgs(name, socketDir string) []string {
+	config := d.config
+	memory := strconv.Itoa(config.MemoryMiB) + "m"
+	return []string{
+		"run", "--detach", "--name=" + name, "--pull=never", "--http-proxy=false",
+		"--userns=host", "--user=0:0", "--network=none", "--pid=private", "--ipc=private",
+		"--uts=private", "--cgroupns=private", "--init", "--security-opt=no-new-privileges",
+		"--image-volume=ignore", "--no-healthcheck", "--systemd=false",
+		"--cap-drop=net_raw", "--cap-drop=mknod", "--log-driver=none", "--cpus=2",
+		"--memory=" + memory, "--memory-swap=" + memory, "--pids-limit=" + strconv.Itoa(config.PIDs),
+		"--volume=" + socketDir + ":/run/ca:ro,nosuid,nodev,noexec",
+		"--entrypoint=/usr/local/bin/ca-guestd", config.ImageID, "idle",
+	}
+}
+
+func (d *RootlessOCI) release() {
+	d.mu.Lock()
+	d.active = false
+	d.mu.Unlock()
+}
+
+func ociCommand(ctx context.Context, root string, args ...string) *exec.Cmd {
+	flags := []string{"--remote=false", "--root=" + root, "--storage-driver=overlay",
+		"--default-mounts-file=/dev/null", "--events-backend=none"}
+	cmd := exec.CommandContext(ctx, podman, append(flags, args...)...)
+	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8"}
+	for _, key := range []string{"HOME", "USER", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"} {
+		if value, ok := os.LookupEnv(key); ok {
+			cmd.Env = append(cmd.Env, key+"="+value)
+		}
+	}
+	cmd.WaitDelay = 2 * time.Second
+	return cmd
+}
+
+type ociInstance struct {
+	name        string
+	scope       hypercall.Scope
+	socketDir   string
+	graphRoot   string
+	closeBroker func()
+	release     func()
+	mu          sync.Mutex
+	running     bool
+	closing     bool
+	closed      bool
+}
+
+func (i *ociInstance) Scope() hypercall.Scope { return i.scope }
+
+func (i *ociInstance) Shell(ctx context.Context, script string, stdout, stderr io.Writer) (Result, error) {
+	if strings.TrimSpace(script) == "" || len(script) > 32<<10 || strings.ContainsRune(script, 0) {
+		return Result{}, errors.New("invalid guest shell script")
+	}
+	i.mu.Lock()
+	if i.closing || i.running {
+		i.mu.Unlock()
+		return Result{}, errors.New("guest is closing or already executing a shell")
+	}
+	i.running = true
+	i.mu.Unlock()
+	defer func() {
+		i.mu.Lock()
+		i.running = false
+		i.mu.Unlock()
+	}()
+	output := &outputLimit{remaining: 1 << 20}
+	cmd := ociCommand(ctx, i.graphRoot, "exec", "--interactive", "--workdir=/workspace", i.name, "/usr/local/bin/ca-guestd", "shell")
+	cmd.Stdin = strings.NewReader(script)
+	cmd.Stdout, cmd.Stderr = output.writer(stdout), output.writer(stderr)
+	err := cmd.Run()
+	result := Result{Truncated: output.remaining == 0}
+	if ctx.Err() != nil {
+		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return result, errors.Join(ctx.Err(), i.Close(cleanup))
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() > 0 && (exit.ExitCode() < 125 || exit.ExitCode() > 127) {
+		result.ExitCode = exit.ExitCode()
+		return result, nil
+	}
+	return result, err
+}
+
+func (i *ociInstance) Close(ctx context.Context) error {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.closed {
+		return nil
+	}
+	i.closing = true
+	// Disable host calls before stopping the guest. During retries the socket is
+	// already closed, while the instance slot remains reserved.
+	i.closeBroker()
+	cmd := ociCommand(ctx, i.graphRoot, "rm", "--force", "--ignore", "--time=2", i.name)
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("guest cleanup failed: %w", err)
+	}
+	_ = os.Remove(i.socketDir)
+	i.closed = true
+	i.release()
+	return nil
+}
+
+type outputLimit struct {
+	mu        sync.Mutex
+	remaining int
+}
+
+func (limit *outputLimit) writer(w io.Writer) io.Writer {
+	if w == nil {
+		w = io.Discard
+	}
+	return writerFunc(func(p []byte) (int, error) {
+		limit.mu.Lock()
+		defer limit.mu.Unlock()
+		n := min(limit.remaining, len(p))
+		if n == 0 {
+			return len(p), nil
+		}
+		if _, err := io.Copy(w, bytes.NewReader(p[:n])); err != nil {
+			return 0, err
+		}
+		limit.remaining -= n
+		return len(p), nil
+	})
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (w writerFunc) Write(p []byte) (int, error) { return w(p) }

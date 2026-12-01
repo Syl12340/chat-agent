@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -231,6 +232,12 @@ func (p Plugin) action(ctx context.Context, raw json.RawMessage) (pluginapi.Resu
 }
 
 func status(ctx context.Context, _ json.RawMessage) (pluginapi.Result, error) {
+	report := hostStatus(ctx)
+	report["listeners"] = output(ctx, "/usr/bin/ss", "-H", "-lntu")
+	return encoded(report)
+}
+
+func hostStatus(ctx context.Context) map[string]any {
 	report := map[string]any{"load": readProc("/proc/loadavg")}
 	memory := []string{}
 	for _, line := range strings.Split(readProc("/proc/meminfo"), "\n") {
@@ -248,8 +255,7 @@ func status(ctx context.Context, _ json.RawMessage) (pluginapi.Result, error) {
 	}
 	report["disk"] = disks
 	report["services"] = output(ctx, "/usr/bin/systemctl", "show", "--no-pager", "--property=Id,ActiveState,SubState,NRestarts", "chat-agent.service", "chat-search.service")
-	report["listeners"] = output(ctx, "/usr/bin/ss", "-H", "-lntu")
-	return encoded(report)
+	return report
 }
 
 func readProc(path string) string {
@@ -319,11 +325,24 @@ func releases(ctx context.Context, _ json.RawMessage) (pluginapi.Result, error) 
 }
 
 func logs(ctx context.Context, _ json.RawMessage) (pluginapi.Result, error) {
-	raw := output(ctx, "/usr/bin/journalctl", "--system", "--no-pager", "-n", "15", "-o", "json", "--output-fields=__REALTIME_TIMESTAMP,PRIORITY,_SYSTEMD_UNIT", "-u", "chat-agent.service", "-u", "chat-search.service")
+	report, err := journalMetadata(ctx, 15, []string{"chat-agent.service", "chat-search.service"})
+	if err != nil {
+		return pluginapi.Result{}, err
+	}
+	return encoded(report)
+}
+
+func journalMetadata(ctx context.Context, lines int, units []string) (map[string]any, error) {
+	args := []string{"--system", "--no-pager", "-n", strconv.Itoa(lines), "-o", "json",
+		"--output-fields=__REALTIME_TIMESTAMP,PRIORITY,_SYSTEMD_UNIT"}
+	for _, unit := range units {
+		args = append(args, "-u", unit)
+	}
+	raw := output(ctx, "/usr/bin/journalctl", args...)
 	// A collector that could not run says so itself; check that before parsing, so
 	// a failed read cannot be reported as "no entries".
 	if raw == unavailable {
-		return pluginapi.Result{}, errors.New("service journal unavailable to the configured collector")
+		return nil, errors.New("service journal unavailable to the configured collector")
 	}
 	type row struct {
 		Time     string `json:"__REALTIME_TIMESTAMP"`
@@ -343,7 +362,7 @@ func logs(ctx context.Context, _ json.RawMessage) (pluginapi.Result, error) {
 			malformed++
 			continue
 		}
-		if r.Unit != "chat-agent.service" && r.Unit != "chat-search.service" {
+		if !slices.Contains(units, r.Unit) {
 			// journalctl interleaves entries from related scopes even with -u.
 			// Filtering those out is the filter working, not data going missing,
 			// so counting them as unreadable would misreport every read.
@@ -359,7 +378,7 @@ func logs(ctx context.Context, _ json.RawMessage) (pluginapi.Result, error) {
 	if otherUnits > 0 {
 		report["filtered_other_units"] = otherUnits
 	}
-	return encoded(report)
+	return report, nil
 }
 
 // unavailable is what output() returns when the command could not run or failed.
