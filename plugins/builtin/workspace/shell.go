@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +23,10 @@ const (
 	shellPATH       = "/usr/local/go/bin:/usr/bin:/bin:/usr/local/bin"
 	shellCapture    = 64 << 10
 	maxShellRecords = 128
+	shellWait       = 2 * time.Second
+	shellShortLimit = 10 * time.Second
+	shellJobDefault = 60 * time.Second
+	shellJobLimit   = 300 * time.Second
 )
 
 type shellResult struct {
@@ -59,6 +64,8 @@ type shellRequest struct {
 	AllowedDomains     []string `json:"allowed_domains,omitempty"`
 	WebAccess          bool     `json:"web_access,omitempty"`
 	Offset             int      `json:"offset"`
+	StdoutOffset       *int     `json:"stdout_offset,omitempty"`
+	StderrOffset       *int     `json:"stderr_offset,omitempty"`
 }
 
 type shellWebAccess struct {
@@ -87,16 +94,63 @@ type shellRecord struct {
 type shellJobs struct {
 	mu     sync.Mutex
 	dir    string
-	active map[string]context.CancelFunc
+	active map[string]*liveShellJob
 	wg     sync.WaitGroup
 	closed bool
+}
+
+type liveShellJob struct {
+	cancel         context.CancelFunc
+	mu             sync.Mutex
+	stdout, stderr []byte
+}
+
+// Keep a bounded prefix for polling. The executor also retains the final
+// diagnostic tail in its settled receipt.
+func (job *liveShellJob) writer(stderr bool) io.Writer {
+	return shellOutputWriter(func(p []byte) (int, error) {
+		job.mu.Lock()
+		defer job.mu.Unlock()
+		buf := &job.stdout
+		if stderr {
+			buf = &job.stderr
+		}
+		*buf = append(*buf, p[:min(len(p), shellCapture-len(*buf))]...)
+		return len(p), nil
+	})
+}
+
+type shellOutputWriter func([]byte) (int, error)
+
+func (write shellOutputWriter) Write(p []byte) (int, error) { return write(p) }
+
+func (job *liveShellJob) addOutput(out *shellResult) {
+	job.mu.Lock()
+	defer job.mu.Unlock()
+	// Don't replace an incomplete final UTF-8 rune on a live read. The
+	// settled receipt uses exactly the same conversion for completed data.
+	out.Stdout = liveShellText(job.stdout)
+	out.Stderr = liveShellText(job.stderr)
+	out.StdoutBytes, out.StderrBytes = len(job.stdout), len(job.stderr)
+}
+
+func liveShellText(b []byte) string {
+	for i := len(b) - 1; i >= max(0, len(b)-utf8.UTFMax) && i >= 0; i-- {
+		if utf8.RuneStart(b[i]) {
+			if !utf8.FullRune(b[i:]) {
+				b = b[:i]
+			}
+			break
+		}
+	}
+	return shellText(string(b))
 }
 
 func (j *shellJobs) stop() {
 	j.mu.Lock()
 	j.closed = true
-	for _, cancel := range j.active {
-		cancel()
+	for _, job := range j.active {
+		job.cancel()
 	}
 	j.mu.Unlock()
 	j.wg.Wait()
@@ -160,11 +214,18 @@ func pageShellOutput(text string, offset int) (string, int, bool) {
 }
 
 func shellReply(id, cwd, mode string, out shellResult, offset int) (pluginapi.Result, error) {
-	stdout, nextOut, moreOut := pageShellOutput(out.Stdout, offset)
-	stderr, nextErr, moreErr := pageShellOutput(out.Stderr, offset)
+	return shellReplyOffsets(id, cwd, mode, out, offset, offset)
+}
+
+func shellReplyOffsets(id, cwd, mode string, out shellResult, stdoutOffset, stderrOffset int) (pluginapi.Result, error) {
+	stdout, nextOut, moreOut := pageShellOutput(out.Stdout, stdoutOffset)
+	stderr, nextErr, moreErr := pageShellOutput(out.Stderr, stderrOffset)
 	out.Stdout, out.Stderr = stdout, stderr
-	if offset != 0 {
-		out.StdoutTail, out.StderrTail = "", ""
+	if stdoutOffset != 0 {
+		out.StdoutTail = ""
+	}
+	if stderrOffset != 0 {
+		out.StderrTail = ""
 	}
 	out.Network = shellNetwork(out)
 	data, err := json.Marshal(struct {
@@ -195,7 +256,14 @@ func (p *Plugin) shellStatus(ctx context.Context, args shellRequest) (pluginapi.
 
 func (p *Plugin) readShellOperation(session string, args shellRequest) (pluginapi.Result, error) {
 	id := args.OperationID
-	if !storage.ValidID(id) || session == "" || args.Offset < 0 {
+	stdoutOffset, stderrOffset := args.Offset, args.Offset
+	if args.StdoutOffset != nil {
+		stdoutOffset = *args.StdoutOffset
+	}
+	if args.StderrOffset != nil {
+		stderrOffset = *args.StderrOffset
+	}
+	if !storage.ValidID(id) || session == "" || min(stdoutOffset, stderrOffset) < 0 {
 		return pluginapi.Result{}, errors.New("status or cancel requires a valid operation_id in this conversation")
 	}
 	j := &p.jobs
@@ -206,15 +274,18 @@ func (p *Plugin) readShellOperation(session string, args shellRequest) (pluginap
 		return shellReply(id, "", "", shellResult{Status: "outcome_unknown"}, 0)
 	}
 	if record.Result.Status == "running" {
-		cancel := j.active[id]
-		if cancel == nil {
+		job := j.active[id]
+		if job == nil {
 			record.Result.Status = "outcome_unknown"
-		} else if args.Action == "cancel" {
-			cancel()
-			record.Result.Status = "cancel_requested"
+		} else {
+			job.addOutput(&record.Result)
+			if args.Action == "cancel" {
+				job.cancel()
+				record.Result.Status = "cancel_requested"
+			}
 		}
 	}
-	return shellReply(id, record.Cwd, record.Mode, record.Result, args.Offset)
+	return shellReplyOffsets(id, record.Cwd, record.Mode, record.Result, stdoutOffset, stderrOffset)
 }
 
 func (p *Plugin) runShellJob(ctx context.Context, args shellRequest, cwd, dir, mode string) (pluginapi.Result, error) {
@@ -233,21 +304,25 @@ func (p *Plugin) runShellJob(ctx context.Context, args shellRequest, cwd, dir, m
 		}
 		web = &shellWebAccess{client: p.web, session: session, domains: args.AllowedDomains}
 	}
-	timeout := 10 * time.Second
-	if args.Background {
-		timeout = 60 * time.Second
-		if os.Getenv("CHAT_SHELL_CGROUP_ROOT") == "" {
-			return shellReply("", cwd, mode, shellResult{Status: "SANDBOX_UNAVAILABLE", Detail: "background jobs need a task cgroup"}, 0)
-		}
+	detachable := shellJobsConfigured()
+	if !detachable && (args.Background || args.TimeoutSeconds > int(shellShortLimit/time.Second)) {
+		return shellReply("", cwd, mode, shellResult{Status: "SANDBOX_UNAVAILABLE", Detail: "long operations need a working task cgroup"}, 0)
 	}
+	timeout := shellShortLimit
 	if args.TimeoutSeconds > 0 {
 		timeout = time.Duration(args.TimeoutSeconds) * time.Second
+	} else if detachable {
+		timeout = shellJobDefault
+	}
+	if err := ctx.Err(); err != nil {
+		return pluginapi.Result{}, err
 	}
 	parent := ctx
-	if args.Background {
+	if detachable {
 		parent = context.WithoutCancel(ctx)
 	}
 	runCtx, cancel := context.WithTimeout(parent, timeout)
+	job := &liveShellJob{cancel: cancel}
 	j.mu.Lock()
 	if j.closed || len(j.active) != 0 {
 		j.mu.Unlock()
@@ -271,9 +346,9 @@ func (p *Plugin) runShellJob(ctx context.Context, args shellRequest, cwd, dir, m
 		return pluginapi.Result{}, err
 	}
 	if j.active == nil {
-		j.active = make(map[string]context.CancelFunc)
+		j.active = make(map[string]*liveShellJob)
 	}
-	j.active[id] = cancel
+	j.active[id] = job
 	j.wg.Add(1)
 	j.mu.Unlock()
 
@@ -281,7 +356,7 @@ func (p *Plugin) runShellJob(ctx context.Context, args shellRequest, cwd, dir, m
 		defer j.wg.Done()
 		defer cancel()
 		p.writeMu.Lock()
-		out, err := runShell(runCtx, p.path, dir, args.Command, mode, "", args.Background, web)
+		out, err := runShell(runCtx, p.path, dir, args.Command, mode, "", detachable, web, job)
 		if mode == "workspace-write" && (out.StdoutTail != "" || out.StderrTail != "") {
 			out.LogPath = p.saveShellLog(id, out)
 		}
@@ -308,9 +383,28 @@ func (p *Plugin) runShellJob(ctx context.Context, args shellRequest, cwd, dir, m
 		}
 		return out
 	}
-	if args.Background {
-		go execute()
+	if !detachable {
+		return shellReply(id, cwd, mode, execute(), 0)
+	}
+	done := make(chan shellResult, 1)
+	go func() { done <- execute() }()
+	if args.Background && ctx.Err() == nil {
 		return shellReply(id, cwd, mode, shellResult{Status: "running"}, 0)
 	}
-	return shellReply(id, cwd, mode, execute(), 0)
+	timer := time.NewTimer(shellWait)
+	defer timer.Stop()
+	select {
+	case out := <-done:
+		return shellReply(id, cwd, mode, out, 0)
+	case <-timer.C:
+		if ctx.Err() == nil {
+			return p.readShellOperation(session, shellRequest{OperationID: id})
+		}
+	case <-ctx.Done():
+	}
+	// The caller still owned the operation when it canceled the wait.
+	cancel()
+	return pluginapi.Result{}, ctx.Err()
 }
+
+func shellJobsConfigured() bool { return os.Getenv("CHAT_SHELL_CGROUP_ROOT") != "" }

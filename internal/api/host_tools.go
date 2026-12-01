@@ -13,10 +13,11 @@ import (
 type HostToolsConfig struct {
 	Sessions         []string
 	WorkspaceRoot    string
+	WorkspaceMode    string
 	WorkspaceActions string
 	// AutoGrant is restricted to loopback desktop mode. It removes the redundant
-	// per-conversation machine switch; individual edit/execute calls keep their
-	// normal approval and sandbox requirements.
+	// per-conversation machine switch. The workspace file policy and sandbox
+	// still apply to each operation.
 	AutoGrant bool
 	// ServiceUnits is the allow-list of systemd units the diagnostics plugin may
 	// inspect. Empty leaves the per-unit tool unregistered.
@@ -46,6 +47,9 @@ func (c Config) hostPlugins() ([]pluginapi.Plugin, error) {
 			return nil, err
 		}
 		p.SetDesktopLocal(c.DesktopLocal)
+		if err := p.ConfigureFileMode(c.HostTools.WorkspaceMode); err != nil {
+			return nil, err
+		}
 		plugins = append(plugins, p)
 	}
 	if c.InstanceName != "" {

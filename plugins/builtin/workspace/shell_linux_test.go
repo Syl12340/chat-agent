@@ -161,9 +161,11 @@ grep -q WEB_BUDGET_EXHAUSTED "$TMPDIR/response"
 		return
 	}
 	ctx = probe.ToolContext(context.Background(), "shell-session", "test-role", "background-call", "shell-background")
-	out, err = p.shell(ctx, json.RawMessage(`{"workspace":"server","command":"printf ready > background-started; sleep 30","mode":"workspace-write","background":true}`))
-	if started := read(out.Output, err); started.Status != "running" {
-		t.Fatalf("could not start background operation: %+v", started)
+	waitCtx, cancelWait := context.WithCancel(ctx)
+	out, err = p.shell(waitCtx, json.RawMessage(`{"workspace":"server","command":"printf ready > background-started; printf progress; printf error >&2; sleep 30","mode":"workspace-write"}`))
+	cancelWait()
+	if started := read(out.Output, err); started.Status != "running" || started.Stdout != "progress" || started.Stderr != "error" {
+		t.Fatalf("foreground wait should return a live job with output: %+v", started)
 	}
 	started := false
 	for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); {
@@ -175,6 +177,10 @@ grep -q WEB_BUDGET_EXHAUSTED "$TMPDIR/response"
 	}
 	if !started {
 		t.Fatal("background runner never reached the confined command")
+	}
+	out, err = p.shell(ctx, json.RawMessage(`{"workspace":"server","action":"status","operation_id":"shell-background","stdout_offset":8,"stderr_offset":0}`))
+	if view := read(out.Output, err); view.Status != "running" || view.Stdout != "" || view.Stderr != "error" {
+		t.Fatalf("expected independent cursors after the caller left: %+v", view)
 	}
 	out, err = p.shell(ctx, json.RawMessage(`{"workspace":"server","action":"cancel","operation_id":"shell-background"}`))
 	if stopping := read(out.Output, err); stopping.Status != "cancel_requested" {

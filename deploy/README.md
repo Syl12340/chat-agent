@@ -155,6 +155,10 @@ go build -trimpath -buildvcs=false -ldflags '-s -w' -o bin/chat-agent-linux-amd6
 
 将 `builtin.workspace:filesystem:workspace://server` 加入 `CHAT_PLUGIN_GRANTS` 并设置独立的 `CHAT_WORKSPACE_ROOT` 后，已信任设备可以在 App 或网页的私聊里直接使用服务器工作区。Linux amd64 以非 root 运行且支持 Landlock ABI 4 时，模型可调用 `workspace_shell`。只读模式仅可写临时目录，工作区写入模式可写工作区及临时目录。沙箱禁止创建套接字，隔离无法建立时终止执行。
 
+设置 `CHAT_WORKSPACE_MODE=workspace-write` 可统一启用该工作区内的 shell 和文件编辑权限，编辑仍校验目标文件 SHA-256。设置 `read-only` 后，写文件、下载和网页成果导出均受只读上限约束。未配置时，已有部署仍按原流程批准独立文件编辑。工作区内的点文件可用相对路径访问，请将生产凭据保存在工作区外。
+
+配置任务 cgroup 后，普通 shell 调用先等待约 2 秒，仍在运行就返回原作业 ID。可用 `status` 和独立的 stdout、stderr 游标继续读取，或用 `cancel` 停止。执行期限默认 60 秒，最多 300 秒。没有任务 cgroup 的实例按最多 10 秒的同步方式运行。
+
 配置网页抓取且存在 `/usr/bin/python3` 时，`workspace_env` 会公布脚本的网页入口。给 `workspace_shell` 传 `web_access: true` 会为这条命令申请一次授权。授权后可调用 `"$TMPDIR/ca-web" search QUERY` 或 `"$TMPDIR/ca-web" fetch URL`，处理它们返回的 JSON。每条命令最多提交 6 个请求，抓取成功的网页进入当前会话的引用库。任务结束或取消时关闭网页入口。二进制文件使用 `workspace_download`。
 
 网页工具支持公网域名和公网 IPv4/IPv6。HTTPS 默认端口为 443。将 `builtin.search:network:public-http` 加入 `CHAT_PLUGIN_GRANTS` 可以读取 HTTP 页面，默认端口为 80。配置了 `CHAT_WEB_HOSTS` 时，标准端口只接受列出的域名或公网 IP。非默认端口用 `CHAT_WEB_ORIGINS` 配置协议、主机和端口，例如 `https://docs.example.com:8443`。初始请求和每次重定向均拒绝私有及保留地址，并检查所用端口。配置的搜索引擎继续使用标准 HTTPS。

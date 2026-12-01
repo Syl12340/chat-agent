@@ -101,7 +101,7 @@ func runAction(ctx context.Context, dir string, argv []string) (string, string) 
 // capability useful, and the boundary is the filesystem policy, not the
 // characters in the string. If confinement is unavailable the command does not
 // run at all -- an unconfined shell would be a different product.
-func runShell(ctx context.Context, root, dir, command, mode, input string, strong bool, web *shellWebAccess) (shellResult, error) {
+func runShell(ctx context.Context, root, dir, command, mode, input string, strong bool, web *shellWebAccess, job *liveShellJob) (shellResult, error) {
 	if !sandboxReady() {
 		return unavailableShell(), nil
 	}
@@ -145,7 +145,11 @@ func runShell(ctx context.Context, root, dir, command, mode, input string, stron
 	if input == "" {
 		command = "trap 'pwd -P > \"$TMPDIR/.ca-cwd\"' EXIT\n" + command
 	}
-	argv = append(argv, "--no-network", "--", shellExecutable, "-c", command)
+	shell := shellExecutable
+	if input == "" {
+		shell = developmentShell()
+	}
+	argv = append(argv, "--no-network", "--", shell, "-c", command)
 
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = dir
@@ -185,6 +189,10 @@ func runShell(ctx context.Context, root, dir, command, mode, input string, stron
 	stdout := cappedOutput{limit: shellCapture, keepTail: input == ""}
 	stderr := cappedOutput{limit: shellCapture, keepTail: input == ""}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if job != nil {
+		cmd.Stdout = io.MultiWriter(cmd.Stdout, job.writer(false))
+		cmd.Stderr = io.MultiWriter(cmd.Stderr, job.writer(true))
+	}
 	var runErr error
 	if web == nil {
 		runErr = cmd.Run()
@@ -243,6 +251,14 @@ func runShell(ctx context.Context, root, dir, command, mode, input string, stron
 		out.ResourceScope = "process_limits_and_service_cgroup"
 	}
 	return out, nil
+}
+
+func developmentShell() string {
+	const bash = "/usr/bin/bash"
+	if info, err := os.Stat(bash); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
+		return bash
+	}
+	return shellExecutable
 }
 
 // sandboxStatus describes the enforcement available to this plugin.

@@ -19,8 +19,10 @@ func runAction(context.Context, string, []string) (string, string) {
 	return "", "SANDBOX_UNAVAILABLE"
 }
 
-func runShell(context.Context, string, string, string, string, string, bool, *shellWebAccess) (shellResult, error) {
+func runShell(context.Context, string, string, string, string, string, bool, *shellWebAccess, *liveShellJob) (shellResult, error) {
 	return unavailableShell(), nil
 }
+
+func developmentShell() string { return shellExecutable }
 
 func sandboxStatus() string { return "不可用：这个平台没有可用的进程沙箱" }

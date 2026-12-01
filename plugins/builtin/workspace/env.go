@@ -42,6 +42,8 @@ type environmentDescription struct {
 	Network              string            `json:"network"`
 	WebBroker            string            `json:"web_broker,omitempty"`
 	Filesystem           string            `json:"filesystem"`
+	FileMode             string            `json:"file_mode"`
+	FileEditApproval     bool              `json:"file_edit_approval"`
 	Limits               map[string]string `json:"limits"`
 	Sandbox              sandbox.Status    `json:"sandbox"`
 	Notes                []string          `json:"notes"`
@@ -60,14 +62,16 @@ func (p *Plugin) environment(ctx context.Context, raw json.RawMessage) (pluginap
 		Programs:          map[string]string{},
 		Limits:            map[string]string{},
 		WorkspaceRel:      ".",
+		FileMode:          p.fileMode(),
+		FileEditApproval:  !p.readOnly && !p.directEdits,
 	}
 	description.Workdir = p.shellCwd(probe.ToolSessionID(ctx))
 	description.Available = sandboxReady()
-	description.TaskCgroupConfigured = description.Available && os.Getenv("CHAT_SHELL_CGROUP_ROOT") != ""
+	description.TaskCgroupConfigured = description.Available && shellJobsConfigured()
 	description.Network = "unavailable: no confined shell is enabled here"
 	description.Filesystem = "approved workspace via scoped file tools"
 	if description.Available {
-		description.Shell = shellExecutable
+		description.Shell = developmentShell()
 		description.Home = "private to each execution"
 		description.TempDir = "private to each execution"
 		description.Network = "sockets denied; use the host download tool"
@@ -75,8 +79,12 @@ func (p *Plugin) environment(ctx context.Context, raw json.RawMessage) (pluginap
 			description.WebBroker = `Set web_access=true to request one-operation approval. Run "$TMPDIR/ca-web" fetch URL or "$TMPDIR/ca-web" search QUERY. Replies are JSON. Up to 6 requests per operation. Run "$TMPDIR/ca-web" --help for the local contract (no network request).`
 		}
 		description.Filesystem = "approved workspace and runtime paths; workspace writes require workspace-write"
-		description.Limits["foreground_seconds"] = "10"
-		description.Limits["background_seconds"] = "300 with a working task cgroup"
+		if description.TaskCgroupConfigured {
+			description.Limits["wait_seconds"] = "2 before returning the active operation"
+			description.Limits["execution_seconds"] = "60 by default, up to 300"
+		} else {
+			description.Limits["execution_seconds"] = "up to 10, synchronous"
+		}
 		description.Limits["capture"] = "64 KiB per stream, paged"
 		description.Limits["cgroup"] = "configuration is checked when starting the operation"
 	}

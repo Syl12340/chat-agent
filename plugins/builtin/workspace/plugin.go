@@ -56,6 +56,8 @@ type Plugin struct {
 	jobs         shellJobs
 	webRuntime   *webscript.Runtime
 	desktopLocal bool
+	readOnly     bool
+	directEdits  bool
 	// web is the host's egress client. Download needs it because the confined
 	// shell has no sockets; without a client the tool stays absent rather than
 	// falling back to an unchecked fetch.
@@ -67,6 +69,48 @@ type Plugin struct {
 func (p *Plugin) SetWeb(client *webtools.Client) { p.web = client }
 
 func (p *Plugin) SetDesktopLocal(local bool) { p.desktopLocal = local }
+
+// ConfigureFileMode sets the deployment's file permission ceiling.
+// Call before the plugin is registered.
+func (p *Plugin) ConfigureFileMode(mode string) error {
+	switch mode {
+	case "":
+		p.readOnly = false
+		p.directEdits = false
+	case "workspace-write":
+		p.readOnly = false
+		p.directEdits = true
+	case "read-only":
+		p.readOnly = true
+		p.directEdits = false
+	default:
+		return errors.New("workspace mode must be read-only or workspace-write")
+	}
+	return nil
+}
+
+func (p *Plugin) fileMode() string {
+	if p.readOnly {
+		return "read-only"
+	}
+	return "workspace-write"
+}
+
+func (p *Plugin) checkFileMode(mode string) error {
+	if p.readOnly && mode != "read-only" {
+		return errors.New("POLICY_DENIED: this deployment's workspace is read-only")
+	}
+	return nil
+}
+
+func (p *Plugin) supportsTool(name string) bool {
+	switch name {
+	case "workspace_write", "workspace_download", "workspace_exec":
+		return !p.readOnly
+	default:
+		return true
+	}
+}
 
 func (p *Plugin) executionTarget() string {
 	if p.desktopLocal {
@@ -141,7 +185,9 @@ func (p *Plugin) Manifest() pluginapi.Manifest {
 		APIVersion: pluginapi.APIVersion, Kind: pluginapi.Kind,
 		Metadata: pluginapi.Metadata{ID: ID, Name: "工作区", Version: "0.4.0"},
 		Spec: pluginapi.Spec{Runtime: pluginapi.RuntimeBuiltin, Capabilities: []string{"workspace.server"},
-			Permissions: pluginapi.Permissions{Filesystem: []string{"workspace://server"}}, Tools: tools},
+			Permissions: pluginapi.Permissions{Filesystem: []string{"workspace://server"}}, Tools: slices.DeleteFunc(tools, func(name string) bool {
+				return !p.supportsTool(name)
+			})},
 	}
 }
 
@@ -171,7 +217,7 @@ func (p *Plugin) Register(registry *pluginapi.Registry) error {
 		{Name: "workspace_read", Description: "Read a UTF-8 text file in the approved workspace. If truncated, call workspace_read with the JSON object after next_read. The sha256 covers the full file and is accepted by workspace_write.", Parameters: json.RawMessage(read), Handler: p.read},
 		{Name: "workspace_search", Description: "Find literal text in small files in the approved server workspace.", Parameters: json.RawMessage(search), Handler: p.search},
 		{Name: "workspace_env", Kind: "read", Description: "Report what this machine can actually run: operating system, shell, which programs exist, working directory, network policy and confinement status. Call it before writing shell commands, and trust missing_programs over assumptions.", Usage: "call once at the start of a task that needs shell work; re-read it after a deploy or when a command fails because a program is missing.", Parameters: json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`), Handler: p.environment},
-		{Name: "workspace_write", Kind: "edit", Description: "Create or replace one bounded UTF-8 file in the approved workspace. The expected SHA-256 prevents overwriting a file that changed since it was read.", Usage: "read an existing file first and pass its exact SHA-256; use expected_sha256=missing only for a new path. Write only what the user requested and verify important changes by reading them back.", Parameters: json.RawMessage(`{"type":"object","properties":{"workspace":{"type":"string","enum":["server"]},"path":{"type":"string","maxLength":256},"content":{"type":"string","maxLength":262144},"expected_sha256":{"type":"string","maxLength":64}},"required":["workspace","path","content","expected_sha256"],"additionalProperties":false}`), Decision: string(probe.DecisionRequired), Risk: string(probe.RiskHigh), ApprovalRequired: true, Handler: p.write},
+		{Name: "workspace_write", Kind: "edit", Description: "Create or replace one bounded UTF-8 file in the approved workspace. The expected SHA-256 prevents overwriting a file that changed since it was read.", Usage: "read an existing file first and pass its exact SHA-256; use expected_sha256=missing only for a new path. Write only what the user requested and verify important changes by reading them back.", Parameters: json.RawMessage(`{"type":"object","properties":{"workspace":{"type":"string","enum":["server"]},"path":{"type":"string","maxLength":256},"content":{"type":"string","maxLength":262144},"expected_sha256":{"type":"string","maxLength":64}},"required":["workspace","path","content","expected_sha256"],"additionalProperties":false}`), Risk: string(probe.RiskHigh), Handler: p.write},
 		{Name: "workspace_share", Kind: "read", Description: "Offer one regular file from the approved workspace to the user as an authenticated, same-session download. The receipt includes the exact size and SHA-256; never expose an absolute host path.", Usage: "use after creating or locating the exact file the user asked to receive; share the file itself instead of pasting binary data or a host path.", Parameters: json.RawMessage(path), Handler: p.share},
 	}
 	if len(p.actions) > 0 && canExecute() {
@@ -198,16 +244,18 @@ func (p *Plugin) Register(registry *pluginapi.Registry) error {
 			"allowed_domains":{"type":"array","maxItems":8,"items":{"type":"string","maxLength":253},"description":"Request approval for public HTTPS downloads from these exact domains through ca-web get. Requires justification."},
 			"web_access":{"type":"boolean","description":"Request approval to search and fetch public web pages through the host for this command only. Use workspace_env for availability and syntax."},
 			"timeout_seconds":{"type":"integer","minimum":1,"maximum":300},
-			"offset":{"type":"integer","minimum":0,"maximum":262144}
+			"offset":{"type":"integer","minimum":0,"maximum":262144},
+			"stdout_offset":{"type":"integer","minimum":0,"maximum":262144},
+			"stderr_offset":{"type":"integer","minimum":0,"maximum":262144}
 		},"required":["workspace"],"additionalProperties":false}`
 		tools = append(tools, pluginapi.Tool{
 			Name: "workspace_shell",
 			Description: "Run a confined shell command in the approved workspace. Choose read-only or workspace-write. The shell cannot open sockets. Optional web_access lets an approved command search and fetch through the host's public web policy; use workspace_download for public binary files. " +
 				"Use action=status with operation_id to read an existing job or page through captured output, and action=cancel to request cancellation.",
-			Usage:      "Use workspace_env to inspect the executor. Compose pipelines inside the workspace. Foreground runs allow 10 seconds. For builds use a background operation with a task cgroup, then query its original operation ID. After a network denial, request allowed_domains and a justification instead of retrying direct sockets.",
+			Usage:      "Use workspace_env to inspect the executor. With a task cgroup, longer commands return a running operation ID after a short wait. Query that original ID and use the next stdout and stderr offsets to read new output. Without a task cgroup only short commands can run. Request allowed_domains and a justification for brokered downloads.",
 			Parameters: json.RawMessage(shell),
 			Kind:       "execute", Risk: string(probe.RiskHigh), Timeout: 15 * time.Second,
-			ApprovalWhen: shellApprovalReason,
+			ApprovalWhen: p.shellApproval,
 			Handler:      p.shell,
 		})
 	}
@@ -236,6 +284,12 @@ func (p *Plugin) Register(registry *pluginapi.Registry) error {
 		}
 	}
 	for i, tool := range tools {
+		if !p.supportsTool(tool.Name) {
+			continue
+		}
+		if tool.Name == "workspace_write" && !p.directEdits {
+			tool.Decision, tool.ApprovalRequired = string(probe.DecisionRequired), true
+		}
 		if tool.Timeout <= 0 {
 			tool.Timeout = 12 * time.Second
 		}
@@ -255,7 +309,7 @@ func allowedPath(path string) bool {
 		return false
 	}
 	for _, part := range strings.Split(path, "/") {
-		if strings.HasPrefix(part, ".") {
+		if strings.HasPrefix(part, ".ca-write-") || strings.HasPrefix(part, ".ca-download-") {
 			return false
 		}
 	}
@@ -396,6 +450,9 @@ func (p *Plugin) read(ctx context.Context, raw json.RawMessage) (pluginapi.Resul
 }
 
 func (p *Plugin) write(ctx context.Context, raw json.RawMessage) (pluginapi.Result, error) {
+	if err := p.checkFileMode("workspace-write"); err != nil {
+		return pluginapi.Result{}, err
+	}
 	var args struct {
 		Workspace      string `json:"workspace"`
 		Path           string `json:"path"`
@@ -522,6 +579,12 @@ func (p *Plugin) search(ctx context.Context, raw json.RawMessage) (pluginapi.Res
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if err == nil && entry.IsDir() {
+			switch entry.Name() {
+			case ".git", ".venv", ".ca-cache", "node_modules":
+				return fs.SkipDir
+			}
+		}
 		visited++
 		if visited > 200 || len(paths) >= 30 {
 			return fs.SkipAll
@@ -619,6 +682,9 @@ func openDownload(rootPath, path, expected string) (*os.File, os.FileInfo, strin
 }
 
 func (p *Plugin) execute(ctx context.Context, raw json.RawMessage) (pluginapi.Result, error) {
+	if err := p.checkFileMode("workspace-write"); err != nil {
+		return pluginapi.Result{}, err
+	}
 	var args struct {
 		Workspace, Action string
 		RequireSandbox    bool `json:"require_sandbox"`
@@ -663,6 +729,18 @@ func shellApprovalReason(raw json.RawMessage) string {
 		reasons = append(reasons, "允许本次命令下载这些域名的公开 HTTPS 文件（"+strings.Join(args.AllowedDomains, ", ")+"） "+strings.TrimSpace(args.Justification))
 	}
 	return strings.Join(reasons, "。")
+}
+
+func (p *Plugin) shellApproval(raw json.RawMessage) string {
+	var args shellRequest
+	if json.Unmarshal(raw, &args) != nil || (args.Action != "" && args.Action != "run") {
+		return ""
+	}
+	if p.readOnly && (args.Mode == "workspace-write" || args.SandboxPermissions != "") {
+		// A deployment ceiling cannot be raised with a tool approval.
+		return ""
+	}
+	return shellApprovalReason(raw)
 }
 
 // resolveShellMode returns the level one call actually runs at.
@@ -747,6 +825,9 @@ func (p *Plugin) webExec(ctx context.Context, raw json.RawMessage) (pluginapi.Re
 	if mode != "read-only" && mode != "workspace-write" {
 		return pluginapi.Result{}, errors.New("mode must be read-only or workspace-write")
 	}
+	if err := p.checkFileMode(mode); err != nil {
+		return pluginapi.Result{}, err
+	}
 	if !strings.Contains(args.Command, "{page}") {
 		return pluginapi.Result{}, errors.New("command must reference {page} for the fetched content")
 	}
@@ -768,7 +849,7 @@ func (p *Plugin) webExec(ctx context.Context, raw json.RawMessage) (pluginapi.Re
 	}
 	command := strings.ReplaceAll(args.Command, "{page}", shellQuote(scratch))
 	p.writeMu.Lock()
-	shell, runErr := runShell(ctx, p.path, p.path, command, mode, stage, false, nil)
+	shell, runErr := runShell(ctx, p.path, p.path, command, mode, stage, false, nil, nil)
 	p.writeMu.Unlock()
 	if runErr != nil {
 		return pluginapi.Result{}, runErr
@@ -853,13 +934,17 @@ func (p *Plugin) webScript(ctx context.Context, raw json.RawMessage) (pluginapi.
 	if err != nil {
 		return pluginapi.Result{}, err
 	}
-	if probe.ToolExternalContent(ctx) {
-		if request.Action == webscript.ActionCancel {
+	external := probe.ToolExternalContent(ctx)
+	if external || p.readOnly {
+		if external && request.Action == webscript.ActionCancel {
 			return pluginapi.Result{}, errors.New("external material cannot authorize canceling a web job")
 		}
 		for _, step := range request.Steps {
 			switch step.Op {
 			case webscript.OpExport, webscript.OpDownload, webscript.OpScreenshot:
+				if err := p.checkFileMode("workspace-write"); err != nil {
+					return pluginapi.Result{}, err
+				}
 				return pluginapi.Result{}, errors.New("external material cannot authorize writing to the workspace")
 			}
 		}
@@ -901,6 +986,9 @@ func validSHA256(value string) bool {
 
 // real input.
 func (p *Plugin) download(ctx context.Context, raw json.RawMessage) (pluginapi.Result, error) {
+	if err := p.checkFileMode("workspace-write"); err != nil {
+		return pluginapi.Result{}, err
+	}
 	var args struct {
 		Workspace      string `json:"workspace"`
 		URL            string `json:"url"`
@@ -986,12 +1074,8 @@ func (p *Plugin) shell(ctx context.Context, raw json.RawMessage) (pluginapi.Resu
 	default:
 		return pluginapi.Result{}, errors.New("unknown shell action")
 	}
-	maxSeconds := 10
-	if args.Background {
-		maxSeconds = 300
-	}
-	if !storage.ValidID(probe.ToolOperationID(ctx)) || args.OperationID != "" || args.Offset != 0 ||
-		strings.TrimSpace(args.Command) == "" || len(args.Command) > 4096 || args.TimeoutSeconds < 0 || args.TimeoutSeconds > maxSeconds {
+	if !storage.ValidID(probe.ToolOperationID(ctx)) || args.OperationID != "" || args.Offset != 0 || args.StdoutOffset != nil || args.StderrOffset != nil ||
+		strings.TrimSpace(args.Command) == "" || len(args.Command) > 4096 || args.TimeoutSeconds < 0 || args.TimeoutSeconds > int(shellJobLimit/time.Second) {
 		return pluginapi.Result{}, errors.New("run requires a recorded operation and one command within its timeout and size limits")
 	}
 	justification := strings.TrimSpace(args.Justification)
@@ -1005,10 +1089,13 @@ func (p *Plugin) shell(ctx context.Context, raw json.RawMessage) (pluginapi.Resu
 	}
 	mode := args.Mode
 	if mode == "" {
-		mode = "workspace-write"
+		mode = p.fileMode()
 	}
 	mode, err := resolveShellMode(mode, args.SandboxPermissions, justification)
 	if err != nil {
+		return pluginapi.Result{}, err
+	}
+	if err := p.checkFileMode(mode); err != nil {
 		return pluginapi.Result{}, err
 	}
 	cwd := strings.TrimSpace(args.Cwd)

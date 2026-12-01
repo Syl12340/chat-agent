@@ -55,16 +55,35 @@ func call(t *testing.T, handler pluginapi.Handler, args string) (pluginapi.Resul
 func TestAllowedPathRejectsEscapes(t *testing.T) {
 	for _, path := range []string{
 		"..", "../etc/passwd", "a/../../etc/passwd", "/etc/passwd",
-		"a//b", "./a", ".hidden", "a/.hidden", "",
+		"a//b", "./a", "a/.ca-write-draft", "",
 		"c:\\windows", "a\x00b", strings.Repeat("a", 300),
 	} {
 		if allowedPath(path) {
 			t.Fatalf("%q must be rejected", path)
 		}
 	}
-	for _, path := range []string{".", "notes", "notes/today.md", "a/b/c.txt"} {
+	for _, path := range []string{".", "notes", "notes/today.md", "a/b/c.txt", ".venv", ".git/config"} {
 		if !allowedPath(path) {
 			t.Fatalf("%q should be allowed", path)
+		}
+	}
+}
+
+func TestReadOnlyWorkspaceRejectsWriters(t *testing.T) {
+	plugin, _ := open(t)
+	if err := plugin.ConfigureFileMode("read-only"); err != nil {
+		t.Fatal(err)
+	}
+	for _, writer := range []struct {
+		handler pluginapi.Handler
+		args    string
+	}{
+		{plugin.write, `{"workspace":"server","path":"out","content":"test","expected_sha256":"missing"}`},
+		{plugin.download, `{"workspace":"server","url":"https://example.com","path":"out"}`},
+		{plugin.webExec, `{"url":"https://example.com","command":"wc -c {page}","mode":"workspace-write"}`},
+	} {
+		if _, err := call(t, writer.handler, writer.args); err == nil || !strings.Contains(err.Error(), "POLICY_DENIED") {
+			t.Fatalf("writer accepted a read-only workspace: %v", err)
 		}
 	}
 }

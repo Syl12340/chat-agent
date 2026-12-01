@@ -442,7 +442,7 @@ func (s *Server) agentForTurn(sess *probe.Session, inputs []string, sessionID st
 			break
 		}
 		if tool.Name == "workspace_shell" && !s.config.DesktopLocal {
-			prompt.Add("server-workspace", 59, "\nFor tasks on the CA server, use the server workspace tools directly. `workspace_shell` runs in that workspace and does not require a paired computer. Use read-only for inspection and workspace-write for changes. Ordinary sandbox work can continue across calls. The app requests approval for explicit permission escalation or brokered HTTPS downloads. Use background shell operations for builds, then inspect the original receipt. Use `workspace_share` for a file the user wants to download. Local-device tools are for tasks on a paired computer.\n")
+			prompt.Add("server-workspace", 59, "\nFor tasks on the CA server, use the server workspace tools directly. `workspace_shell` runs in that workspace and does not require a paired computer. Use read-only for inspection and workspace-write for changes. Ordinary sandbox work can continue across calls. The app requests approval for explicit permission escalation or brokered HTTPS downloads. Use workspace_env to check the file mode and job support. If a shell call returns a running operation ID, query that ID and read incremental output instead of resubmitting. Use `workspace_share` for a file the user wants to download. Local-device tools are for tasks on a paired computer.\n")
 			break
 		}
 	}
