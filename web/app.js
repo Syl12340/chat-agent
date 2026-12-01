@@ -13,6 +13,8 @@ import { createModelConfigs } from '/model-configs.js';
 import { createChannelSettings } from '/channels.js';
 import { createHostTools } from '/host-tools.js';
 import { createChatInput } from '/chat-input.js';
+import { collectSources, sourceURL, sourceLocation } from '/sources.js';
+import { mountTurn, mountTool, mountReasoning } from '/dist/model-thinking.js';
 import { mountModelThinking } from '/model-thinking-host.js';
 import { createShellBridge, installedAndroidVersion } from '/shell-bridge.js';
 import { inNativeShell } from '/native-capabilities.js';
@@ -113,6 +115,23 @@ chatInput = createChatInput({state,request,json,createSession:createRemoteSessio
 // it through modelState/applyModelSelection. A bundle that fails to load leaves
 // the selects in place, so this can never break the composer.
 void mountModelThinking({ host: $('model-thinking-host'), chatInput });
+
+const dialogStack = [];
+const nativeShowModal = HTMLDialogElement.prototype.showModal;
+HTMLDialogElement.prototype.showModal = function () {
+  nativeShowModal.call(this);
+  const previous = dialogStack.indexOf(this);
+  if (previous >= 0) dialogStack.splice(previous, 1);
+  dialogStack.push(this);
+};
+window.chatDismissTopLayer = () => {
+  while (dialogStack.length && !dialogStack.at(-1).open) dialogStack.pop();
+  const dialog = dialogStack.at(-1) || document.activeElement?.closest('dialog[open]') || [...document.querySelectorAll('dialog[open]')].at(-1);
+  if (dialog) { dialog.close(); return true; }
+  if (!$('desktop-workbench-scrim').hidden) { $('desktop-workbench-close').click(); return true; }
+  if (!$('drawer-scrim').hidden) { drawer(false); return true; }
+  return false;
+};
 
 function bindActionPanel(triggerID, dialogID, placement) {
   const trigger = $(triggerID), dialog = $(dialogID);
@@ -295,7 +314,7 @@ async function submitUIAnswer({content,context}) {
   return {request_id:pending?.request_id || accepted?.id,status:pending?.phase || accepted?.status || 'rejected'};
 }
 function clearInteractiveUI() {
-  historyRevision++; workspace.reset(); interactiveUI?.syncScope('', ''); richMessages.clear(); reasoningViews.clear(); uiFloor=0; uiSourceMessages=[];
+  historyRevision++; workspace.reset(); interactiveUI?.syncScope('', ''); richMessages.clear(); for (const view of reasoningViews.values()) view.destroy(); reasoningViews.clear(); uiFloor=0; uiSourceMessages=[];
 }
 function answerTurns(turns) {
   // The queue trims old payloads but retains their committed message ranges.
@@ -388,7 +407,7 @@ function logout() {
   state.roles = []; state.roleID = 'companion'; state.memories = []; state.roleDocument = null; state.memoryEditing = null; state.summary = null;
   for (const id of ['memory-dialog','role-dialog','settings-dialog']) ui[id].close();
   ui['memory-list'].replaceChildren(); ui['role-content'].value = ''; ui['memory-content'].value = ''; ui['role-skills'].replaceChildren(); ui['memory-count'].hidden = true;
-  ui.messages.replaceChildren(); ui.sessions.replaceChildren();
+  clearMessageViews(); ui.sessions.replaceChildren();
   ui.welcome.hidden = false; ui['login-overlay'].hidden = false;
   ui['access-token'].value = ''; ui['login-error'].hidden = true;
   ui['chat-title'].textContent = '新的开始'; ui['demo-badge'].hidden = true;
@@ -532,7 +551,7 @@ async function deleteSession(item) {
     clearInteractiveUI(); turnUI.detach(); sessionSelection++;
     chatInput.discard();
     state.current = null;
-    ui.messages.replaceChildren(); ui.welcome.hidden = false;
+    clearMessageViews(); ui.welcome.hidden = false;
     ui['chat-title'].textContent = '新的开始';
   }
   renderSessions();
@@ -551,6 +570,11 @@ async function copyText(text, button) {
 
 const historyCards = new WeakMap();
 
+function clearMessageViews() {
+  for (const node of ui.messages.children) historyCards.get(node)?.destroy();
+  ui.messages.replaceChildren();
+}
+
 function reconcileChildren(parent, desired) {
   const keep = new Set(desired);
   for (const node of [...parent.childNodes]) if (!keep.has(node)) node.remove();
@@ -565,54 +589,37 @@ function card(role, key) {
   ui.welcome.hidden = true;
   const article = document.createElement('article'); article.className = `message ${role}`; article.dataset.role = role;
   if (key) article.dataset.messageId = key;
-  const avatar = document.createElement('div'); avatar.className = 'message-avatar'; avatar.textContent = 'P'; avatar.setAttribute('aria-hidden', 'true');
-  const content = document.createElement('div'); content.className = 'message-content';
-  const label = document.createElement('span'); label.className = 'message-role';
-  // Tools, thinking and prose share one column so they stay in the order they
-  // happened. Two containers meant a turn read as "one folded pile of calls, then
-  // a paragraph", which loses where the work sat relative to the answer.
-  const flow = document.createElement('div'); flow.className = 'message-flow message-body';
-  // The prose writers below append to `body`; the flow IS that body, so a segment
-  // and the tool row that ran before it land in one column in call order.
-  const body = flow;
-  const status = document.createElement('div'); status.className = 'message-status';
-  const attachments=document.createElement('div'); attachments.className='message-attachments';
-  const actions=document.createElement('div'); actions.className='message-actions';
-  const copy=document.createElement('button'); copy.type='button'; copy.className='message-copy'; copy.textContent='复制'; copy.setAttribute('aria-label','复制这条回答');
-  // Attachments trail the flow: pictures a turn produced are its results, so they
-  // belong with the other deliverables at the bottom, not above the answer.
-  let renderProcess;
-  if (role === 'assistant' && key) {
-    const process = document.createElement('button');
-    process.type = 'button';
-    process.className = 'turn-process-toggle';
-    renderProcess = () => {
-      const folded = !expandedTurnProcesses.has(key);
-      article.classList.toggle('turn-process-folded', folded);
-      const failed = flow.querySelector('.tool-log.failed');
-      const waiting = flow.querySelector('.tool-approval-button:not(:disabled)');
-      const running = flow.querySelector('.tool-log.running, .tool-log[data-status="background"]');
-      process.textContent = folded
-        ? waiting ? '过程 · 等待授权' : running ? '过程 · 工具正在运行' : failed ? '过程 · 有操作未完成' : '查看过程'
-        : '收起过程';
-      process.setAttribute('aria-expanded', String(!folded));
-    };
-    process.addEventListener('click', () => {
+  let result;
+  const frame = mountTurn(article, {
+    role, label: roleName(), processLabel: '查看过程', expanded: false, hasProcess: role === 'assistant' && !!key,
+    onToggle: () => {
       if (expandedTurnProcesses.has(key)) expandedTurnProcesses.delete(key);
       else {
         expandedTurnProcesses.add(key);
         if (expandedTurnProcesses.size > 256) expandedTurnProcesses.delete(expandedTurnProcesses.values().next().value);
       }
       renderProcess();
-    });
-    renderProcess();
-    content.append(label, process);
+    }
+  });
+  const { flow, status, attachments, actions } = frame;
+  const body = flow;
+  const copy = document.createElement('button');
+  copy.type = 'button'; copy.className = 'message-copy'; copy.textContent = '复制'; copy.setAttribute('aria-label','复制这条回答');
+  if (role === 'assistant') actions.append(copy);
+  function renderProcess() {
+    const folded = !expandedTurnProcesses.has(key);
+    article.classList.toggle('turn-process-folded', folded);
+    const failed = flow.querySelector('.tool-log.failed');
+    const waiting = flow.querySelector('.tool-approval-button:not(:disabled)');
+    const running = flow.querySelector('.tool-log.running, .tool-log[data-status="background"]');
+    frame.update({expanded: !folded, processLabel: folded
+      ? waiting ? '过程 · 等待授权' : running ? '过程 · 工具正在运行' : failed ? '过程 · 有操作未完成' : '查看过程'
+      : '收起过程'});
   }
-  if (!label.parentNode) content.append(label);
-  content.append(flow, attachments, status); if(role==='assistant'){actions.append(copy);content.append(actions);}
-  article.append(avatar, content);
   const segments = new Map();
-  const result = { node: article, flow, body: flow, status, attachments, tools: new Map(), text: '',
+  result = { node: article, flow, body: flow, status, attachments, tools: new Map(), text: '',
+    setDetails: patch => frame.update(patch),
+    destroy() { for (const tool of this.tools.values()) tool.destroy(); frame.destroy(); },
     startedAt: Date.now(), currentTool: '',
     begin(text, images, context) {
       this.flowItems = [];
@@ -625,7 +632,7 @@ function card(role, key) {
       article.className = [`message ${role}`, folded && 'turn-process-folded', proactive && 'message-proactive', interrupted && 'message-interrupted'].filter(Boolean).join(' ');
       if (context?.messageID) article.dataset.sourceMessageId = context.messageID;
       else delete article.dataset.sourceMessageId;
-      label.textContent = roleName() + (proactive ? ' · 主动关心' : '') + (interrupted ? ' · 已停止' : '');
+      frame.update({label: roleName() + (proactive ? ' · 主动关心' : '') + (interrupted ? ' · 已停止' : '')});
       status.textContent = '';
       const imageKey = JSON.stringify(images);
       if (this.imageKey !== imageKey) { this.imageKey = imageKey; chatInput.renderImages(attachments, images); }
@@ -689,7 +696,7 @@ function card(role, key) {
     finish() {
       if (role !== 'assistant') return;
       for (const id of segments.keys()) if (!this.segmentKeys.has(id)) segments.delete(id);
-      for (const id of this.tools.keys()) if (!this.pendingTools.has(id)) this.tools.delete(id);
+      for (const [id, tool] of this.tools) if (!this.pendingTools.has(id)) { tool.destroy(); this.tools.delete(id); }
       const nodes = this.flowItems.flatMap(item => {
         if (typeof item !== 'string') return [item];
         const call = this.pendingTools.get(item);
@@ -697,6 +704,8 @@ function card(role, key) {
         const approval = this.tools.get(item)?.approval;
         return approval ? [node, approval] : [node];
       });
+      this.sources = collectSources([...this.pendingTools.values()].map(call => call.data));
+      frame.update({sourceCount: this.sources.length, onSources: () => openWebSources(this, this.node.querySelector('.turn-sources'))});
       reconcileChildren(flow, nodes);
       renderProcess?.();
       copy.disabled = !this.text;
@@ -707,6 +716,36 @@ function card(role, key) {
   historyCards.set(article, result);
   return result;
 }
+
+function openWebSources(message, trigger, selected = 0) {
+  const entries = message.sources || [];
+  if (!entries.length) return;
+  return openSource({title: '网页来源', offset: selected, load: async index => {
+    const item = entries[index];
+    return {text: item.text || '工具记录没有包含该网页正文。可打开原网站查看。',
+      location: `${index + 1} / ${entries.length} · ${item.title}\n${sourceLocation(item)}`,
+      previous: index > 0 ? index - 1 : null, next: index + 1 < entries.length ? index + 1 : null,
+      previousLabel: '上一来源', nextLabel: '下一来源', external: item.url};
+  }}, trigger);
+}
+function openWebSource(url, trigger, message) {
+  const safe = sourceURL(url);
+  if (!safe) return;
+  const entries = message?.sources || [];
+  const selected = entries.findIndex(item => item.url === safe && item.kind === 'page');
+  const index = selected < 0 ? entries.findIndex(item => item.url === safe) : selected;
+  if (index >= 0) return openWebSources(message, trigger, index);
+  return openSource({title: trigger.textContent || new URL(safe).hostname, load: async () => ({
+    location: safe, text: '这条链接没有可核对的网页读取记录。打开原网站将离开当前应用视图。', external: safe
+  })}, trigger);
+}
+ui.messages.addEventListener('click', event => {
+  const anchor = event.target.closest('a[href]');
+  if (!anchor || event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.button !== 0 || !sourceURL(anchor.href)) return;
+  if (!anchor.closest('.rich-text-segment')) return;
+  event.preventDefault();
+  openWebSource(anchor.href, anchor, historyCards.get(anchor.closest('.message')));
+});
 
 function renderUserContent(body,text) {
   let response;
@@ -764,21 +803,12 @@ function toolLog(message, data, pending = false) {
   if (!log) {
     const details = document.createElement('details'); details.className = 'tool-log';
     details.dataset.historyDetails = `tool:${data.id}`;
-    const summary = document.createElement('summary');
-    const heading = document.createElement('span'); heading.className = 'tool-title';
-    const meta = document.createElement('span'); meta.className = 'tool-state';
-    const context = document.createElement('p'); context.className = 'tool-context';
-    const chevron = document.createElement('span'); chevron.className = 'tool-chevron'; chevron.setAttribute('aria-hidden', 'true');
-    // The status dot comes from the base stylesheet; the chevron goes last so the
-    // card reads left to right: state, what ran, when, and whether it opens.
-    summary.append(heading, meta, chevron);
-    const args = document.createElement('div'); args.className = 'tool-args';
-    const presentation = document.createElement('div'); presentation.className = 'tool-presentation';
-    const output = document.createElement('pre'); output.className = 'tool-output';
-    const body = document.createElement('div'); body.className = 'tool-body';
-    body.append(context, args, presentation, output);
-    details.append(summary, body);
-    log = { summary, heading, meta, context, args, presentation, output, body, node: details };
+    const component = mountTool(details);
+    log = { ...component, node: details,
+      update(props) { this.props = props; component.update({...props, ...this.jobView}); },
+      setJobView(patch) { this.jobView = {...this.jobView, ...patch}; component.update({...this.props, ...this.jobView}); },
+      destroy() { this.disposeJob?.(); component.destroy(); }
+    };
     message.tools.set(data.id, log);
   }
   const fingerprint = JSON.stringify([data, pending]);
@@ -790,35 +820,29 @@ function toolLog(message, data, pending = false) {
   log.node.dataset.card = data.view?.card || 'generic';
   log.node.classList.toggle('running', view.status === 'running');
   log.node.classList.toggle('failed', view.status === 'unfinished');
-  log.heading.textContent = view.hint ? `${view.title} ${view.hint}` : view.title;
-  log.meta.textContent = view.status === 'completed' ? '' : view.statusLabel;
-  log.meta.hidden = !log.meta.textContent;
-  log.context.textContent = [view.statusLabel, view.context].filter(Boolean).join(' · ');
-  // The arguments are what make a result judgeable, so they sit above it and stay
-  // hidden when the tool takes none. The stream sends them with the start event
-  // only, so a later result event must not erase them.
   const args = view.arguments || log.node.dataset.arguments || '';
   if (view.arguments) log.node.dataset.arguments = view.arguments;
-  log.args.hidden = !args;
-  if (args) {
-    const label = document.createElement('span'); label.className = 'tool-args-label'; label.textContent = '参数';
-    const code = document.createElement('code'); code.textContent = args;
-    log.args.replaceChildren(label, code);
-  }
-  log.output.textContent = view.detail;
-  log.output.hidden = view.empty;
-  log.presentation.replaceChildren();
+  log.update({title: view.hint ? `${view.title} ${view.hint}` : view.title,
+    state: view.status === 'completed' ? '' : view.statusLabel,
+    context: [view.statusLabel, view.context].filter(Boolean).join(' · '),
+    args, output: view.detail, hideOutput: view.empty});
   let currentProjection=data.view?.presentation || log.currentProjection;
-  const placeProjection=next=>{currentProjection=next;log.currentProjection=next;const rendered=renderPresentation(next,{host:log.node,onEffect:runEffect});log.presentation.replaceChildren(...(rendered?[rendered]:[]));};
+  const placeProjection=next=>{const fingerprint=JSON.stringify(next);if(log.projectionFingerprint===fingerprint)return;log.projectionFingerprint=fingerprint;currentProjection=next;log.currentProjection=next;const rendered=renderPresentation(next,{host:log.node,onEffect:runEffect});log.presentation.replaceChildren(...(rendered?[rendered]:[]));};
   const runEffect=effect=>applyPresentationEffect(effect,{
     insertDraft:restoreDraft,toast:notice,refresh:()=>turnUI.refresh(),replace:placeProjection,
     patch:value=>{if(!currentProjection||!value?.root||!Number.isSafeInteger(value.revision)||value.revision<=Number(currentProjection.revision||0))throw new Error('界面更新版本已过期');placeProjection({...currentProjection,revision:value.revision,root:value.root});}
   }).catch(handleError);
   placeProjection(currentProjection);
-  log.results?.remove();
-  log.results = searchResults(data) || coursewareResult(data) || workspaceDownload(data);
-  log.output.hidden = view.empty || Boolean(log.results);
-  if (log.results) log.output.after(log.results);
+  const resultFingerprint = JSON.stringify([data.name,data.output,data.view?.card]);
+  if (log.resultFingerprint !== resultFingerprint) {
+    log.resultFingerprint = resultFingerprint;
+  log.results = searchResults(data, (url, trigger) => openWebSource(url, trigger, message)) || coursewareResult(data, (value, trigger) => openSource({title:value.document, load: async () => ({
+    text:value.excerpt, location: ['调用时保存的课件原文', value.source_ref?.revision ? `修订 ${value.source_ref.revision}` : '',
+      value.source_ref?.start_line ? `行 ${value.source_ref.start_line}–${value.source_ref.end_line}` : '', value.source_ref?.sha256].filter(Boolean).join(' · ')
+  })}, trigger)) || workspaceDownload(data);
+  log.resultsHost.replaceChildren(...(log.results ? [log.results] : []));
+  }
+  log.output.hidden = !log.imageJob && (view.empty || Boolean(log.results));
   // A call that only lacked an assessment can be authorized by the person who is
   // actually here. The ticket is host-issued for this exact argument digest and
   // can be spent once; the model cannot mint one.
@@ -952,27 +976,21 @@ function showReasoning(message, text, key, status = 'completed', atStart = false
   if (!text || !message) return;
   let view = reasoningViews.get(key);
   if (!view) {
-    const node=document.createElement('details'), summary=document.createElement('summary'), body=document.createElement('div');
-    // The headline is its own box so it can ellipsize: a raw text node inside a
-    // flex row cannot, and a long sentence then widened the whole message column
-    // past the viewport on a phone.
-    const labelText=document.createElement('span'); labelText.className='reasoning-label';
-    node.className='reasoning-log'; node.dataset.historyDetails=key; body.className='reasoning-body'; summary.append(labelText); node.append(summary,body);
-    view={node,summary,label:labelText,body};
+    const node = document.createElement('details');
+    node.className = 'reasoning-log'; node.dataset.historyDetails = key;
+    view = {node, ...mountReasoning(node)};
     reasoningViews.set(key,view);
   }
   const running = status === 'running';
   const headline = reasoningHeadline(text, running);
   const label = running ? '正在思考' : status === 'completed' ? '思考' : '思考 · 未完成';
   const title = headline ? `${label} · ${headline}` : label;
-  if (view.label.textContent !== title) view.label.textContent = title;
-  view.summary.title = headline || label;
-  if (view.body.textContent!==text) view.body.textContent=text;
+  view.update({title, hint: headline || label, text});
   if (atStart) message.flowItems.unshift(view.node);
   else message.flowItems.push(view.node);
   while(reasoningViews.size>96) {
     const unused=[...reasoningViews].find(([k,v])=>k!==key && !v.node.isConnected);
-    if (!unused) break; reasoningViews.delete(unused[0]);
+    if (!unused) break; unused[1].destroy(); reasoningViews.delete(unused[0]);
   }
 }
 
@@ -1169,6 +1187,14 @@ function artifactName(artifact) {
 
 let artifactViewEpoch = 0;
 let artifactViewURL = '';
+let detailReturn = null;
+function showDetail(trigger) {
+  if (!artifactDialog.open) {
+    detailReturn = {trigger, session: state.current, top: ui.conversation.scrollTop, follow: state.follow};
+    state.follow = false;
+    artifactDialog.showModal();
+  }
+}
 const artifactDialog = $('artifact-viewer');
 function releaseArtifactView() {
   artifactViewEpoch++;
@@ -1181,7 +1207,16 @@ function releaseArtifactView() {
 }
 artifactDialog.addEventListener('close', () => {
   // A queued close event can arrive after a different document has opened.
-  if (!artifactDialog.open) releaseArtifactView();
+  if (!artifactDialog.open) {
+    releaseArtifactView();
+    const saved = detailReturn; detailReturn = null;
+    if (saved?.session === state.current) {
+      ui.conversation.scrollTop = saved.top;
+      if (saved.trigger?.isConnected) saved.trigger.focus({preventScroll:true});
+      state.follow = saved.follow && ui.conversation.scrollHeight - ui.conversation.scrollTop - ui.conversation.clientHeight < 48;
+      updateLatest(!state.follow);
+    }
+  }
 });
 
 // Shared, read-only detail surface. Keep the underlying list and chat mounted.
@@ -1190,7 +1225,7 @@ async function openSource({title, load, offset = 0}, trigger) {
   const epoch = artifactViewEpoch;
   $('artifact-title').textContent = title;
   $('artifact-title').title = title;
-  if (!artifactDialog.open) artifactDialog.showModal();
+  showDetail(trigger);
   async function page(next) {
     const body = $('artifact-preview'), nav = $('artifact-navigation');
     body.textContent = '正在读取…';
@@ -1205,6 +1240,10 @@ async function openSource({title, load, offset = 0}, trigger) {
       pre.textContent = data.text;
       body.replaceChildren(meta, pre);
       body.scrollTop = 0;
+      if (sourceURL(data.external)) {
+        const link = document.createElement('a'); link.className = 'text-button';
+        link.href = sourceURL(data.external); link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = '打开原网站'; nav.append(link);
+      }
       if (data.export) {
         const button = document.createElement('button');
         button.type = 'button'; button.className = 'text-button'; button.textContent = '导出引用';
@@ -1215,7 +1254,8 @@ async function openSource({title, load, offset = 0}, trigger) {
         });
         nav.append(button);
       }
-      for (const [label, target] of [['上一段', data.previous], ['下一段', data.next]]) {
+      for (const [label, target] of [[data.previousLabel || '上一段', data.previous], [data.nextLabel || '下一段', data.next]]) {
+        if (data.previous === undefined && data.next === undefined) break;
         const button = document.createElement('button');
         button.type = 'button'; button.className = 'text-button'; button.textContent = label;
         button.disabled = target == null;
@@ -1240,7 +1280,7 @@ async function openArtifact(artifact, trigger, action, label) {
   $('artifact-title').title = artifactName(artifact);
   const body = $('artifact-preview');
   body.textContent = '正在读取…';
-  if (!artifactDialog.open) artifactDialog.showModal();
+  showDetail(trigger);
   trigger.disabled = true;
   action.textContent = '正在获取…';
   try {
@@ -1382,7 +1422,7 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
         if (!root || root.status === 'completed') {
           if (!current.node.querySelector('.voice-read')) voiceUI.attach(current);
           const voice=current.node.querySelector('.voice-read');
-          if(voice)current.node.querySelector('.message-actions')?.append(voice);
+          if(voice)current.node.querySelector('.turn-action-slot')?.append(voice);
         }
         current = null; currentStart = -1;
       }
@@ -1407,6 +1447,8 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
     view.finish();
     if (view.node.classList.contains('pending')) liveMessages.add(view);
   }
+  const retained = new Set(nextCards.map(view => view.node));
+  for (const node of ui.messages.children) if (!retained.has(node)) historyCards.get(node)?.destroy();
   reconcileChildren(ui.messages, nextCards.map(view => view.node));
   syncToolApproval(nextCards);
   renderedSession = state.current;
@@ -1425,20 +1467,10 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
     const id = CSS.escape(`${state.current}:turn:${turn.id}`);
     const actions = ui.messages.querySelector(`[data-message-id="${id}"] .message-actions`);
     const summary = turn.stats?.steps ? describeStats(turn.stats) : '';
-    if (!actions || (!summary && !turn.model)) continue;
-    let details = actions.querySelector('.turn-details');
-    if (!details) {
-      details = document.createElement('details');
-      details.className = 'turn-details';
-      const trigger = document.createElement('summary');
-      trigger.textContent = '详情';
-      details.append(trigger, document.createElement('p'));
-      actions.append(details);
-    }
+    if (!actions) continue;
     const model = turn.model && turn.model + ({medium:' · 思考 中',high:' · 思考 高',ultra:' · 思考 超高'}[turn.thinking] || '');
-    const text = [model, summary].filter(Boolean).join('\n');
-    if (details.lastChild.textContent !== text) details.lastChild.textContent = text;
-    details.lastChild.title = summary ? describeStatsDetail(turn.stats) : '';
+    const view = historyCards.get(actions.closest('.message'));
+    view?.setDetails({info: [model, summary].filter(Boolean).join('\n'), infoTitle: summary ? describeStatsDetail(turn.stats) : ''});
   }
   for (const node of ui.messages.querySelectorAll('[data-history-details]')) {
     const saved = details.get(historyDetailKey(node));
@@ -1497,7 +1529,7 @@ function renderTurnArtifacts(turns = []) {
     for (const run of task.runs || []) for (const operation of run.operations || []) for (const artifact of operation.artifacts || []) if (artifact.download) artifacts.push(artifact);
     if (!artifacts.length) continue;
     const card = ui.messages.querySelector(`[data-message-id="${CSS.escape(`${state.current}:turn:${root.id}`)}"]`);
-    const host = card?.querySelector('.message-content');
+    const host = card?.querySelector('.message-artifacts');
     if (!host) continue;
     const box = host.querySelector('.task-artifacts') || document.createElement('div');
     const fingerprint = JSON.stringify(artifacts);
@@ -1531,9 +1563,7 @@ function renderTurnArtifacts(turns = []) {
     }
     // Deliverables sit in the turn tail, beside the cost line, the way DSH keeps
     // them at the end of the turn instead of inside whichever tool produced them.
-    const tail = host.querySelector('.message-actions');
-    const before = tail;
-    if (!box.isConnected) host.insertBefore(box, before);
+    if (!box.isConnected) host.append(box);
   }
 }
 

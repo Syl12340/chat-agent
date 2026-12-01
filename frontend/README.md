@@ -32,7 +32,8 @@ migration boundaries and Cordis/slot adoption criteria are in the
   chain ends at `react`, `react-dom` and `clsx`; anything reaching Cordis, the
   slot renderer or the session data layer stays upstream.
 - `src/model-thinking/` — the composer's model and thinking-level panel.
-- `src/entries/` — one bundle entry per mounted region of the page.
+- `src/chat/` — turn frames, process controls, tool details and reasoning rows.
+- `src/entries/` — shared React bundle for model selection and chat views.
 
 ## The composer seam
 
@@ -46,3 +47,23 @@ place.
 
 React owns the DOM inside its host element exclusively. Nothing else may write
 into `#model-thinking-host`.
+
+## Chat ownership (0.7.87)
+
+`mountTurn`, `mountTool` and `mountReasoning` accept display props and expose
+explicit empty adapter slots. React owns frame/chrome, labels, argument/output
+text and turn usage. The host owns Markdown/KaTeX/GenUI inside `flow`, attachments,
+copy/voice controls inside `actions`, artifact cards, plugin presentations,
+file/search results and image-job controls. Neither renderer writes children
+owned by the other. Image-job text updates go through component props.
+
+`flushSync` preserves the existing synchronous history reconciler: references
+are ready before ordering, focus and scroll restoration. Mount once per stable
+card/tool identity; update props without remounting; dispose when removed or
+logged out. The source module projects recorded tool output and keeps revisions
+separate. It never fetches remote pages or invokes a model on a UI click.
+
+The shared bundle is now required by chat rendering. Model selector native
+controls remain its own fallback, but do not imply the whole app runs without
+React. Publish source and generated bundles together with a new service-worker
+cache version; no second copy of the React runtime is introduced.

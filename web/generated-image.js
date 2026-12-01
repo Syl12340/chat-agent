@@ -23,11 +23,17 @@ export function watchImageJob(log, data, request, onImage) {
   cancel.type = 'button'; cancel.textContent = '取消图像作业';
   const check = document.createElement('button');
   check.type = 'button'; check.textContent = '查询原图像作业';
-  log.output.after(cancel, check);
+  if (log.jobHost) log.jobHost.append(cancel, check);
+  else log.output.after(cancel, check);
+  let disposed = false;
+  const output = text => { if (log.setJobView) log.setJobView({output:text,hideOutput:false}); else log.output.textContent = text; };
+  log.disposeJob = () => { disposed = true; clearTimeout(timer); };
   const render = job => {
     const status = jobStates[job.status] || '结果待核对';
-    log.heading.textContent = '生成图像 · ' + status;
-    log.output.textContent = job.detail || status + ' · ' + job.job_id;
+    if (disposed) return false;
+    if (log.setJobView) log.setJobView({title:'生成图像 · ' + status});
+    else log.heading.textContent = '生成图像 · ' + status;
+    output(job.detail || status + ' · ' + job.job_id);
     cancel.hidden = job.status !== 'running';
     check.hidden = job.status !== 'unknown';
     if (job.image_id) onImage({...data, output:JSON.stringify(job)});
@@ -41,14 +47,14 @@ export function watchImageJob(log, data, request, onImage) {
   });
   let timer, canceling = false;
   const poll = async () => {
-    if (!log.node.isConnected) return;
+    if (disposed || !log.node.isConnected) return;
     if (document.hidden || canceling) { timer = setTimeout(poll, 3000); return; }
     try {
       const job = await request(initial.job_id, false);
-      if (!canceling && render(job)) timer = setTimeout(poll, 3000);
+      if (!disposed && !canceling && render(job)) timer = setTimeout(poll, 3000);
     } catch (error) {
-      if (!canceling) {
-        log.output.textContent = error.message || '暂时无法查询作业。';
+      if (!disposed && !canceling) {
+        output(error.message || '暂时无法查询作业。');
         timer = setTimeout(poll, 8000);
       }
     }
@@ -56,8 +62,8 @@ export function watchImageJob(log, data, request, onImage) {
   cancel.addEventListener('click', async () => {
     canceling = true; cancel.disabled = true; clearTimeout(timer);
     try { render(await request(initial.job_id, true)); }
-    catch { log.output.textContent = '取消请求未确认，正在核对状态。'; }
-    finally { canceling = false; cancel.disabled = false; timer = setTimeout(poll, 1000); }
+    catch { if (!disposed) output('取消请求未确认，正在核对状态。'); }
+    finally { canceling = false; cancel.disabled = false; if (!disposed) timer = setTimeout(poll, 1000); }
   });
   if (render(initial)) timer = setTimeout(poll, 1000);
 }

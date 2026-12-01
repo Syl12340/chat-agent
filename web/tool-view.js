@@ -94,7 +94,7 @@ export function describeTool(data, pending) {
 	};
 }
 
-export function searchResults(data) {
+export function searchResults(data, onOpen) {
 	if (data.view?.card !== 'search' || !data.output) return null;
 	let parsed;
 	try {
@@ -120,13 +120,14 @@ export function searchResults(data) {
 		anchor.target = '_blank';
 		anchor.rel = 'noopener noreferrer';
 		anchor.textContent = link.title;
+		if (onOpen) anchor.addEventListener('click', event => { if (!event.ctrlKey && !event.metaKey && !event.shiftKey && event.button === 0) { event.preventDefault(); onOpen(link.url, anchor); } });
 		item.append(anchor);
 		list.append(item);
 	}
 	return list;
 }
 
-export function coursewareResult(data) {
+export function coursewareResult(data, onOpen) {
 	if (!['courseware_list','courseware_read'].includes(data.name) || !data.output) return null;
 	try {
 		const value=JSON.parse(data.output), node=document.createElement('div');node.className='tool-courseware';
@@ -135,7 +136,7 @@ export function coursewareResult(data) {
 			const list=document.createElement('ul');for(const doc of docs.slice(0,12)){const item=document.createElement('li');item.textContent=`${doc.name} · ${Math.max(1,Math.ceil(Number(doc.text_bytes||0)/1024))} KB 文本`;list.append(item);}node.append(list);return node;
 		}
 		if(typeof value.document!=='string'||typeof value.excerpt!=='string')return null;
-		const source=document.createElement('strong');source.textContent=value.document;const excerpt=document.createElement('pre');excerpt.textContent=value.excerpt;node.append(source,excerpt);return node;
+		const source=document.createElement('strong');source.textContent=value.document;const excerpt=document.createElement('pre');excerpt.textContent=value.excerpt;node.append(source,excerpt);if(onOpen){const button=document.createElement('button');button.type='button';button.className='text-button';button.textContent='查看引用原文';button.addEventListener('click',()=>onOpen(value,button));node.append(button);}return node;
 	}catch{return null;}
 }
 

@@ -597,7 +597,7 @@
    同一行右侧。这里沿用同一顺序，只是没有图标动作，只有复制。 */
 .message.assistant .message-attachments { margin: 10px 0 0; }
 
-.message-content > .task-artifacts { margin-top: 10px; }
+.message-artifacts > .task-artifacts { margin-top: 10px; }
 
 .message.assistant .message-actions { margin-top: 6px; }
 
@@ -606,7 +606,7 @@
   min-height: 32px;
   margin: 0 0 var(--space-1);
   align-items: center;
-  padding: 2px 8px;
+  padding: 2px 0;
   border: 0;
   border-radius: 8px;
   background: transparent;
@@ -933,3 +933,28 @@ body[data-native-insets] .topbar { padding-top: 0; }
 .tool-log[data-status="running"] .tool-state,
 .tool-log[data-status="background"] .tool-state { color: var(--primary); }
 .tool-context { margin: 0; color: var(--on-surface-variant); font-size: var(--text-base); }
+
+/* Chat reading grid: a single text edge, fixed trailing state/chevron columns.
+   Icons no longer give each row a different leading indent. */
+.message.assistant .message-flow > :is(.reasoning-log,.tool-log) { padding-inline: 0; }
+.message.assistant :is(.tool-log,.reasoning-log) > summary {
+  display: grid; align-items: center; column-gap: 8px;
+  min-height: 40px; padding: 4px 0; margin: 0;
+}
+.message.assistant .tool-log > summary { grid-template-columns: minmax(0,1fr) auto 14px; }
+.message.assistant .tool-log > summary::before { display: none; }
+.message.assistant .tool-title { grid-column: 1; min-width: 0; }
+.message.assistant .tool-state { grid-column: 2; white-space: nowrap; }
+.message.assistant .tool-chevron { grid-column: 3; margin: 0; }
+.message.assistant .reasoning-log > summary { grid-template-columns: minmax(0,1fr) 14px; }
+.message.assistant .reasoning-log > summary::before { grid-column: 2; grid-row: 1; width: 14px; }
+.message.assistant .reasoning-label { grid-column: 1; grid-row: 1; }
+.message.assistant :is(.reasoning-body,.tool-body) { margin: 4px 0 8px; }
+.message.assistant .tool-body { padding: 0; border: 0; }
+.message.assistant .tool-context { margin: 0; }
+.message.assistant :is(.tool-presentation,.tool-result-host,.tool-job-host,.message-artifacts):empty { display: none; }
+.message.assistant .turn-action-slot { display: contents; }
+.message.assistant .message-actions :is(button,summary) { min-height: 36px; }
+.message.assistant .turn-sources { border: 0; padding: 6px 8px; background: transparent; color: var(--on-surface-variant); font: inherit; }
+.message .message-actions[hidden] { display: none; }
+#artifact-navigation a { min-height: 44px; display: inline-flex; align-items: center; text-decoration: none; }

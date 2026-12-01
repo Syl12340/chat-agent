@@ -5,7 +5,7 @@ import (
 	"net/http"
 )
 
-//go:embed index.html app.js transport.js theme.js tasks.js companion.js life.js turns.js activities.js native.js native-care.js voice.js device-auth.js model-configs.js channels.js host-tools.js role-proposals.js topics.js local-agent-ui.js courseware.js shell-bridge.js native-capabilities.js generated-image.js tool-view.js tool-card.css surface.css chat-input.js composer-preferences.js markdown.js math-render.js richtext.css dsh-look.css sidebar-compact.css tool-group.css ui-state.css dsh-parts.css dsw-tokens.css tokens.css vendor/katex/katex.mjs vendor/katex/LICENSE.txt chat-ui.css desktop-workspace.js desktop-workspace.css ui/*.js ui/ui.css style.css sw.js manifest.webmanifest icon-192.png icon-512.png apple-touch-icon.png model-thinking-host.js dist/model-thinking.js dist/model-thinking.css vendor/dsh/base.css vendor/dsh/gradient-shadow-text.css
+//go:embed index.html app.js sources.js transport.js theme.js tasks.js companion.js life.js turns.js activities.js native.js native-care.js voice.js device-auth.js model-configs.js channels.js host-tools.js role-proposals.js topics.js local-agent-ui.js courseware.js shell-bridge.js native-capabilities.js generated-image.js tool-view.js tool-card.css surface.css chat-input.js composer-preferences.js markdown.js math-render.js richtext.css dsh-look.css sidebar-compact.css tool-group.css ui-state.css dsh-parts.css dsw-tokens.css tokens.css vendor/katex/katex.mjs vendor/katex/LICENSE.txt chat-ui.css desktop-workspace.js desktop-workspace.css ui/*.js ui/ui.css style.css sw.js manifest.webmanifest icon-192.png icon-512.png apple-touch-icon.png model-thinking-host.js dist/model-thinking.js dist/model-thinking.css vendor/dsh/base.css vendor/dsh/gradient-shadow-text.css
 var assets embed.FS
 
 func Handler() http.Handler {
@@ -27,6 +27,7 @@ func Handler() http.Handler {
 	allowed["/generated-image.js"] = true
 	allowed["/tool-view.js"] = true
 	allowed["/transport.js"] = true
+	allowed["/sources.js"] = true
 	allowed["/tool-card.css"] = true
 	allowed["/surface.css"] = true
 	allowed["/chat-input.js"] = true

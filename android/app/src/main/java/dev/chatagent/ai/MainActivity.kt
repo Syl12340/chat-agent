@@ -617,7 +617,7 @@ class MainActivity : Activity() {
     }
     private fun handleBack() {
         if (pageFailed || server?.contains(web.url) != true) { moveTaskToBack(true); return }
-        web.evaluateJavascript("(()=>{const d=document.querySelector('dialog[open]');if(d){d.close();return true;}const s=document.getElementById('drawer-scrim');if(s&&!s.hidden){s.click();return true;}return false;})()") { handled ->
+        web.evaluateJavascript("(()=>{if(typeof window.chatDismissTopLayer==='function')return window.chatDismissTopLayer();const d=document.activeElement?.closest('dialog[open]')||Array.from(document.querySelectorAll('dialog[open]')).pop();if(d){d.close();return true;}const s=document.getElementById('drawer-scrim');if(s&&!s.hidden){s.click();return true;}return false;})()") { handled ->
             if (handled != "true") { if (web.canGoBack()) web.goBack() else moveTaskToBack(true) }
         }
     }

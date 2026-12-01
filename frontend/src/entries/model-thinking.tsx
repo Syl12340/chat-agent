@@ -32,3 +32,5 @@ export function mount(host: HTMLElement, bridge: ModelThinkingBridge): () => voi
   root.render(<Shell bridge={bridge} />)
   return () => { root.unmount() }
 }
+
+export { mountTurn, mountTool, mountReasoning } from '../chat/views.tsx'
