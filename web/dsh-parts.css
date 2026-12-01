@@ -920,3 +920,11 @@ body[data-native-insets] .topbar { padding-top: 0; }
 .composer-stack .turn-queue { margin: 0 0 var(--space-1); padding: 0 var(--space-2); border: 0; background: transparent; font-size: var(--text-base); }
 .turn-queue-actions #turn-resume { min-height: 44px; padding-inline: var(--space-2); border: 0; background: transparent; color: var(--primary); font-size: inherit; font-weight: 600; }
 .turn-queue-actions #turn-refresh[hidden] { display: none; }
+
+
+.tool-log .tool-state { flex: none; color: var(--on-surface-variant); font-size: var(--text-base); }
+.tool-log[data-status="unfinished"] .tool-state { color: var(--error); }
+.tool-log[data-status="approval_required"] .tool-state,
+.tool-log[data-status="running"] .tool-state,
+.tool-log[data-status="background"] .tool-state { color: var(--primary); }
+.tool-context { margin: 0; color: var(--on-surface-variant); font-size: var(--text-base); }

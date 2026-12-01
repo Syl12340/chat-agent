@@ -86,9 +86,8 @@ export function describeTool(data, pending) {
 		status,
 		title,
 		hint,
-		// Meta travels as separate labels so the layout can place status, duration
-		// and endpoint apart instead of gluing them into the title sentence.
-		meta: [statuses[status], duration, endpoint].filter(Boolean),
+		statusLabel: statuses[status],
+		context: [endpoint, duration].filter(Boolean).join(' · '),
 		arguments: data.arguments || '',
 		detail: status === 'running' ? '等待工具返回结果…' : body ? prettyJSON(body) : statuses[status],
 		empty: status !== 'running' && !body

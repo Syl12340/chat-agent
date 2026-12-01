@@ -591,8 +591,9 @@ function card(role, key) {
       article.classList.toggle('turn-process-folded', folded);
       const failed = flow.querySelector('.tool-log.failed');
       const waiting = flow.querySelector('.tool-approval-button:not(:disabled)');
+      const running = flow.querySelector('.tool-log.running, .tool-log[data-status="background"]');
       process.textContent = folded
-        ? waiting ? '过程 · 等待授权' : failed ? '过程 · 有操作未完成' : '查看过程'
+        ? waiting ? '过程 · 等待授权' : running ? '过程 · 工具正在运行' : failed ? '过程 · 有操作未完成' : '查看过程'
         : '收起过程';
       process.setAttribute('aria-expanded', String(!folded));
     };
@@ -765,7 +766,8 @@ function toolLog(message, data, pending = false) {
     details.dataset.historyDetails = `tool:${data.id}`;
     const summary = document.createElement('summary');
     const heading = document.createElement('span'); heading.className = 'tool-title';
-    const meta = document.createElement('span'); meta.className = 'tool-meta';
+    const meta = document.createElement('span'); meta.className = 'tool-state';
+    const context = document.createElement('p'); context.className = 'tool-context';
     const chevron = document.createElement('span'); chevron.className = 'tool-chevron'; chevron.setAttribute('aria-hidden', 'true');
     // The status dot comes from the base stylesheet; the chevron goes last so the
     // card reads left to right: state, what ran, when, and whether it opens.
@@ -774,23 +776,24 @@ function toolLog(message, data, pending = false) {
     const presentation = document.createElement('div'); presentation.className = 'tool-presentation';
     const output = document.createElement('pre'); output.className = 'tool-output';
     const body = document.createElement('div'); body.className = 'tool-body';
-    body.append(args, presentation, output);
+    body.append(context, args, presentation, output);
     details.append(summary, body);
-    log = { summary, heading, meta, args, presentation, output, body, node: details };
+    log = { summary, heading, meta, context, args, presentation, output, body, node: details };
     message.tools.set(data.id, log);
   }
   const fingerprint = JSON.stringify([data, pending]);
   if (log.fingerprint === fingerprint) return log.node;
   log.fingerprint = fingerprint;
   const view = describeTool(data, pending);
+  log.node.dataset.status = view.status;
   log.node.dataset.kind = data.view?.kind || 'other';
   log.node.dataset.card = data.view?.card || 'generic';
   log.node.classList.toggle('running', view.status === 'running');
   log.node.classList.toggle('failed', view.status === 'unfinished');
   log.heading.textContent = view.hint ? `${view.title} ${view.hint}` : view.title;
-  log.meta.replaceChildren(...view.meta.map(label => {
-    const chip = document.createElement('span'); chip.textContent = label; return chip;
-  }));
+  log.meta.textContent = view.status === 'completed' ? '' : view.statusLabel;
+  log.meta.hidden = !log.meta.textContent;
+  log.context.textContent = [view.statusLabel, view.context].filter(Boolean).join(' · ');
   // The arguments are what make a result judgeable, so they sit above it and stay
   // hidden when the tool takes none. The stream sends them with the start event
   // only, so a later result event must not erase them.
@@ -839,15 +842,11 @@ function workspaceDownload(data) {
   if(!file)return null;
   const row=document.createElement('div');row.className='tool-download';
   const copy=document.createElement('span');copy.textContent=`${file.name} · ${Math.max(1,Math.ceil(file.bytes/1024))} KB`;
-  const button=document.createElement('button');button.type='button';button.textContent='下载文件';
-  button.addEventListener('click',async()=>{
-    button.disabled=true;button.textContent='正在下载…';
-    try{
-      const response=await request(file.download_url),blob=await response.blob(),href=URL.createObjectURL(blob),anchor=document.createElement('a');
-      anchor.href=href;anchor.download=file.name;document.body.append(anchor);anchor.click();anchor.remove();
-      setTimeout(()=>URL.revokeObjectURL(href),30_000);button.textContent='已开始下载';
-    }catch(error){button.disabled=false;button.textContent='重新下载';handleError(error);}
-  });
+  const button = document.createElement('button');
+  button.type = 'button';
+  const label = '打开文件';
+  button.textContent = label;
+  button.addEventListener('click', () => openArtifact({ref:file.name, download:file.download_url}, button, button, label));
   row.append(copy,button);return row;
 }
 
