@@ -49,6 +49,7 @@ func (r *recordingSender) snapshot() []string {
 func newPacingTestIntegration(sender bubbleSender) *oneBotIntegration {
 	return &oneBotIntegration{
 		client:      sender,
+		config:      OneBotConfig{AccountID: "10001"},
 		ctx:         context.Background(),
 		jitter:      nil,
 		waitFor:     func(context.Context, time.Duration) bool { return true },
@@ -237,5 +238,45 @@ func TestDeliverSkipsPokeWithoutTargetInGroup(t *testing.T) {
 	}
 	if len(sender.pokes) != 0 {
 		t.Fatalf("group poke without a target must be skipped, got %v", sender.pokes)
+	}
+}
+
+// Switching off the multi-bubble rhythm must actually change how the reply is sent,
+// not just how it is described in settings.
+func TestDeliverHonoursPerChatRhythm(t *testing.T) {
+	settings, err := channelstore.OpenBionicSettings(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := outboxRecord(threeBubbleReply)
+
+	split := &recordingSender{}
+	splitIntegration := newPacingTestIntegration(split)
+	splitIntegration.bionic = settings
+	if state := splitIntegration.deliver(record); state != "sent" {
+		t.Fatalf("state = %q", state)
+	}
+	if got := len(split.snapshot()); got != 3 {
+		t.Fatalf("default rhythm sent %d bubbles, want 3", got)
+	}
+
+	scope := channelstore.BionicScope{
+		Platform: "onebot-v11", AccountID: "10001",
+		ConversationKind: record.Conversation, ConversationID: record.TargetID,
+	}
+	features := settings.Get(scope)
+	features.ChunkPacing = false
+	if err := settings.Set(scope, features); err != nil {
+		t.Fatal(err)
+	}
+
+	single := &recordingSender{}
+	singleIntegration := newPacingTestIntegration(single)
+	singleIntegration.bionic = settings
+	if state := singleIntegration.deliver(record); state != "sent" {
+		t.Fatalf("state = %q", state)
+	}
+	if got := len(single.snapshot()); got != 1 {
+		t.Fatalf("rhythm switched off sent %d bubbles, want 1: %v", got, single.snapshot())
 	}
 }

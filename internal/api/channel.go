@@ -83,6 +83,10 @@ type oneBotIntegration struct {
 	done   chan struct{}
 	close  sync.Once
 
+	// bionic holds the per-chat habits. Nil means every chat runs on defaults,
+	// which is what a test wants and what a store that failed to open degrades to.
+	bionic *channelstore.BionicSettings
+
 	// Typing rhythm. jitter is nil where a test wants fixed delays; lastArrival
 	// records when a person last spoke in a session, so a half-sent reply can stop
 	// instead of talking over them. waitFor is how the pause between bubbles is
@@ -124,9 +128,17 @@ func newOneBotIntegration(server *Server, cfg OneBotConfig, dir string) (_ *oneB
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(server.workCtx)
+	// Per-chat habits live beside the channel store. A failure here is not fatal:
+	// the character falls back to its defaults rather than refusing to start.
+	bionic, bionicErr := channelstore.OpenBionicSettings(dir)
+	if bionicErr != nil {
+		log.Printf("OneBot bionic settings unavailable, using defaults")
+		bionic = nil
+	}
 	integration := &oneBotIntegration{
 		server: server, config: cfg, store: store, client: client, ctx: ctx, cancel: cancel,
 		wake: make(chan struct{}, 1), done: make(chan struct{}),
+		bionic:      bionic,
 		jitter:      func() float64 { return mathrand.Float64()*2 - 1 },
 		lastArrival: map[string]time.Time{},
 	}
@@ -274,7 +286,7 @@ func (o *oneBotIntegration) dispatch() {
 // as unknown rather than being retried, because part of it already reached the chat
 // and a retry would repeat it.
 func (o *oneBotIntegration) deliver(record channelstore.OutboxRecord) string {
-	pace := channelstore.PlanPace(record.Text, channelstore.PaceOptions{Jitter: o.jitter})
+	pace := channelstore.PlanPace(record.Text, channelstore.PaceOptions{Jitter: o.jitter, Single: !o.features(record).ChunkPacing})
 	if pace.Empty() {
 		return "failed"
 	}
@@ -328,6 +340,20 @@ func (o *oneBotIntegration) sendBubble(record channelstore.OutboxRecord, bubble 
 		}
 	}
 	return nil
+}
+
+// features returns the habits configured for the chat this delivery belongs to.
+func (o *oneBotIntegration) features(record channelstore.OutboxRecord) channelstore.BionicFeatures {
+	kind := record.Conversation
+	if kind == "" {
+		kind = "private"
+	}
+	return o.bionic.Get(channelstore.BionicScope{
+		Platform:         "onebot-v11",
+		AccountID:        o.config.AccountID,
+		ConversationKind: kind,
+		ConversationID:   record.TargetID,
+	})
 }
 
 // wait pauses between bubbles, reporting false when the reply should stop.
