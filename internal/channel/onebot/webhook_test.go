@@ -70,3 +70,46 @@ func TestStickerAndVoiceBecomeCaptions(t *testing.T) {
 		t.Fatalf("text = %q", envelope.Message.Text)
 	}
 }
+
+// A bot sitting in a group is not a licence to answer there: only listed groups
+// are read at all, and inside them the sender is the group member, not the owner.
+func TestGroupMessageNeedsAllowList(t *testing.T) {
+	cfg := WebhookConfig{AccountID: "10001", OwnerID: "20002"}
+	body := []byte(`{"self_id":10001,"post_type":"message","message_type":"group","group_id":50005,"user_id":30003,"message_id":11,"message":"大家好"}`)
+	if _, err := Normalize(body, "10001", cfg); !errors.Is(err, ErrIgnoredEvent) {
+		t.Fatalf("unlisted group error = %v", err)
+	}
+	cfg.GroupIDs = []string{"50005"}
+	envelope, err := Normalize(body, "10001", cfg)
+	if err != nil {
+		t.Fatalf("listed group rejected: %v", err)
+	}
+	if envelope.Conversation.Kind != "group" || envelope.Conversation.ID != "50005" {
+		t.Fatalf("conversation = %+v", envelope.Conversation)
+	}
+	if envelope.Sender.ID != "30003" {
+		t.Fatalf("sender = %q, want the group member rather than the owner", envelope.Sender.ID)
+	}
+}
+
+// Being addressed is what separates a message meant for the character from one
+// meant for the other people in the room.
+func TestGroupMessageTracksWhetherTheBotWasAddressed(t *testing.T) {
+	cfg := WebhookConfig{AccountID: "10001", OwnerID: "20002", GroupIDs: []string{"50005"}}
+	addressed := []byte(`{"self_id":10001,"post_type":"message","message_type":"group","group_id":50005,"user_id":30003,"message_id":12,"message":[{"type":"at","data":{"qq":"10001"}},{"type":"text","data":{"text":" 在吗"}}]}`)
+	_, rich, err := NormalizeEvent(addressed, "10001", cfg)
+	if err != nil {
+		t.Fatalf("addressed group message rejected: %v", err)
+	}
+	if !rich.Mentioned || rich.Scope != "group" || rich.ChatID != "50005" {
+		t.Fatalf("rich = %+v", rich)
+	}
+	aside := []byte(`{"self_id":10001,"post_type":"message","message_type":"group","group_id":50005,"user_id":30003,"message_id":13,"message":"他们俩在聊什么"}`)
+	_, rich, err = NormalizeEvent(aside, "10001", cfg)
+	if err != nil {
+		t.Fatalf("plain group message rejected: %v", err)
+	}
+	if rich.Mentioned {
+		t.Fatal("a message that does not name the bot must not count as addressed")
+	}
+}

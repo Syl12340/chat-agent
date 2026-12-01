@@ -30,7 +30,21 @@ type WebhookConfig struct {
 	AccountID string
 	OwnerID   string
 	Adapter   string
-	Now       func() time.Time
+	// GroupIDs are the groups this deployment agreed to speak in. Being added to a
+	// group is not consent for a bot to talk there, so groups are opt-in and an
+	// unlisted one is ignored exactly like an unlisted sender.
+	GroupIDs []string
+	Now      func() time.Time
+}
+
+// HasGroup reports whether a group is on the allow list.
+func (c WebhookConfig) HasGroup(groupID string) bool {
+	for _, allowed := range c.GroupIDs {
+		if allowed != "" && allowed == groupID {
+			return true
+		}
+	}
+	return false
 }
 
 type id string
@@ -61,6 +75,7 @@ type event struct {
 	PostType    string          `json:"post_type"`
 	MessageType string          `json:"message_type"`
 	SubType     string          `json:"sub_type"`
+	GroupID     id              `json:"group_id"`
 	MessageID   id              `json:"message_id"`
 	UserID      id              `json:"user_id"`
 	Message     json.RawMessage `json:"message"`
@@ -92,26 +107,54 @@ func Signature(secret string, body []byte) string {
 }
 
 func Normalize(body []byte, selfHeader string, cfg WebhookConfig) (channel.Envelope, error) {
+	envelope, _, err := NormalizeEvent(body, selfHeader, cfg)
+	return envelope, err
+}
+
+// NormalizeEvent is Normalize plus the rich view of the message. A caller deciding
+// whether a group message deserves an answer needs to know the bot was addressed,
+// and that cannot live on the envelope: the envelope is the on-disk channel
+// contract and must not grow a field for a runtime decision.
+func NormalizeEvent(body []byte, selfHeader string, cfg WebhookConfig) (channel.Envelope, channel.RichMessage, error) {
 	if len(body) == 0 || len(body) > 256<<10 || strings.TrimSpace(cfg.AccountID) == "" || strings.TrimSpace(cfg.OwnerID) == "" || selfHeader != cfg.AccountID {
-		return channel.Envelope{}, ErrInvalidEvent
+		return channel.Envelope{}, channel.RichMessage{}, ErrInvalidEvent
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
 	var incoming event
 	if err := decoder.Decode(&incoming); err != nil {
-		return channel.Envelope{}, fmt.Errorf("%w: %v", ErrInvalidEvent, err)
+		return channel.Envelope{}, channel.RichMessage{}, fmt.Errorf("%w: %v", ErrInvalidEvent, err)
 	}
 	var extra any
 	if decoder.Decode(&extra) != io.EOF {
-		return channel.Envelope{}, ErrInvalidEvent
+		return channel.Envelope{}, channel.RichMessage{}, ErrInvalidEvent
 	}
-	accountID, ownerID := string(incoming.SelfID), string(incoming.UserID)
-	if incoming.PostType != "message" || incoming.MessageType != "private" || incoming.SubType != "friend" || accountID != cfg.AccountID || ownerID != cfg.OwnerID || ownerID == accountID {
-		return channel.Envelope{}, ErrIgnoredEvent
+	accountID := string(incoming.SelfID)
+	if incoming.PostType != "message" || accountID != cfg.AccountID {
+		return channel.Envelope{}, channel.RichMessage{}, ErrIgnoredEvent
+	}
+	conversationKind, chatID, senderID := "private", cfg.OwnerID, cfg.OwnerID
+	switch incoming.MessageType {
+	case "private":
+		if incoming.SubType != "friend" || string(incoming.UserID) != cfg.OwnerID || cfg.OwnerID == accountID {
+			return channel.Envelope{}, channel.RichMessage{}, ErrIgnoredEvent
+		}
+	case "group":
+		groupID := string(incoming.GroupID)
+		if groupID == "" || !cfg.HasGroup(groupID) {
+			return channel.Envelope{}, channel.RichMessage{}, ErrIgnoredEvent
+		}
+		conversationKind, chatID = "group", groupID
+		senderID = string(incoming.UserID)
+		if senderID == "" || senderID == accountID {
+			return channel.Envelope{}, channel.RichMessage{}, ErrIgnoredEvent
+		}
+	default:
+		return channel.Envelope{}, channel.RichMessage{}, ErrIgnoredEvent
 	}
 	messageID := string(incoming.MessageID)
 	if messageID == "" {
-		return channel.Envelope{}, ErrInvalidEvent
+		return channel.Envelope{}, channel.RichMessage{}, ErrInvalidEvent
 	}
 	// Read the whole message, not just its text: a picture or a sticker used to
 	// vanish here, so the model was told a person said nothing at all.
@@ -119,15 +162,28 @@ func Normalize(body []byte, selfHeader string, cfg WebhookConfig) (channel.Envel
 	if err != nil {
 		// A message this adapter cannot read is unsupported, not malformed: the
 		// provider is told to stop sending it rather than that its request was bad.
-		return channel.Envelope{}, ErrUnsupported
+		return channel.Envelope{}, channel.RichMessage{}, ErrUnsupported
 	}
-	text := channel.RichMessage{Segments: segments}.Text()
+	rich := channel.RichMessage{
+		Channel:   "onebot_v11",
+		Scope:     conversationKind,
+		ChatID:    chatID,
+		SenderID:  senderID,
+		MessageID: messageID,
+		Segments:  segments,
+	}
+	// In a group, being addressed is what separates a message meant for the
+	// character from one meant for the other people in the room.
+	if conversationKind == "group" {
+		rich.Mentioned = rich.AddressedTo(accountID)
+	}
+	text := rich.Text()
 	if text == "" {
-		return channel.Envelope{}, ErrInvalidEvent
+		return channel.Envelope{}, channel.RichMessage{}, ErrInvalidEvent
 	}
 	requestID, err := channel.RequestID(accountID, messageID)
 	if err != nil {
-		return channel.Envelope{}, err
+		return channel.Envelope{}, channel.RichMessage{}, err
 	}
 	now := time.Now().UTC()
 	if cfg.Now != nil {
@@ -141,6 +197,8 @@ func Normalize(body []byte, selfHeader string, cfg WebhookConfig) (channel.Envel
 	if displayName == "" {
 		displayName = strings.TrimSpace(incoming.Sender.Nickname)
 	}
+	rich.SenderName = displayName
+	rich.Timestamp = occurredAt.Unix()
 	adapter := strings.TrimSpace(cfg.Adapter)
 	if adapter == "" {
 		adapter = "onebot-http-post"
@@ -151,17 +209,17 @@ func Normalize(body []byte, selfHeader string, cfg WebhookConfig) (channel.Envel
 		Platform:      "onebot-v11",
 		Adapter:       adapter,
 		AccountID:     accountID,
-		Conversation:  channel.Conversation{Kind: "private", ID: ownerID},
-		Sender:        channel.Sender{ID: ownerID, DisplayName: displayName},
+		Conversation:  channel.Conversation{Kind: conversationKind, ID: chatID},
+		Sender:        channel.Sender{ID: senderID, DisplayName: displayName},
 		Message:       channel.Message{ID: messageID, Text: text},
 		OccurredAt:    occurredAt,
 		ReceivedAt:    now,
 		PayloadSHA256: channel.PayloadDigest(body),
 	}
 	if err := envelope.Validate(); err != nil {
-		return channel.Envelope{}, err
+		return channel.Envelope{}, channel.RichMessage{}, err
 	}
-	return envelope, nil
+	return envelope, rich, nil
 }
 
 func decimalID(value string) (int64, error) {

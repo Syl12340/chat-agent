@@ -168,6 +168,15 @@ func oneBotConfigFromEnv() (api.OneBotConfig, error) {
 		ActionToken:   os.Getenv("ONEBOT_ACTION_TOKEN"),
 		RoleID:        strings.TrimSpace(os.Getenv("ONEBOT_ROLE_ID")),
 	}
+	if value := strings.TrimSpace(os.Getenv("ONEBOT_GROUP_IDS")); value != "" {
+		// Comma separated: a deployment that answers in one or two small groups
+		// should not need a config file to say which.
+		for _, part := range strings.Split(value, ",") {
+			if group := strings.TrimSpace(part); group != "" {
+				config.GroupIDs = append(config.GroupIDs, group)
+			}
+		}
+	}
 	if value := strings.TrimSpace(os.Getenv("ONEBOT_TIMEOUT")); value != "" {
 		timeout, err := time.ParseDuration(value)
 		if err != nil || timeout <= 0 {

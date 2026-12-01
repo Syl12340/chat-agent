@@ -31,6 +31,9 @@ type OneBotConfig struct {
 	RoleID        string
 	Timeout       time.Duration
 	MaxBodyBytes  int64
+	// GroupIDs are the groups this deployment answers in. Empty means private chat
+	// only, which stays the default: joining a group is not consent to speak in it.
+	GroupIDs []string
 }
 
 type multiCompletionObserver []TurnCompletionObserver
@@ -367,13 +370,20 @@ func (s *Server) oneBotWebhook(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusUnauthorized, "OneBot 验签失败")
 		return
 	}
-	envelope, err := onebot.Normalize(body, r.Header.Get("X-Self-ID"), onebot.WebhookConfig{AccountID: s.onebot.config.AccountID, OwnerID: s.onebot.config.OwnerID})
+	envelope, rich, err := onebot.NormalizeEvent(body, r.Header.Get("X-Self-ID"), onebot.WebhookConfig{AccountID: s.onebot.config.AccountID, OwnerID: s.onebot.config.OwnerID, GroupIDs: s.onebot.config.GroupIDs})
 	if err != nil {
 		if errors.Is(err, onebot.ErrIgnoredEvent) || errors.Is(err, onebot.ErrUnsupported) {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		fail(w, http.StatusBadRequest, "OneBot 事件无效")
+		return
+	}
+	// In a group the character speaks only when someone addresses it. Whether an
+	// un-addressed remark deserves a reaction is the attention gate's decision, and
+	// until that gate exists, silence is the honest default.
+	if rich.Scope == "group" && !rich.Mentioned {
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	inbox, duplicate, err := s.onebot.store.Accept(envelope, envelope.EventID)
