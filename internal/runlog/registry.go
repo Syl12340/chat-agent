@@ -431,7 +431,7 @@ func (r *Registry) resumeLocked(id string, entry IndexEntry) error {
 		return nil
 	}
 	dir := filepath.Join(r.root, id, generationName(entry.Generation))
-	for _, name := range []string{"history.json", "turns.json", "events.jsonl"} {
+	for _, name := range []string{"history.json", "events.jsonl"} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			return errors.Join(ErrMaintenance, err)
 		}
@@ -444,11 +444,7 @@ func (r *Registry) resumeLocked(id string, entry IndexEntry) error {
 	if closeErr := sess.Close(); closeErr != nil || roleID != entry.RoleID {
 		return errors.Join(errors.New("runtime history role mismatch"), closeErr)
 	}
-	turnData, err := os.ReadFile(filepath.Join(dir, "turns.json"))
-	if err != nil {
-		return err
-	}
-	if _, err = turns.NormalizeLegacy(id, turnData); err != nil {
+	if _, err = turns.ReadProjection(id, filepath.Join(dir, "turns.json")); err != nil {
 		return err
 	}
 	manifest := Manifest{Version: Version, Contract: Contract, SessionID: id, RoleID: entry.RoleID, Generation: entry.Generation, ImportedFrom: entry.ImportedFrom}
@@ -684,7 +680,7 @@ func (r *Registry) RewriteLatestTurn(id, primaryRequest string, messageStart int
 	if err != nil {
 		return nil, "", err
 	}
-	turnData, err := os.ReadFile(filepath.Join(active, "turns.json"))
+	turnData, err := turns.ReadProjection(id, filepath.Join(active, "turns.json"))
 	if err != nil {
 		return nil, "", err
 	}
@@ -856,7 +852,7 @@ func (r *Registry) ExportLegacy(dataRoot, destination string) error {
 		if err = storage.Replace(filepath.Join(staging, probe.AgentID, id+".jsonl"), history); err != nil {
 			return err
 		}
-		turnData, readErr := os.ReadFile(filepath.Join(generation, "turns.json"))
+		turnData, readErr := turns.ReadProjection(id, filepath.Join(generation, "turns.json"))
 		if readErr != nil {
 			return readErr
 		}
@@ -986,7 +982,7 @@ func (r *Registry) repairPendingLocked(dataRoot string) error {
 			return ErrMaintenance
 		}
 		active := filepath.Join(r.root, item.SessionID, generationName(entry.Generation))
-		turnData, err := os.ReadFile(filepath.Join(active, "turns.json"))
+		turnData, err := turns.ReadProjection(item.SessionID, filepath.Join(active, "turns.json"))
 		if err != nil {
 			return err
 		}

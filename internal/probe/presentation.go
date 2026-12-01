@@ -23,7 +23,10 @@ func presentTool(set *ToolSet, call ToolCall) ToolView {
 			view.Card = "search"
 		}
 		if tool.definition.Present != nil {
-			view.Title, view.Summary = tool.definition.Present([]byte(call.Function.Arguments))
+			func() {
+				defer func() { _ = recover() }()
+				view.Title, view.Summary = tool.definition.Present([]byte(call.Function.Arguments))
+			}()
 		}
 	}
 	if view.Title != "" || view.Summary != "" {

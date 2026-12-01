@@ -343,7 +343,7 @@ func (p *Plugin) runShellJob(ctx context.Context, args shellRequest, cwd, dir, m
 	} else if detachable {
 		timeout = shellJobDefault
 		if p.workerService {
-			timeout = 15 * time.Minute
+			timeout = workerMaxJobTime
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -384,11 +384,23 @@ func (p *Plugin) runShellJob(ctx context.Context, args shellRequest, cwd, dir, m
 	j.wg.Add(1)
 	j.mu.Unlock()
 
-	execute := func() shellResult {
+	execute := func() (out shellResult) {
 		defer j.wg.Done()
 		defer cancel()
+		defer func() {
+			if recover() != nil {
+				out = shellResult{Status: "outcome_unknown", Detail: "executor stopped unexpectedly; inspect saved state before retrying"}
+			}
+			j.mu.Lock()
+			defer j.mu.Unlock()
+			delete(j.active, id)
+			record.Updated, record.Result = time.Now().UTC(), out
+			if err := j.save(id, record); err != nil {
+				out.Status, out.Detail = "outcome_unknown", "could not persist the terminal result"
+			}
+		}()
 		p.writeMu.Lock()
-		var out shellResult
+		defer p.writeMu.Unlock()
 		var err error
 		if p.isolated != nil {
 			out, err = p.isolated.run(runCtx, p.path, cwd, args.Command, mode, args.TTY, session, job)
@@ -408,16 +420,8 @@ func (p *Plugin) runShellJob(ctx context.Context, args shellRequest, cwd, dir, m
 				out.NextCwd = ""
 			}
 		}
-		p.writeMu.Unlock()
 		if err != nil {
 			out.Detail = "executor could not start or apply its configured confinement"
-		}
-		j.mu.Lock()
-		defer j.mu.Unlock()
-		delete(j.active, id)
-		record.Updated, record.Result = time.Now().UTC(), out
-		if err := j.save(id, record); err != nil {
-			out.Status, out.Detail = "outcome_unknown", "could not persist the terminal result"
 		}
 		return out
 	}

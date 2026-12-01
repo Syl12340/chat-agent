@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"chat-agent/internal/webtools"
@@ -106,28 +107,50 @@ func servePackageTunnel(ctx context.Context, w http.ResponseWriter, host string)
 	if _, err := prefix.WriteTo(upstream); err != nil {
 		return
 	}
-	tunnel(client, rw.Reader, upstream, 128<<20)
+	tunnel(ctx, client, rw.Reader, upstream, 128<<20)
 }
 
-func tunnel(client net.Conn, reader io.Reader, upstream net.Conn, budget int64) {
+func tunnel(ctx context.Context, client net.Conn, reader io.Reader, upstream net.Conn, budget int64) {
+	closeBoth := func() {
+		_ = client.Close()
+		_ = upstream.Close()
+	}
+	stop := context.AfterFunc(ctx, closeBoth)
+	defer stop()
+	copyHalf := func(dst net.Conn, source io.Reader) {
+		_, err := io.CopyN(dst, source, budget)
+		if errors.Is(err, io.EOF) {
+			if half, ok := dst.(interface{ CloseWrite() error }); ok && half.CloseWrite() == nil {
+				return
+			}
+		}
+		// An I/O failure or an exhausted budget terminates both directions.
+		closeBoth()
+	}
 	done := make(chan struct{})
 	go func() {
-		_, _ = io.CopyN(upstream, reader, budget)
-		_ = upstream.Close()
+		copyHalf(upstream, reader)
 		close(done)
 	}()
-	_, _ = io.CopyN(client, upstream, budget)
-	_ = client.Close()
+	copyHalf(client, upstream)
 	<-done
 }
 
-func startNamespaceBridge() (func(), error) {
-	listener, err := net.Listen("tcp4", "127.0.0.1:18571")
+func startNamespaceBridge(ctx context.Context, socket string) (string, func(), error) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
+	lifetime, cancel := context.WithCancel(ctx)
+	stopListener := context.AfterFunc(lifetime, func() { _ = listener.Close() })
+	done := make(chan struct{})
 	slots := make(chan struct{}, 8)
 	go func() {
+		defer close(done)
+		defer stopListener()
+		var tunnels sync.WaitGroup
+		defer tunnels.Wait()
+		defer cancel()
 		for {
 			client, err := listener.Accept()
 			if err != nil {
@@ -135,10 +158,10 @@ func startNamespaceBridge() (func(), error) {
 			}
 			select {
 			case slots <- struct{}{}:
-				go func() {
+				tunnels.Go(func() {
 					defer func() { <-slots }()
 					defer client.Close()
-					upstream, err := net.DialTimeout("unix", "/run/ca-packages.sock", time.Second)
+					upstream, err := (&net.Dialer{Timeout: time.Second}).DialContext(lifetime, "unix", socket)
 					if err != nil {
 						return
 					}
@@ -146,12 +169,12 @@ func startNamespaceBridge() (func(), error) {
 					deadline := time.Now().Add(3 * time.Minute)
 					_ = client.SetDeadline(deadline)
 					_ = upstream.SetDeadline(deadline)
-					tunnel(client, client, upstream, 128<<20)
-				}()
+					tunnel(lifetime, client, client, upstream, 128<<20)
+				})
 			default:
 				_ = client.Close()
 			}
 		}
 	}()
-	return func() { _ = listener.Close() }, nil
+	return "http://" + listener.Addr().String(), func() { cancel(); <-done }, nil
 }

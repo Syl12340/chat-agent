@@ -30,7 +30,7 @@ func newShellGroup() (*shellGroup, error) {
 		return nil, fmt.Errorf("allocate task cgroup: %w", err)
 	}
 	group := &shellGroup{path: path}
-	memory, tasks := "134217728", "32"
+	memory, tasks := "402653184", "96"
 	if value := os.Getenv("CHAT_SHELL_TASK_MEMORY_BYTES"); value != "" {
 		number, err := strconv.ParseUint(value, 10, 32)
 		if err != nil || number < 64<<20 || number > 2<<30 {
@@ -49,7 +49,7 @@ func newShellGroup() (*shellGroup, error) {
 	}
 	for name, value := range map[string]string{
 		"memory.max": memory, "memory.swap.max": "0", "memory.oom.group": "1",
-		"pids.max": tasks, "cpu.max": "100000 100000",
+		"pids.max": tasks, "cpu.max": "200000 100000",
 	} {
 		f, err := os.OpenFile(filepath.Join(path, name), os.O_WRONLY, 0)
 		if err == nil {

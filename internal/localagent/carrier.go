@@ -26,6 +26,28 @@ type Carrier struct {
 	active   *streamJob
 }
 
+const ArtifactIdleTimeout = 60 * time.Second
+
+var errArtifactIdle = errors.New("artifact upload stalled")
+
+// artifactUploadReader updates the watchdog as the HTTP transport consumes
+// request bytes. It also bounds idle time waiting for the server's response.
+type artifactUploadReader struct {
+	io.Reader
+	mu       sync.Mutex
+	lastRead time.Time
+}
+
+func (r *artifactUploadReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if n != 0 {
+		r.mu.Lock()
+		r.lastRead = time.Now()
+		r.mu.Unlock()
+	}
+	return n, err
+}
+
 func (c *Carrier) Validate() error {
 	u, err := url.Parse(c.BaseURL)
 	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
@@ -81,8 +103,36 @@ func (c *Carrier) CancelRequested(ctx context.Context, operationID string) (bool
 }
 
 func (c *Carrier) UploadArtifact(ctx context.Context, operationID string, artifact Artifact, source io.Reader) error {
+	return c.uploadArtifact(ctx, operationID, artifact, source, ArtifactIdleTimeout)
+}
+
+func (c *Carrier) uploadArtifact(ctx context.Context, operationID string, artifact Artifact, source io.Reader, idle time.Duration) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	body := &artifactUploadReader{Reader: io.LimitReader(source, artifactLimit+1), lastRead: time.Now()}
+	var timer *time.Timer
+	check := func() {
+		body.mu.Lock()
+		defer body.mu.Unlock()
+		if ctx.Err() != nil {
+			return
+		}
+		if remaining := idle - time.Since(body.lastRead); remaining > 0 {
+			timer.Reset(remaining)
+		} else {
+			cancel(errArtifactIdle)
+		}
+	}
+	body.mu.Lock()
+	timer = time.AfterFunc(idle, check)
+	body.mu.Unlock()
+	defer func() {
+		cancel(nil)
+		body.mu.Lock()
+		timer.Stop()
+		body.mu.Unlock()
+	}()
 	path := "/api/local-agent/v1/tasks/" + url.PathEscape(operationID) + "/artifacts/" + url.PathEscape(artifact.SHA256)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+path, io.LimitReader(source, artifactLimit+1))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+path, body)
 	if err != nil {
 		return err
 	}
@@ -90,8 +140,15 @@ func (c *Carrier) UploadArtifact(ctx context.Context, operationID string, artifa
 	req.Header.Set("X-Chat-Agent-ID", c.Device)
 	req.Header.Set("Content-Type", artifact.MediaType)
 	req.ContentLength = artifact.Bytes
-	response, err := c.Client.Do(req)
+	// Keep TLS, redirect policy and any injected transport. Only this transfer
+	// uses progress and caller cancellation instead of the control timeout.
+	client := *c.Client
+	client.Timeout = 0
+	response, err := client.Do(req)
 	if err != nil {
+		if errors.Is(context.Cause(ctx), errArtifactIdle) {
+			return errArtifactIdle
+		}
 		return err
 	}
 	defer response.Body.Close()

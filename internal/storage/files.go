@@ -3,9 +3,12 @@ package storage
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 )
+
+var ErrDirectorySync = errors.New("replacement visible but directory sync failed")
 
 func ValidID(s string) bool {
 	if s == "" || len(s) > 128 {
@@ -45,4 +48,17 @@ func Replace(path string, data []byte) (err error) {
 		return err
 	}
 	return os.Rename(name, path)
+}
+
+// ReplaceDurable also persists the new directory entry on Linux. If directory
+// sync fails, the replacement is already visible but its crash durability is
+// uncertain.
+func ReplaceDurable(path string, data []byte) error {
+	if err := Replace(path, data); err != nil {
+		return err
+	}
+	if err := SyncDir(filepath.Dir(path)); err != nil {
+		return fmt.Errorf("%w: %w", ErrDirectorySync, err)
+	}
+	return nil
 }

@@ -26,7 +26,7 @@ func (a *Agent) streamModelStep(ctx context.Context, step int, request ModelRequ
 		emit(event)
 	}
 	for attempt := 0; ; attempt++ {
-		message, err := a.provider.Stream(ctx, request, callback)
+		message, err := streamProvider(ctx, a.provider, request, callback)
 		if err == nil || ctx.Err() != nil || visible || message.Content != "" ||
 			message.ReasoningContent != "" || len(message.ToolCalls) > 0 || !temporaryModelError(err) {
 			return message, err
@@ -53,6 +53,15 @@ func (a *Agent) streamModelStep(ctx context.Context, step int, request ModelRequ
 			}
 		}
 	}
+}
+
+func streamProvider(ctx context.Context, provider ModelProvider, request ModelRequest, emit func(Event)) (message Message, err error) {
+	defer func() {
+		if recover() != nil {
+			err = &ModelError{Kind: "internal"}
+		}
+	}()
+	return provider.Stream(ctx, request, emit)
 }
 
 func temporaryModelError(err error) bool {
