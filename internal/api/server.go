@@ -161,7 +161,8 @@ type Server struct {
 	// the configuration asked for.
 	embedder *embedding.Client
 
-	plugins *pluginapi.Catalog
+	plugins             *pluginapi.Catalog
+	workspaceOperations *workspace.Plugin
 	// pluginPolicy is the host's grant for the loaded catalog. Capability
 	// admission and host permissions both read it, so "declared" never silently
 	// becomes "authorized".
@@ -440,6 +441,11 @@ func New(c Config) (*Server, error) {
 		return nil, errors.Join(err, coursewareStore.Close(), images.Close(), push.close(), topicStore.Close(), deviceStore.Close(), activityStore.Close(), turnStore.Close(), runtimeStore.Close(), lifeStore.Close(), companionStore.Close(), taskStore.Close(), mem.Close())
 	}
 	s.plugins = pluginCatalog
+	for _, plugin := range hostPlugins {
+		if p, ok := plugin.(*workspace.Plugin); ok {
+			s.workspaceOperations = p
+		}
+	}
 	s.pluginPolicy = c.Plugins
 
 	s.speechSlots = make(chan struct{}, 1)
@@ -606,6 +612,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/sessions/{id}/turns/{request}/recover", s.recoverTurn)
 	mux.HandleFunc("DELETE /api/sessions/{id}/turns/{request}", s.withdrawTurn)
 	mux.HandleFunc("GET /api/sessions/{id}/tasks", s.taskContracts)
+	mux.HandleFunc("GET /api/sessions/{id}/operations/{kind}/{operation}", s.workspaceOperationStatus)
 	mux.HandleFunc("GET /api/sessions/{id}/tasks/{turn}", s.taskContract)
 	mux.HandleFunc("GET /api/episodes", s.listEpisodes)
 	mux.HandleFunc("POST /api/episodes", s.createEpisode)
@@ -688,7 +695,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 // version is the service version reported by /api/status.
-const version = "0.7.87"
+const version = "0.7.88"
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	model := s.config.Agent.Model

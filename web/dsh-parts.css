@@ -958,3 +958,8 @@ body[data-native-insets] .topbar { padding-top: 0; }
 .message.assistant .turn-sources { border: 0; padding: 6px 8px; background: transparent; color: var(--on-surface-variant); font: inherit; }
 .message .message-actions[hidden] { display: none; }
 #artifact-navigation a { min-height: 44px; display: inline-flex; align-items: center; text-decoration: none; }
+
+.qq-receipts { margin-top: var(--space-2); white-space: normal; color: var(--on-surface-variant); font-size: var(--text-base); }
+.qq-receipts summary { min-height: 40px; align-content: center; cursor: pointer; }
+.qq-receipts :is(p,pre) { margin: var(--space-1) 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.surface-source { margin: 0 var(--space-3) var(--space-2); min-height: 44px; }

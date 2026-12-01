@@ -4,7 +4,7 @@ import { flushSync } from 'react-dom'
 // React owns the frame and chrome. Existing Markdown/GenUI, attachments and
 // authorization controllers exclusively own the empty adapter slots below.
 // A refresh changes props, never remounts these slots or their focused children.
-type TurnProps = { role: string; label: string; processLabel: string; expanded: boolean; hasProcess: boolean; onToggle: () => void; info?: string; infoTitle?: string; sourceCount?: number; onSources?: () => void }
+type TurnProps = { role: string; label: string; processLabel: string; expanded: boolean; hasProcess: boolean; onToggle: () => void; info?: string; infoTitle?: string; sourceCount?: number; onSources?: () => void; onCare?: (() => void) | undefined }
 type TurnSlots = { flow: HTMLDivElement; status: HTMLDivElement; attachments: HTMLDivElement; actions: HTMLDivElement; artifacts: HTMLDivElement }
 export function mountTurn(host: HTMLElement, initial: TurnProps) {
   const root = createRoot(host)
@@ -21,6 +21,7 @@ export function mountTurn(host: HTMLElement, initial: TurnProps) {
       <div className="message-actions" hidden={p.role !== 'assistant'}>
         <div className="turn-action-slot" ref={refs.actions}/>
         {!!p.sourceCount && <button type="button" className="turn-sources" onClick={p.onSources}>来源 {p.sourceCount}</button>}
+        {p.onCare && <button type="button" className="turn-sources" onClick={p.onCare}>为什么发来</button>}
         {!!p.info && <details className="turn-details"><summary>详情</summary><p title={p.infoTitle}>{p.info}</p></details>}
       </div>
     </div></>

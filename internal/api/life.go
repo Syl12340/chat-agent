@@ -433,7 +433,7 @@ func (s *Server) runCare(r *http.Request, role, id string, automatic bool, now t
 	// 2026-11-12 one quiet evening produced three "you should sleep" messages in
 	// forty minutes, none of them answered. Only the automatic path is held back;
 	// a person who asks for one now has already decided they want it.
-	if automatic && s.unansweredCheckIn(role, history, now) {
+	if automatic && companion.CareKind(claimed) != "followup" && s.unansweredCheckIn(role, history, now) {
 		item, silenceErr := s.life.SilenceCare(role, id, claimed.Revision)
 		if silenceErr != nil {
 			return companion.CareItem{}, silenceErr
@@ -683,7 +683,7 @@ func (s *Server) checkCare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !p.Enabled || !p.AutoGenerate {
-		writeJSON(w, 200, map[string]bool{"generated": false})
+		writeJSON(w, 200, map[string]any{"generated": false, "reason": "automatic_disabled"})
 		return
 	}
 	items, err := s.life.Care(role)
@@ -692,12 +692,14 @@ func (s *Server) checkCare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sort.SliceStable(items, func(i, j int) bool { return items[i].DueAt.Before(items[j].DueAt) })
+	blocked := false
 	for _, candidate := range items {
 		if candidate.Status != "due" {
 			continue
 		}
 		item, err := s.runCare(r, role, candidate.ID, true, time.Now())
 		if errors.Is(err, companion.ErrCareBlocked) {
+			blocked = true
 			continue
 		}
 		if err != nil {
@@ -711,5 +713,9 @@ func (s *Server) checkCare(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"generated": item.Status == "ready", "reason": reason, "item": item})
 		return
 	}
-	writeJSON(w, 200, map[string]bool{"generated": false})
+	reason := "no_due_item"
+	if blocked {
+		reason = "policy_blocked"
+	}
+	writeJSON(w, 200, map[string]any{"generated": false, "reason": reason})
 }

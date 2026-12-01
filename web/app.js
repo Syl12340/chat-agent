@@ -409,6 +409,7 @@ function logout() {
   ui['memory-list'].replaceChildren(); ui['role-content'].value = ''; ui['memory-content'].value = ''; ui['role-skills'].replaceChildren(); ui['memory-count'].hidden = true;
   clearMessageViews(); ui.sessions.replaceChildren();
   ui.welcome.hidden = false; ui['login-overlay'].hidden = false;
+  void refreshSurfaces();
   ui['access-token'].value = ''; ui['login-error'].hidden = true;
   ui['chat-title'].textContent = '新的开始'; ui['demo-badge'].hidden = true;
   ui['session-count'].textContent = '0';
@@ -611,9 +612,10 @@ function card(role, key) {
     article.classList.toggle('turn-process-folded', folded);
     const failed = flow.querySelector('.tool-log.failed');
     const waiting = flow.querySelector('.tool-approval-button:not(:disabled)');
-    const running = flow.querySelector('.tool-log.running, .tool-log[data-status="background"]');
+    const running = flow.querySelector('.tool-log.running');
+    const background = flow.querySelector('.tool-log[data-status="background"]');
     frame.update({expanded: !folded, processLabel: folded
-      ? waiting ? '过程 · 等待授权' : running ? '过程 · 工具正在运行' : failed ? '过程 · 有操作未完成' : '查看过程'
+      ? waiting ? '过程 · 等待授权' : running ? '过程 · 工具正在运行' : failed ? '过程 · 有操作未完成' : background ? '过程 · 有后台作业' : '查看过程'
       : '收起过程'});
   }
   const segments = new Map();
@@ -632,13 +634,15 @@ function card(role, key) {
       article.className = [`message ${role}`, folded && 'turn-process-folded', proactive && 'message-proactive', interrupted && 'message-interrupted'].filter(Boolean).join(' ');
       if (context?.messageID) article.dataset.sourceMessageId = context.messageID;
       else delete article.dataset.sourceMessageId;
-      frame.update({label: roleName() + (proactive ? ' · 主动关心' : '') + (interrupted ? ' · 已停止' : '')});
+      frame.update({label: roleName() + (proactive ? ' · 主动关心' : '') + (interrupted ? ' · 已停止' : ''),
+        onCare: proactive ? () => void lifeUI.openCareMessage(context.session, context.messageIndex) : undefined});
       status.textContent = '';
       const imageKey = JSON.stringify(images);
       if (this.imageKey !== imageKey) { this.imageKey = imageKey; chatInput.renderImages(attachments, images); }
-      if (role === 'user' && this.renderedText !== text) {
+      if (role === 'user' && (this.renderedText !== text || this.receiptMode !== context?.qq)) {
         this.renderedText = text;
-        renderUserContent(body, text);
+        this.receiptMode = context?.qq;
+        renderUserContent(body, text, context?.qq);
       }
     },
     appendSegment(value,source) {
@@ -747,7 +751,24 @@ ui.messages.addEventListener('click', event => {
   openWebSource(anchor.href, anchor, historyCards.get(anchor.closest('.message')));
 });
 
-function renderUserContent(body,text) {
+function renderUserContent(body,text,qq) {
+  const marker = '\n\n[QQ 附件接收结果]\n';
+  const start = qq ? text.lastIndexOf(marker) : -1;
+  const receipts = start >= 0 ? parseReceipt(text.slice(start + marker.length)) : null;
+  if (Array.isArray(receipts) && receipts.length && receipts.length <= 8 && receipts.every(item => typeof item?.name === 'string' && typeof item.status === 'string')) {
+    body.textContent = text.slice(0,start);
+    const details = document.createElement('details'); details.className = 'qq-receipts';
+    const summary = document.createElement('summary'); summary.textContent = `QQ 附件 · ${receipts.length} 项`;
+    details.append(summary);
+    for (const receipt of receipts) {
+      const label = document.createElement('p'); label.textContent = `${receipt.name} · ${receipt.status}`; details.append(label);
+      if (typeof receipt.excerpt === 'string' && receipt.excerpt) {
+        const excerpt = document.createElement('pre'); excerpt.textContent = receipt.excerpt; details.append(excerpt);
+      }
+    }
+    body.append(details);
+    return;
+  }
   let response;
   try { response=JSON.parse(text)?.chat_ui_response; } catch {}
   if (response?.schema_version!==1 || !['quiz.single_choice','quiz.fill_blank'].includes(response.component_type)) {body.textContent=text;return;}
@@ -833,14 +854,14 @@ function toolLog(message, data, pending = false) {
     patch:value=>{if(!currentProjection||!value?.root||!Number.isSafeInteger(value.revision)||value.revision<=Number(currentProjection.revision||0))throw new Error('界面更新版本已过期');placeProjection({...currentProjection,revision:value.revision,root:value.root});}
   }).catch(handleError);
   placeProjection(currentProjection);
-  const resultFingerprint = JSON.stringify([data.name,data.output,data.view?.card]);
+  const resultFingerprint = JSON.stringify([data.name,data.output,data.view?.card,data.receipt]);
   if (log.resultFingerprint !== resultFingerprint) {
     log.resultFingerprint = resultFingerprint;
   log.results = searchResults(data, (url, trigger) => openWebSource(url, trigger, message)) || coursewareResult(data, (value, trigger) => openSource({title:value.document, load: async () => ({
     text:value.excerpt, location: ['调用时保存的课件原文', value.source_ref?.revision ? `修订 ${value.source_ref.revision}` : '',
       value.source_ref?.start_line ? `行 ${value.source_ref.start_line}–${value.source_ref.end_line}` : '', value.source_ref?.sha256].filter(Boolean).join(' · ')
   })}, trigger)) || workspaceDownload(data);
-  log.resultsHost.replaceChildren(...(log.results ? [log.results] : []));
+  log.resultsHost.replaceChildren(...[log.results, operationLookup(data)].filter(Boolean));
   }
   log.output.hidden = !log.imageJob && (view.empty || Boolean(log.results));
   // A call that only lacked an assessment can be authorized by the person who is
@@ -859,6 +880,31 @@ function toolLog(message, data, pending = false) {
     }, attach);
   }
   return log.node;
+}
+
+function parseReceipt(text) {
+  try { return JSON.parse(text); } catch { return null; }
+}
+
+function operationLookup(data) {
+  if (!['workspace_shell','web_script'].includes(data.name) || data.error) return null;
+  const id = (parseReceipt(data.receipt) || parseReceipt(data.output))?.operation_id;
+  if (typeof id !== 'string' || !/^[a-z0-9_-]{1,128}$/i.test(id)) return null;
+  const session = state.current;
+  const button = document.createElement('button');
+  button.type = 'button'; button.className = 'text-button'; button.textContent = '查询原作业';
+  button.addEventListener('click', () => {
+    if (session !== state.current) return;
+    void openSource({title:'原作业状态', load:async () => {
+      const result = await json(`/api/sessions/${encodeURIComponent(session)}/operations/${encodeURIComponent(data.name)}/${encodeURIComponent(id)}`);
+      const labels = {running:'运行中', succeeded:'已完成', completed:'已完成', failed:'失败', partial:'部分完成', canceled:'已取消', cancelled:'已取消', timed_out:'超时', cancel_requested:'已请求取消', outcome_unknown:'结果待核对', SANDBOX_UNAVAILABLE:'沙箱不可用'};
+      const steps = result.budget;
+      const status = labels[result.status] || result.status || '状态未返回';
+      const location = [status, steps?.steps_limit ? `${steps.steps_used || 0} / ${steps.steps_limit} 步` : '', id].filter(Boolean).join(' · ');
+      return {location, text: JSON.stringify(result, null, 2), reloadLabel:'刷新原状态'};
+    }}, button);
+  });
+  return button;
 }
 
 function workspaceDownload(data) {
@@ -1190,7 +1236,7 @@ let artifactViewURL = '';
 let detailReturn = null;
 function showDetail(trigger) {
   if (!artifactDialog.open) {
-    detailReturn = {trigger, session: state.current, top: ui.conversation.scrollTop, follow: state.follow};
+    detailReturn = {trigger, session: state.current, anchor: captureReadingAnchor(), follow: state.follow};
     state.follow = false;
     artifactDialog.showModal();
   }
@@ -1211,7 +1257,7 @@ artifactDialog.addEventListener('close', () => {
     releaseArtifactView();
     const saved = detailReturn; detailReturn = null;
     if (saved?.session === state.current) {
-      ui.conversation.scrollTop = saved.top;
+      restoreReadingAnchor(saved.anchor);
       if (saved.trigger?.isConnected) saved.trigger.focus({preventScroll:true});
       state.follow = saved.follow && ui.conversation.scrollHeight - ui.conversation.scrollTop - ui.conversation.clientHeight < 48;
       updateLatest(!state.follow);
@@ -1243,6 +1289,11 @@ async function openSource({title, load, offset = 0}, trigger) {
       if (sourceURL(data.external)) {
         const link = document.createElement('a'); link.className = 'text-button';
         link.href = sourceURL(data.external); link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = '打开原网站'; nav.append(link);
+      }
+      if (data.reloadLabel) {
+        const reload = document.createElement('button');
+        reload.type = 'button'; reload.className = 'text-button'; reload.textContent = data.reloadLabel;
+        reload.addEventListener('click', () => void page(next)); nav.append(reload);
       }
       if (data.export) {
         const button = document.createElement('button');
@@ -1319,15 +1370,25 @@ async function openArtifact(artifact, trigger, action, label) {
   }
 }
 
+function captureReadingAnchor() {
+  const top = ui.conversation.scrollTop;
+  const edge = ui.conversation.getBoundingClientRect().top;
+  const node = [...ui.messages.children].find(message => message.dataset.messageId && message.getBoundingClientRect().bottom > edge);
+  return {top, key: node?.dataset.messageId, offset: node ? node.getBoundingClientRect().top - edge : 0};
+}
+function restoreReadingAnchor(anchor) {
+  const node = anchor.key && ui.messages.querySelector(`[data-message-id="${CSS.escape(anchor.key)}"]`);
+  ui.conversation.scrollTop = node
+    ? ui.conversation.scrollTop + node.getBoundingClientRect().top - ui.conversation.getBoundingClientRect().top - anchor.offset
+    : anchor.top;
+}
+
 function renderHistory(messages, turns = [], hashes = new Map()) {
   chatInput.beforeHistoryRender();
   const focus=interactiveUI.captureFocus();
   const richFocus=document.activeElement?.closest?.('.rich-text-segment') ? document.activeElement : null;
   const sameSession = renderedSession === state.current;
-  const top = ui.conversation.scrollTop;
-  const viewportTop = ui.conversation.getBoundingClientRect().top;
-  const anchor = sameSession && !state.follow && Array.from(ui.messages.children).find(node => node.dataset.messageId && node.getBoundingClientRect().bottom > viewportTop);
-  const anchorOffset = anchor ? anchor.getBoundingClientRect().top - viewportTop : 0;
+  const readingAnchor = sameSession && (!state.follow || artifactDialog.open) ? captureReadingAnchor() : null;
   const details = new Map();
   if (sameSession) for (const node of ui.messages.querySelectorAll('[data-history-details]')) {
     const scroll = node.querySelector('.reasoning-body, .tool-output');
@@ -1354,17 +1415,19 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
   const members = new Map();
   for (const t of relevant) if (t.batch_id) { if (!members.has(t.batch_id)) members.set(t.batch_id,[]); members.get(t.batch_id).push(t); }
   for (const batch of members.values()) batch.sort((a,b) => a.sequence - b.sequence);
-  const userKeys = new Map(), userReceipts = new Map();
+  const userKeys = new Map(), userOrigins = new Map(), userReceipts = new Map();
+  const qqOrigin = item => item?.origin?.kind === 'channel' && /^(qq|onebot|aiocqhttp)/.test(item.origin.platform || '');
   for (const root of roots) {
     const bound = root.status === 'running' ? messages.length : root.end_index;
     const batch = members.get(root.id) || [];
-    for (const [offset,t] of batch.entries()) if (root.start_index + offset < bound) userKeys.set(root.start_index + offset,`${state.current}:user:${t.id}`);
-    const last = root.start_index + batch.length - 1;
-    if (batch.length && last < bound) {
-      const platform = root.origin?.platform || '';
-      const label = root.origin?.kind === 'channel' ? (/^(qq|onebot|aiocqhttp)/.test(platform) ? '来自 QQ' : '来自外部消息') : '';
-      const receipt = batch.length > 1 ? `${batch.length} 条连发已合并` : '';
-      userReceipts.set(last,[label,receipt].filter(Boolean).join(' · '));
+    for (const [offset,t] of batch.entries()) {
+      const index = root.start_index + offset;
+      if (index >= bound) continue;
+      userKeys.set(index, `${state.current}:user:${t.id}`);
+      userOrigins.set(index, t);
+      const label = t.origin?.kind === 'channel' ? (qqOrigin(t) ? '来自 QQ' : '来自外部消息') : '';
+      const receipt = batch.length > 1 && offset === batch.length - 1 ? `${batch.length} 条连发已合并` : '';
+      userReceipts.set(index,[label,receipt].filter(Boolean).join(' · '));
     }
   }
   const owner = index => [...turns].reverse().find(root => root.batch_id===root.id && index >= root.start_index && (root.status === 'running' || index < root.end_index));
@@ -1376,7 +1439,7 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
     if (inserted.has(root.id)) return; inserted.add(root.id);
     const end = root.status === 'running' ? messages.length : root.end_index;
     for (const [offset,t] of (members.get(root.id) || []).entries()) {
-      if (root.start_index + offset >= end) { const user = makeCard('user',t.content,`${state.current}:user:${t.id}`,t.images || []); user.status.textContent = root.status === 'running' ? '已接收':'这次未完成'; }
+      if (root.start_index + offset >= end) { const user = makeCard('user',t.content,`${state.current}:user:${t.id}`,t.images || [],{qq:qqOrigin(t)}); user.status.textContent = root.status === 'running' ? '已接收':'这次未完成'; }
     }
     const committed = messages.slice(root.start_index,end).filter(m => m.role === 'assistant').map(m => m.content || '').join('');
     const remainder = root.text?.startsWith(committed) ? root.text.slice(committed.length) : root.text || '';
@@ -1403,7 +1466,7 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
   for (let index=0;index<messages.length;index++) {
     for (const root of roots) if (['failed','canceled','interrupted'].includes(root.status) && root.end_index === index) incomplete(root);
     const message = messages[index], root = owner(index), stableKey=message.id || String(index), key = root ? `${state.current}:turn:${root.id}`:`${state.current}:message:${stableKey}`;
-    if (message.role === 'user') { legacyUser = index; const user=makeCard('user',message.content,userKeys.get(index) || `${state.current}:message:${stableKey}`,message.images || []); user.status.textContent=userReceipts.get(index) || ''; if(message.id)user.node.dataset.sourceMessageId=message.id; current = null; currentStart = -1; }
+    if (message.role === 'user') { legacyUser = index; const user=makeCard('user',message.content,userKeys.get(index) || `${state.current}:message:${stableKey}`,message.images || [],{qq:qqOrigin(userOrigins.get(index))}); user.status.textContent=userReceipts.get(index) || ''; if(message.id)user.node.dataset.sourceMessageId=message.id; current = null; currentStart = -1; }
     else if (message.role === 'assistant') {
       const final = !message.tool_calls?.length && (!root || root.status === 'completed' && index === root.end_index - 1);
       const source={role:state.roleID,session:state.current,messageID:message.id || '',messageIndex:index,sha256:hashes.get(index) || '',eligible:Boolean(hashes.get(index) && root && final),floor:uiFloor,segmented:final,origin:message.origin || '',interrupted:message.interrupted === true};
@@ -1430,7 +1493,7 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
       const call = calls.get(`${root?.id || `legacy-${legacyUser}`}:${message.tool_call_id}`);
       if (call) {
         const event = root?.tools?.find(tool => tool.id === message.tool_call_id);
-        queueHistoryTool(call.card,event?.view ? event : {id:message.tool_call_id,name:call.name,output:message.content,error:message.content.startsWith('Error: ') ? message.content.slice(7):''});
+        queueHistoryTool(call.card,event?.view ? {...event, receipt: ['workspace_shell','web_script'].includes(event.name) ? message.content : undefined} : {id:message.tool_call_id,name:call.name,output:message.content,error:message.content.startsWith('Error: ') ? message.content.slice(7):''});
       }
     }
   }
@@ -1440,7 +1503,7 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
       root.reasoning_content, reasoningKey(root, 0), root.status, true);
   }
   for (const t of relevant.filter(t => t.status === 'queued').sort((a,b) => a.sequence - b.sequence)) {
-    const pending = makeCard('user',t.content,`${state.current}:user:${t.id}`,t.images || []); pending.node.classList.add('queued'); pending.status.textContent = '待发送';
+    const pending = makeCard('user',t.content,`${state.current}:user:${t.id}`,t.images || [],{qq:qqOrigin(t)}); pending.node.classList.add('queued'); pending.status.textContent = '待发送';
   }
   liveMessages.clear();
   for (const view of nextCards) {
@@ -1485,7 +1548,7 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
   interactiveUI.reconcileResponses(answerTurns(turns),turnUI.pendingSnapshot().pending);
   interactiveUI.update(); interactiveUI.restoreFocus(focus);
   if(richFocus?.isConnected && document.activeElement===document.body)richFocus.focus({preventScroll:true});
-  void refreshSurfaces();
+  void refreshSurfaces(turns);
   // Only the newest completed turn can be purged: removing an older one would
   // leave later turns pointing at message indexes that no longer exist.
   const newest = [...roots].filter(t => t.status === 'completed').pop();
@@ -1504,11 +1567,8 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
     }
   }
   if (!messages.length && !relevant.length) ui.conversation.scrollTop = 0;
+  else if (readingAnchor) restoreReadingAnchor(readingAnchor);
   else if (state.follow) scrollBottom(true);
-  else {
-    const replacement = anchor && ui.messages.querySelector(`[data-message-id="${CSS.escape(anchor.dataset.messageId)}"]`);
-    ui.conversation.scrollTop = replacement ? top + replacement.getBoundingClientRect().top - viewportTop - anchorOffset : top;
-  }
   updateLatest(!state.follow);
   lastRenderedTurns = turns;
 }
@@ -1573,78 +1633,135 @@ function renderTurnArtifacts(turns = []) {
 // cannot bury them. The epoch guard drops a response that arrives after the user
 // already switched conversations.
 let surfacesEpoch = 0;
+let surfacesScope = '';
+let studyReferences = new Map();
 
-async function refreshSurfaces() {
-  const host = $('surface-stack');
-  const session = state.current;
-  const epoch = ++surfacesEpoch;
-  if (!host) return;
-  if (!session || !state.token) {
-    host.replaceChildren();
-    host.hidden = true;
-    return;
+function indexStudyReferences(turns) {
+  const references = new Map();
+  for (const turn of turns) for (const tool of turn.tools || []) {
+    if (tool.name !== 'study_surface_save' || tool.error || turn.status === 'withdrawn') continue;
+    const result = parseReceipt(tool.output);
+    const ref = result?.source_ref;
+    if (result?.surface_id && Number.isSafeInteger(result.revision) && ref?.document_id && /^[a-f0-9]{64}$/.test(ref.sha256)) {
+      references.set(`${result.surface_id}:${result.revision}`, ref);
+    }
   }
-  let items = [];
-  try {
-    const data = await json(`/api/sessions/${encodeURIComponent(session)}/surfaces`);
-    items = Array.isArray(data?.items) ? data.items : [];
-  } catch {
-    items = [];
-  }
-  if (epoch !== surfacesEpoch || state.current !== session || !host.isConnected) return;
-  renderSurfaceStack(host, items);
+  return references;
 }
 
-function renderSurfaceStack(host, items) {
-  host.replaceChildren();
-  host.hidden = items.length === 0;
+async function refreshSurfaces(turns) {
+  const host = $('surface-stack');
+  const session = state.current;
+  const scope = `${authEpoch}:${session || ''}`;
+  const epoch = ++surfacesEpoch;
+  if (scope !== surfacesScope || !state.token) {
+    surfacesScope = scope;
+    studyReferences = new Map();
+    host.replaceChildren();
+    host.hidden = true;
+  }
+  if (!session || !state.token) return;
+  if (turns) studyReferences = indexStudyReferences(turns);
+  try {
+    const data = await json(`/api/sessions/${encodeURIComponent(session)}/surfaces`);
+    if (epoch !== surfacesEpoch || scope !== surfacesScope || state.current !== session) return;
+    if (Array.isArray(data?.items)) renderSurfaceStack(host, data.items, session, state.roleID);
+  } catch { /* Keep the last confirmed revision while connection recovers. */ }
+}
+
+function surfacePath(session, id) {
+  return `/api/sessions/${encodeURIComponent(session)}/surfaces/${encodeURIComponent(id)}`;
+}
+
+async function assertSurfaceCurrent(session, item) {
+  const epoch = authEpoch;
+  const latest = await json(surfacePath(session,item.id));
+  if (state.current !== session || epoch !== authEpoch) return false;
+  if (latest.revision !== item.revision || latest.created_at !== item.created_at) {
+    void refreshSurfaces();
+    throw new Error('面板已更新，请使用最新版本。');
+  }
+  return true;
+}
+
+function openStudyReference(item, ref, session, role, trigger) {
+  return openSource({title:item.view.title || '课件原文', load:async () => {
+    if (!await assertSurfaceCurrent(session,item)) throw new Error('请返回原会话查看。');
+    const size = Math.max(500, ref.end - ref.start);
+    const path = `/api/courseware/${encodeURIComponent(ref.document_id)}/source?role_id=${encodeURIComponent(role)}&offset=${ref.start}&limit=${size}`;
+    const data = await json(path);
+    const source = data.source_ref;
+    if (!source || source.document_id !== ref.document_id || source.revision !== ref.revision || source.sha256 !== ref.sha256 || source.start !== ref.start || source.end !== ref.end) {
+      throw new Error('课件或引用范围已变化，无法展示该版本的原文。');
+    }
+    const page = source.start_page ? `幻灯片 ${source.start_page}–${source.end_page} · ` : '';
+    return {text:data.excerpt, location:`${data.document.name} · ${page}原文行 ${source.start_line}–${source.end_line} · 修订 ${source.revision}`};
+  }}, trigger);
+}
+
+function renderSurfaceStack(host, items, session, role) {
+  const previous = new Map([...host.children].map(node => [node.dataset.surface,node]));
+  const nodes = [];
   for (const item of items) {
     const view = item?.view;
-    if (!view) continue;
-    const rendered = renderPresentation(view, { onEffect: surfaceEffect });
-    if (!rendered) continue;
+    if (!view || !item.id || !Number.isSafeInteger(item.revision)) continue;
+    const ref = studyReferences.get(`${item.id}:${item.revision}`);
+    const key = JSON.stringify([item.created_at,item.revision,ref]);
+    const existing = previous.get(item.id);
+    if (existing?.dataset.renderKey === key) { nodes.push(existing); continue; }
     const card = document.createElement('article');
     card.className = 'surface-card';
-    card.dataset.surface = String(item.id || '');
+    card.dataset.surface = item.id;
+    card.dataset.renderKey = key;
+    const rendered = renderPresentation(view, {onEffect: async effect => {
+      try {
+        if (card.isConnected && await assertSurfaceCurrent(session,item) && card.isConnected) await surfaceEffect(effect);
+      } catch (error) { handleError(error); }
+    }});
+    if (!rendered) continue;
     const header = document.createElement('header');
     const label = document.createElement('span');
     label.className = 'surface-label';
-    // A stored view is named by its own title when it has one; otherwise the
-    // surface type is more useful than the word "界面" repeated on every card.
-    const typeNames = { panel: '面板', strip: '提示', tool_card: '卡片' };
-    label.textContent = view.title || typeNames[view.surface] || '界面';
+    label.textContent = view.title || ({panel:'面板',strip:'提示',tool_card:'卡片'}[view.surface]) || '界面';
     const remove = document.createElement('button');
-    remove.type = 'button';
-    remove.className = 'surface-remove';
-    remove.textContent = '移除';
-    remove.addEventListener('click', () => void removeSurface(item.id));
-    header.append(label, remove);
-    card.append(header, rendered);
-    host.append(card);
+    remove.type = 'button'; remove.className = 'surface-remove'; remove.textContent = '移除';
+    remove.addEventListener('click', async () => {
+      if (session !== state.current) return;
+      remove.disabled = true;
+      try {
+        await json(`${surfacePath(session,item.id)}?revision=${item.revision}`, {method:'DELETE'});
+        if (session === state.current) await refreshSurfaces();
+      } catch (error) {
+        if (session === state.current) {
+          handleError(error);
+          if (error.status === 404 || error.status === 409) await refreshSurfaces();
+        }
+      } finally { remove.disabled = false; }
+    });
+    header.append(label,remove);
+    card.append(header,rendered);
+    if (ref) {
+      const source = document.createElement('button');
+      source.type = 'button'; source.className = 'surface-source text-button'; source.textContent = '查看课件依据';
+      source.addEventListener('click', () => void openStudyReference(item,ref,session,role,source));
+      card.append(source);
+    }
+    nodes.push(card);
   }
+  if (nodes.length === host.children.length && nodes.every((node,index) => node === host.children[index])) return;
+  const anchor = !state.follow && captureReadingAnchor();
+  reconcileChildren(host,nodes);
+  host.hidden = !nodes.length;
+  if (anchor) restoreReadingAnchor(anchor);
+  else scrollBottom();
 }
 
-// A stored surface may ask for the effects an inline one can, except the two that
-// would rewrite the surface itself: the host owns that copy, and a stale revision
-// must never overwrite a newer one.
 function surfaceEffect(effect) {
   return applyPresentationEffect(effect, {
     insertDraft: restoreDraft,
     toast: notice,
     refresh: () => turnUI.refresh(),
-  }).catch(handleError);
-}
-
-async function removeSurface(id) {
-  const session = state.current;
-  if (!session || !id) return;
-  try {
-    await json(`/api/sessions/${encodeURIComponent(session)}/surfaces/${encodeURIComponent(id)}`, { method: 'DELETE' });
-  } catch (err) {
-    handleError(err);
-    return;
-  }
-  await refreshSurfaces();
+  });
 }
 
 // Physically removes one turn: its messages leave the journal file, not just the view.
@@ -1663,7 +1780,7 @@ function updateLatest(changed = false) {
   button.classList.toggle('has-new',unreadBelow);
   $('scroll-latest-label').textContent=unreadBelow?'查看新回复':'回到最新消息';
 }
-function scrollBottom(force = false) { if (force || state.follow) { ui.conversation.scrollTop = ui.conversation.scrollHeight; if(force)state.follow=true; updateLatest(); } }
+function scrollBottom(force = false) { if (!artifactDialog.open && (force || state.follow)) { ui.conversation.scrollTop = ui.conversation.scrollHeight; if(force)state.follow=true; updateLatest(); } }
 async function applyTurnHistory(history) {
   if (!state.token || history.id !== state.current) return;
   const revision=++historyRevision, epoch=authEpoch, session=state.current;
@@ -1856,6 +1973,7 @@ ui.conversation.addEventListener('wheel', event => {
   holdHistoryWhileReading();
 }, { passive: true });
 ui.conversation.addEventListener('scroll', () => {
+  if (artifactDialog.open) return;
   state.follow = ui.conversation.scrollHeight - ui.conversation.scrollTop - ui.conversation.clientHeight < 100;
   if (touchingHistory || performance.now() < historyHoldUntil) holdHistoryWhileReading();
   updateLatest();

@@ -5,6 +5,7 @@ export function createLifeUI({ state, json, onError, drawer, onOpenSession, onCa
   ids.push('care-auto-probability', 'care-continue-chats');
   const ui = Object.fromEntries(ids.map(id => [id, $(id)]));
   let role = '', generation = 0, operation = 0, mutationBusy = false;
+  let lastAutoCheck = '';
   let episodes = [], care = [], settings = null, editing = null, settingsRevision = null;
   let episodeConflict = false, settingsConflict = false, refreshFlight = null, autoFlight = null, nextAutoCheck = 0;
   const generationControllers = new Set();
@@ -36,7 +37,7 @@ export function createLifeUI({ state, json, onError, drawer, onOpenSession, onCa
     } catch { return false; }
   }
   function badge() {
-    const count = state.token && role === state.roleID ? care.filter(item => item.status === 'ready' || item.status === 'due').length : 0;
+    const count = state.token && role === state.roleID ? care.filter(item => item.status === 'ready').length : 0;
     const node = $('care-count'); if (node) { node.textContent = String(count); node.hidden = !count; }
     const banner = $('care-banner'), view = $('care-view');
     if (banner) banner.hidden = !count;
@@ -63,7 +64,7 @@ export function createLifeUI({ state, json, onError, drawer, onOpenSession, onCa
     const target = state.roleID || 'companion';
     if (target === role) return;
     cancelGeneration(); generation++; operation++; mutationBusy = false; role = target;
-    episodes = []; care = []; settings = null; editing = null; settingsRevision = null;
+    episodes = []; care = []; settings = null; lastAutoCheck = ''; editing = null; settingsRevision = null;
     episodeConflict = false; settingsConflict = false; nextAutoCheck = 0;
     refreshFlight = null; autoFlight = null;
     ui['life-dialog'].close(); ui['care-dialog'].close(); ui['life-form'].reset(); ui['care-settings-form'].reset();
@@ -126,19 +127,22 @@ export function createLifeUI({ state, json, onError, drawer, onOpenSession, onCa
   }
   function renderCare() {
     ui['care-list'].replaceChildren();
-    const labels = {due:'等待生成',generating:'正在生成',ready:'待查看',seen:'已看过',canceled:'已取消',failed:'生成未完成',interrupted:'生成已中断',skipped:'本次未主动搭话（未调用模型）',silent:'这次想过后没有开口'};
+    const labels = {due:'等待生成',generating:'正在生成',ready:'待查看',seen:'已看过',canceled:'已取消',failed:'生成未完成',interrupted:'生成已中断',skipped:'本次未主动搭话（未调用模型）',silent:'本次保持安静'};
     const rank = {ready:0,due:1,generating:2,failed:3,interrupted:3,seen:4,silent:5,skipped:5,canceled:6};
     const items = [...care].sort((a,b) => (rank[a.status] ?? 9) - (rank[b.status] ?? 9) || new Date(b.created_at) - new Date(a.created_at));
-    if (!items.length) ui['care-list'].append(element('p','memory-empty',settings?.enabled ? '暂时没有到期关怀。可以给已确认事件设置跟进时间，或设置每日轻问候。' : '关怀默认关闭。你可以在下面按自己的节奏开启。'));
+    const checkLabels = {no_due_item:'最近检查时没有到期的关怀。',policy_blocked:'有到期的关怀，目前受免打扰、频率或发送条件限制。',automatic_disabled:'自动关怀已关闭。'};
+    const explanation = !settings ? '' : !settings.enabled ? '主动关怀已关闭。' : !settings.auto_generate ? '自动关怀已关闭，已有跟进可手动处理。' : snoozed() ? `主动关怀暂停至 ${format(settings.snooze_until)}。` : checkLabels[lastAutoCheck] || '';
+    if (explanation) ui['care-list'].append(element('p','life-meta',explanation));
+    if (!items.length && !explanation) ui['care-list'].append(element('p','memory-empty','暂时没有关怀记录。'));
     for (const item of items.slice(0,100)) {
       const article = element('article',`life-card care-${item.status}`); article.dataset.careId = item.id;
       article.append(element('h3','life-card-title',item.title),element('p','life-meta',`${labels[item.status] || item.status}${item.due_at ? ` · ${format(item.due_at)}` : ''}`));
-      article.append(element('p','life-meta',item.episode_id ? '来源：你明确允许跟进的事件' : '来源：你开启的可选日常问候'));
+      article.append(element('p','life-meta',item.episode_id ? '来自你允许跟进的事件' : item.source_message_id ? '接着聊先前的话题' : '来自可选日常问候'));
       if (item.status === 'skipped') {
         const probability = Number.isInteger(item.probability) ? `（本次主动概率 ${item.probability}%）` : '';
         article.append(element('p','life-meta',`这次自动闲聊未被随机选中${probability}。明确的事件跟进仍按设置进行。`));
       }
-      if (item.status === 'silent') article.append(element('p','life-meta','模型已完成这次判断并计入尝试额度，但决定不打扰你。'));
+      if (item.status === 'silent') article.append(element('p','life-meta','这次没有发送消息，可能是连续打扰保护，也可能是生成后选择沉默。'));
       if (item.content) article.append(element('p','life-content care-content',item.content));
       if (item.error) article.append(element('p','life-meta',item.error));
       const actions = element('div','life-actions');
@@ -189,7 +193,10 @@ export function createLifeUI({ state, json, onError, drawer, onOpenSession, onCa
     generationControllers.add(controller); autoFlight = marker; nextAutoCheck = Date.now() + 15000;
     try {
       const result = await json(endpoint('/api/care/check',target),{method:'POST',signal:controller.signal});
-      if (current(target,stamp) && (result.generated || result.reason === 'random_skip' || result.item?.status === 'skipped')) await refresh({auto:false});
+      if (!current(target,stamp)) return;
+      lastAutoCheck = result.reason || '';
+      if (result.item) await refresh({auto:false});
+      else if (ui['care-dialog'].open) renderCare();
     } catch (error) {
       if (current(target,stamp)) { nextAutoCheck = Date.now() + 60000; report('care',error,true); }
     } finally { generationControllers.delete(controller); if (autoFlight === marker) autoFlight = null; }
@@ -270,10 +277,10 @@ export function createLifeUI({ state, json, onError, drawer, onOpenSession, onCa
     const autoGenerate = enabled && ui['care-auto-generate'].checked;
     const body = {revision:settingsRevision,enabled,auto_generate:autoGenerate,continue_chats:autoGenerate && ui['care-continue-chats'].checked,auto_probability:probability,daily_limit:limit,min_interval_minutes:interval,snooze_until:until,quiet_start:ui['care-quiet-start'].value,quiet_end:ui['care-quiet-end'].value,daily_time:ui['care-daily-time'].value};
     const work = target => json(endpoint('/api/care/settings',target),{method:'PATCH',body:JSON.stringify(body)}); work.settingsWrite = true;
-    mutate('care',work,result => { settings = result; setSettingsForm(result); nextAutoCheck = 0; say('care',body.enabled ? '关怀设置已保存。只在约定范围内准备问候。':'关怀已关闭，尚未交付的问候将停止。'); });
+    mutate('care',work,result => { settings = result; lastAutoCheck = ''; setSettingsForm(result); nextAutoCheck = 0; say('care',body.enabled ? '关怀设置已保存。只在约定范围内准备问候。':'关怀已关闭，尚未交付的问候将停止。'); });
   });
   function clear() {
-    cancelGeneration(); generation++; operation++; mutationBusy = false; role = ''; episodes = []; care = []; settings = null; editing = null; settingsRevision = null; episodeConflict = false; settingsConflict = false; refreshFlight = null; autoFlight = null; nextAutoCheck = 0;
+    cancelGeneration(); generation++; operation++; mutationBusy = false; role = ''; episodes = []; care = []; settings = null; lastAutoCheck = ''; editing = null; settingsRevision = null; episodeConflict = false; settingsConflict = false; refreshFlight = null; autoFlight = null; nextAutoCheck = 0;
     ui['life-dialog'].close(); ui['care-dialog'].close(); ui['life-form'].reset(); ui['care-settings-form'].reset(); ui['life-list'].replaceChildren(); ui['care-list'].replaceChildren(); say('life'); say('care'); badge(); lock();
   }
   const poll = () => { if (ready() && document.visibilityState === 'visible' && !mutationBusy) refresh().catch(error => report('care',error,true)); };
@@ -281,5 +288,13 @@ export function createLifeUI({ state, json, onError, drawer, onOpenSession, onCa
   document.addEventListener('visibilitychange',() => { if (document.visibilityState === 'visible') poll(); else cancelGeneration(); });
   window.addEventListener('online',poll);
   lock();
-  return {clear,refresh,lock};
+  async function openCareMessage(session,index) {
+    await open('care');
+    if (!ui['care-dialog'].open || state.current !== session) return;
+    const item = care.find(record => record.session_id === session && record.message_index === index);
+    const card = item && ui['care-list'].querySelector(`[data-care-id="${CSS.escape(item.id)}"]`);
+    if (card) card.scrollIntoView({block:'nearest'});
+    else say('care','这条主动消息没有可定位的关怀记录。');
+  }
+  return {clear,refresh,lock,openCareMessage};
 }

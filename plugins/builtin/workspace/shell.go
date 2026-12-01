@@ -178,7 +178,11 @@ func shellNetwork(out shellResult) string {
 }
 
 func (p *Plugin) shellStatus(ctx context.Context, args shellRequest) (pluginapi.Result, error) {
-	id, session := args.OperationID, probe.ToolSessionID(ctx)
+	return p.readShellOperation(probe.ToolSessionID(ctx), args)
+}
+
+func (p *Plugin) readShellOperation(session string, args shellRequest) (pluginapi.Result, error) {
+	id := args.OperationID
 	if !storage.ValidID(id) || session == "" || args.Offset < 0 {
 		return pluginapi.Result{}, errors.New("status or cancel requires a valid operation_id in this conversation")
 	}
