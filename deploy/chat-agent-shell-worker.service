@@ -1,0 +1,40 @@
+[Unit]
+Description=chat-agent independent workspace executor
+After=network-online.target
+
+[Service]
+Type=simple
+User=chat-agent
+Group=chat-agent
+UMask=0077
+EnvironmentFile=/etc/chat-agent-shell/worker.env
+Environment=CHAT_SHELL_WORKER_LISTEN=/run/chat-agent-shell/control.sock
+Environment=CHAT_SHELL_WORKER_STATE=/var/lib/chat-agent-shell
+Environment=CHAT_SHELL_TASK_MEMORY_BYTES=805306368
+Environment=CHAT_SHELL_TASKS_MAX=128
+RuntimeDirectory=chat-agent-shell
+RuntimeDirectoryMode=0700
+StateDirectory=chat-agent-shell
+StateDirectoryMode=0700
+ExecStart=/opt/chat-agent/current/start-shell-worker.sh
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+InaccessiblePaths=-/etc/chat-agent -/var/lib/chat-agent
+ReadOnlyPaths=/sys/fs/cgroup
+ReadWritePaths=/sys/fs/cgroup/system.slice/chat-agent-shell-worker.service
+Delegate=cpu memory pids
+DelegateSubgroup=manager
+MemoryMax=1G
+TasksMax=160
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

@@ -21,6 +21,9 @@ target=/opt/chat-agent/releases/$release
 install -d -m 0755 "$target"
 install -m 0755 "$here/chat-agent" "$target/chat-agent"
 install -m 0755 "$here/start.sh" "$target/start.sh"
+if [ -f "$here/start-shell-worker.sh" ]; then
+    install -m 0755 "$here/start-shell-worker.sh" "$target/start-shell-worker.sh"
+fi
 # Maintenance helpers live outside the release tree on purpose: they are operator
 # tools whose path is pinned in CHAT_SERVICE_ACTIONS, so a rollback must not move
 # them. Installing on every deploy keeps them current without being versioned.

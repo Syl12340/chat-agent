@@ -159,6 +159,26 @@ go build -trimpath -buildvcs=false -ldflags '-s -w' -o bin/chat-agent-linux-amd6
 
 配置任务 cgroup 后，普通 shell 调用先等待约 2 秒，仍在运行就返回原作业 ID。可用 `status` 和独立的 stdout、stderr 游标继续读取，或用 `cancel` 停止。执行期限默认 60 秒，最多 300 秒。没有任务 cgroup 的实例按最多 10 秒的同步方式运行。
 
+### 独立工作区执行器
+
+将 `start-shell-worker.sh` 随同服务器二进制打包到 release。在独立的 `/etc/chat-agent-shell/worker.env` 中填写专用工作区根和策略。Core 和 worker 使用相同的实际工作区根与文件权限，且每个实例使用自己的 socket 和 worker 状态目录。worker 不加载 Core 的密钥配置。
+
+```ini
+CHAT_WORKSPACE_ROOT=/srv/chat-agent-workspace
+CHAT_WORKSPACE_MODE=workspace-write
+CHAT_SHELL_BACKEND=landlock
+```
+
+安装仓库中的 `chat-agent-shell-worker.service`。用该服务的 drop-in 放行精确工作区目录的写入，例如 `ReadWritePaths=/srv/chat-agent-workspace`。它在独立 cgroup 中运行，服务上限 1 GiB，任务默认上限 768 MiB 和 128 个进程/线程。部署者可根据宿主预算通过 drop-in 的 `Environment` 调整 `CHAT_SHELL_TASK_MEMORY_BYTES` 和 `CHAT_SHELL_TASKS_MAX`。对工作区和状态目录设置宿主文件系统配额。单文件上限不能限制目录总量。
+
+先启动 worker，检查功能探测通过，再给 Core 配置 `CHAT_SHELL_WORKER_SOCKET=/run/chat-agent-shell/control.sock`。实例改动工作区权限或包仓库授权时先停止 worker 以取消运行作业，再同步修改两端配置并启动。移除 Core socket 配置即可回到现有进程内 Landlock。显式配置的 worker 无法连接时，普通命令返回执行器错误。没有自动无隔离执行路径。
+
+宿主为 worker 允许所需 user/mount/PID/IPC/network namespaces 且安装了 `/usr/bin/bwrap` 后，可选择 `CHAT_SHELL_BACKEND=bubblewrap`。工作区映射到 `/workspace`，HOME 按会话持久保存在 worker 私有状态目录。每个作业有独立的 loopback、临时目录和进程视图。同一个终端可以先启动本地测试服务再发送命令访问它。使用 `tty=true` 启动交互命令，用 `action=input` 和原作业 ID 输入，显式用 `cancel` 结束。两个不同作业拥有不同的网络空间。
+
+在 worker 配置中设置 `CHAT_SHELL_PACKAGE_HOSTS=pypi.org,files.pythonhosted.org` 等精确仓库域名可为 bubblewrap 开启标准 HTTPS 代理。出口只允许对应域名的 TLS:443，禁止保留、私有和混合解析地址，连接固定已检查 IP。授权域名可能收到来自工作区的 TLS 请求数据。下载有单连接时限和字节上限。之前需要单次票据的 `ca-web` 使用原 Core broker。
+
+配置 worker 后，普通任务默认执行期限 15 分钟，可申请最长一小时。worker 持有作业，Core 重启可按原作业 ID 查询；worker 重启后，缺少结束记录的作业显示结果未知。现有 App 可查作业状态，终端输入当前通过模型工具参数传递。公网预览需要另行部署独立来源。
+
 配置网页抓取且存在 `/usr/bin/python3` 时，`workspace_env` 会公布脚本的网页入口。给 `workspace_shell` 传 `web_access: true` 会为这条命令申请一次授权。授权后可调用 `"$TMPDIR/ca-web" search QUERY` 或 `"$TMPDIR/ca-web" fetch URL`，处理它们返回的 JSON。每条命令最多提交 6 个请求，抓取成功的网页进入当前会话的引用库。任务结束或取消时关闭网页入口。二进制文件使用 `workspace_download`。
 
 网页工具支持公网域名和公网 IPv4/IPv6。HTTPS 默认端口为 443。将 `builtin.search:network:public-http` 加入 `CHAT_PLUGIN_GRANTS` 可以读取 HTTP 页面，默认端口为 80。配置了 `CHAT_WEB_HOSTS` 时，标准端口只接受列出的域名或公网 IP。非默认端口用 `CHAT_WEB_ORIGINS` 配置协议、主机和端口，例如 `https://docs.example.com:8443`。初始请求和每次重定向均拒绝私有及保留地址，并检查所用端口。配置的搜索引擎继续使用标准 HTTPS。

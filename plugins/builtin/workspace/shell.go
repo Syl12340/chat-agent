@@ -66,6 +66,8 @@ type shellRequest struct {
 	Offset             int      `json:"offset"`
 	StdoutOffset       *int     `json:"stdout_offset,omitempty"`
 	StderrOffset       *int     `json:"stderr_offset,omitempty"`
+	TTY                bool     `json:"tty,omitempty"`
+	Input              string   `json:"input,omitempty"`
 }
 
 type shellWebAccess struct {
@@ -103,6 +105,7 @@ type liveShellJob struct {
 	cancel         context.CancelFunc
 	mu             sync.Mutex
 	stdout, stderr []byte
+	input          func(string) error
 }
 
 // Keep a bounded prefix for polling. The executor also retains the final
@@ -251,7 +254,20 @@ func shellNetwork(out shellResult) string {
 }
 
 func (p *Plugin) shellStatus(ctx context.Context, args shellRequest) (pluginapi.Result, error) {
-	return p.readShellOperation(probe.ToolSessionID(ctx), args)
+	return p.shellOperation(ctx, probe.ToolSessionID(ctx), args)
+}
+
+func (p *Plugin) shellOperation(ctx context.Context, session string, args shellRequest) (pluginapi.Result, error) {
+	if !storage.ValidID(args.OperationID) || !storage.ValidID(session) {
+		return pluginapi.Result{}, errors.New("invalid operation scope")
+	}
+	// Older receipts and approved web-broker commands belong to the Core.
+	if p.worker != nil {
+		if record, err := p.jobs.read(args.OperationID); err != nil || record.Session != session {
+			return p.worker.execute(ctx, session, "", args)
+		}
+	}
+	return p.readShellOperation(session, args)
 }
 
 func (p *Plugin) readShellOperation(session string, args shellRequest) (pluginapi.Result, error) {
@@ -283,13 +299,26 @@ func (p *Plugin) readShellOperation(session string, args shellRequest) (pluginap
 				job.cancel()
 				record.Result.Status = "cancel_requested"
 			}
+			if args.Action == "input" {
+				job.mu.Lock()
+				input := job.input
+				job.mu.Unlock()
+				if input == nil {
+					return pluginapi.Result{}, errors.New("this operation has no ready interactive terminal")
+				}
+				if err := input(args.Input); err != nil {
+					return pluginapi.Result{}, err
+				}
+			}
 		}
+	} else if args.Action == "input" {
+		return pluginapi.Result{}, errors.New("this operation has already ended")
 	}
 	return shellReplyOffsets(id, record.Cwd, record.Mode, record.Result, stdoutOffset, stderrOffset)
 }
 
 func (p *Plugin) runShellJob(ctx context.Context, args shellRequest, cwd, dir, mode string) (pluginapi.Result, error) {
-	if !sandboxReady() {
+	if !p.shellAvailable() {
 		return shellReply("", cwd, mode, unavailableShell(), 0)
 	}
 	j := &p.jobs
@@ -313,6 +342,9 @@ func (p *Plugin) runShellJob(ctx context.Context, args shellRequest, cwd, dir, m
 		timeout = time.Duration(args.TimeoutSeconds) * time.Second
 	} else if detachable {
 		timeout = shellJobDefault
+		if p.workerService {
+			timeout = 15 * time.Minute
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return pluginapi.Result{}, err
@@ -356,7 +388,13 @@ func (p *Plugin) runShellJob(ctx context.Context, args shellRequest, cwd, dir, m
 		defer j.wg.Done()
 		defer cancel()
 		p.writeMu.Lock()
-		out, err := runShell(runCtx, p.path, dir, args.Command, mode, "", detachable, web, job)
+		var out shellResult
+		var err error
+		if p.isolated != nil {
+			out, err = p.isolated.run(runCtx, p.path, cwd, args.Command, mode, args.TTY, session, job)
+		} else {
+			out, err = runShell(runCtx, p.path, dir, args.Command, mode, "", detachable, web, job)
+		}
 		if mode == "workspace-write" && (out.StdoutTail != "" || out.StderrTail != "") {
 			out.LogPath = p.saveShellLog(id, out)
 		}

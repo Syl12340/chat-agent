@@ -27,7 +27,7 @@
 - 普通 shell 作业按 DSH 的机制先登记再运行。有任务 cgroup 时，超过约 2 秒的命令返回原作业 ID，运行中可分页读取输出；执行期限独立，默认 60 秒，最多 300 秒。
 - 增加部署级 `CHAT_WORKSPACE_MODE`，执行同一只读上限。显式 `workspace-write` 预授权范围内的文件编辑。旧部署未配置时保留原有文件编辑审批。
 - Linux 工作区优先 Bash，支持显式读取项目点文件。搜索跳过常见依赖目录。
-- 独立 worker、资源池、用户级持久环境、PTY、隔离环回和标准代理仍按重设计推进。首批仍使用现有 Landlock、128 MiB shell 预算和受控下载。
+- 此版本使用现有 Landlock、128 MiB shell 预算和受控下载。后续提交已实现可选独立 worker，另提供 bubblewrap、会话 HOME、PTY、作业内回环和精确域名 HTTPS 包代理。现网暂未启用新 worker。部署步骤和运行边界见 [独立工作区执行器](../deploy/README.md#独立工作区执行器)。
 
 ## 0.7.90 接续 AGY
 

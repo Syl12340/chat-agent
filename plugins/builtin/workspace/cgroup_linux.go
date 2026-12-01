@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 )
@@ -29,9 +30,26 @@ func newShellGroup() (*shellGroup, error) {
 		return nil, fmt.Errorf("allocate task cgroup: %w", err)
 	}
 	group := &shellGroup{path: path}
+	memory, tasks := "134217728", "32"
+	if value := os.Getenv("CHAT_SHELL_TASK_MEMORY_BYTES"); value != "" {
+		number, err := strconv.ParseUint(value, 10, 32)
+		if err != nil || number < 64<<20 || number > 2<<30 {
+			_ = os.Remove(path)
+			return nil, errors.New("invalid task memory budget")
+		}
+		memory = value
+	}
+	if value := os.Getenv("CHAT_SHELL_TASKS_MAX"); value != "" {
+		number, err := strconv.ParseUint(value, 10, 16)
+		if err != nil || number < 16 || number > 256 {
+			_ = os.Remove(path)
+			return nil, errors.New("invalid task process budget")
+		}
+		tasks = value
+	}
 	for name, value := range map[string]string{
-		"memory.max": "134217728", "memory.swap.max": "0", "memory.oom.group": "1",
-		"pids.max": "32", "cpu.max": "100000 100000",
+		"memory.max": memory, "memory.swap.max": "0", "memory.oom.group": "1",
+		"pids.max": tasks, "cpu.max": "100000 100000",
 	} {
 		f, err := os.OpenFile(filepath.Join(path, name), os.O_WRONLY, 0)
 		if err == nil {

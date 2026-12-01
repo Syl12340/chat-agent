@@ -49,15 +49,18 @@ var widerModes = map[string][]string{
 const writeLimit = 256 << 10
 
 type Plugin struct {
-	path         string
-	root         *os.Root
-	actions      map[string][]string
-	writeMu      sync.Mutex
-	jobs         shellJobs
-	webRuntime   *webscript.Runtime
-	desktopLocal bool
-	readOnly     bool
-	directEdits  bool
+	path          string
+	root          *os.Root
+	actions       map[string][]string
+	writeMu       sync.Mutex
+	jobs          shellJobs
+	webRuntime    *webscript.Runtime
+	desktopLocal  bool
+	readOnly      bool
+	directEdits   bool
+	worker        *shellWorker
+	workerService bool
+	isolated      *isolatedShell
 	// web is the host's egress client. Download needs it because the confined
 	// shell has no sockets; without a client the tool stays absent rather than
 	// falling back to an unchecked fetch.
@@ -169,7 +172,7 @@ func (p *Plugin) Manifest() pluginapi.Manifest {
 	if len(p.actions) > 0 && canExecute() {
 		tools = append(tools, "workspace_exec")
 	}
-	if sandboxReady() {
+	if p.shellAvailable() {
 		tools = append(tools, "workspace_shell")
 	}
 	// Declared only when the host actually handed over an egress client: a manifest
@@ -201,6 +204,9 @@ func (p *Plugin) Start(_ context.Context, host pluginapi.Host) error {
 }
 func (p *Plugin) Stop(context.Context) error {
 	p.jobs.stop()
+	if p.worker != nil {
+		p.worker.client.CloseIdleConnections()
+	}
 	p.webRuntime.Close()
 	if p.root == nil {
 		return nil
@@ -230,10 +236,10 @@ func (p *Plugin) Register(registry *pluginapi.Registry) error {
 		schema := `{"type":"object","properties":{"workspace":{"type":"string","enum":["server"]},"action":{"type":"string","enum":` + string(enum) + `},"require_sandbox":{"type":"boolean"}},"required":["workspace","action"],"additionalProperties":false}`
 		tools = append(tools, pluginapi.Tool{Name: "workspace_exec", Description: "Run a fixed operator-configured action in the trusted workspace. Process restrictions are not a security sandbox.", Usage: "use only when the user explicitly requests the configured action.", Parameters: json.RawMessage(schema), Handler: p.execute})
 	}
-	if sandboxReady() {
+	if p.shellAvailable() {
 		shell := `{"type":"object","properties":{
 			"workspace":{"type":"string","enum":["server"]},
-			"action":{"type":"string","enum":["run","status","cancel"]},
+			"action":{"type":"string","enum":["run","status","input","cancel"]},
 			"command":{"type":"string","minLength":1,"maxLength":4096},
 			"cwd":{"type":"string","maxLength":256},
 			"mode":{"type":"string","enum":["read-only","workspace-write"]},
@@ -243,15 +249,17 @@ func (p *Plugin) Register(registry *pluginapi.Registry) error {
 			"background":{"type":"boolean"},
 			"allowed_domains":{"type":"array","maxItems":8,"items":{"type":"string","maxLength":253},"description":"Request approval for public HTTPS downloads from these exact domains through ca-web get. Requires justification."},
 			"web_access":{"type":"boolean","description":"Request approval to search and fetch public web pages through the host for this command only. Use workspace_env for availability and syntax."},
-			"timeout_seconds":{"type":"integer","minimum":1,"maximum":300},
+			"timeout_seconds":{"type":"integer","minimum":1,"maximum":3600},
+			"tty":{"type":"boolean","description":"Attach an interactive terminal if workspace_env reports PTY support. Resume the terminal by sending input to its operation_id."},
+			"input":{"type":"string","maxLength":4096,"description":"Text to send with action=input. Include a newline to submit a command."},
 			"offset":{"type":"integer","minimum":0,"maximum":262144},
 			"stdout_offset":{"type":"integer","minimum":0,"maximum":262144},
 			"stderr_offset":{"type":"integer","minimum":0,"maximum":262144}
 		},"required":["workspace"],"additionalProperties":false}`
 		tools = append(tools, pluginapi.Tool{
 			Name: "workspace_shell",
-			Description: "Run a confined shell command in the approved workspace. Choose read-only or workspace-write. The shell cannot open sockets. Optional web_access lets an approved command search and fetch through the host's public web policy; use workspace_download for public binary files. " +
-				"Use action=status with operation_id to read an existing job or page through captured output, and action=cancel to request cancellation.",
+			Description: "Run a confined shell command in the approved workspace. Choose read-only or workspace-write. Check workspace_env for the active network and terminal capabilities. Optional web_access uses the approved public web broker. " +
+				"Use status with operation_id to read an existing job, input for its interactive terminal, and cancel to request cancellation.",
 			Usage:      "Use workspace_env to inspect the executor. With a task cgroup, longer commands return a running operation ID after a short wait. Query that original ID and use the next stdout and stderr offsets to read new output. Without a task cgroup only short commands can run. Request allowed_domains and a justification for brokered downloads.",
 			Parameters: json.RawMessage(shell),
 			Kind:       "execute", Risk: string(probe.RiskHigh), Timeout: 15 * time.Second,
@@ -1064,18 +1072,24 @@ func (p *Plugin) shell(ctx context.Context, raw json.RawMessage) (pluginapi.Resu
 		return pluginapi.Result{}, errors.New("invalid shell parameters or workspace")
 	}
 	switch args.Action {
-	case "status", "cancel":
+	case "status", "input", "cancel":
 		if args.Command != "" || args.Mode != "" || args.Cwd != "" || args.Background ||
-			args.TimeoutSeconds != 0 || args.SandboxPermissions != "" || args.Justification != "" || args.WebAccess || len(args.AllowedDomains) != 0 {
-			return pluginapi.Result{}, errors.New("status and cancel accept only an operation_id and output offset")
+			args.TimeoutSeconds != 0 || args.SandboxPermissions != "" || args.Justification != "" || args.WebAccess || len(args.AllowedDomains) != 0 || args.TTY ||
+			(args.Action == "input" && (args.Input == "" || len(args.Input) > 4096)) || (args.Action != "input" && args.Input != "") {
+			return pluginapi.Result{}, errors.New("invalid status, input or cancel parameters")
 		}
 		return p.shellStatus(ctx, args)
 	case "", "run":
 	default:
 		return pluginapi.Result{}, errors.New("unknown shell action")
 	}
-	if !storage.ValidID(probe.ToolOperationID(ctx)) || args.OperationID != "" || args.Offset != 0 || args.StdoutOffset != nil || args.StderrOffset != nil ||
-		strings.TrimSpace(args.Command) == "" || len(args.Command) > 4096 || args.TimeoutSeconds < 0 || args.TimeoutSeconds > int(shellJobLimit/time.Second) {
+	workerRun := p.worker != nil && !args.WebAccess && len(args.AllowedDomains) == 0
+	limit := shellJobLimit
+	if workerRun || p.workerService {
+		limit = time.Hour
+	}
+	if !storage.ValidID(probe.ToolOperationID(ctx)) || args.OperationID != "" || args.Offset != 0 || args.StdoutOffset != nil || args.StderrOffset != nil || args.Input != "" ||
+		strings.TrimSpace(args.Command) == "" || len(args.Command) > 4096 || args.TimeoutSeconds < 0 || args.TimeoutSeconds > int(limit/time.Second) {
 		return pluginapi.Result{}, errors.New("run requires a recorded operation and one command within its timeout and size limits")
 	}
 	justification := strings.TrimSpace(args.Justification)
@@ -1109,5 +1123,14 @@ func (p *Plugin) shell(ctx context.Context, raw json.RawMessage) (pluginapi.Resu
 	if err != nil || !info.IsDir() {
 		return pluginapi.Result{}, errors.New("cwd must be an existing workspace directory")
 	}
+	if workerRun {
+		args.Mode, args.SandboxPermissions, args.Justification = mode, "", ""
+		return p.worker.execute(ctx, probe.ToolSessionID(ctx), probe.ToolOperationID(ctx), args)
+	}
+	if args.TTY && (p.isolated == nil || !p.isolated.info.PTY) {
+		return pluginapi.Result{}, errors.New("PTY_UNAVAILABLE: this backend does not offer an interactive terminal")
+	}
 	return p.runShellJob(ctx, args, cwd, filepath.Join(p.path, filepath.FromSlash(cwd)), mode)
 }
+
+func (p *Plugin) shellAvailable() bool { return p.worker != nil || p.isolated != nil || sandboxReady() }

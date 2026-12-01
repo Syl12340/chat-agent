@@ -17,7 +17,7 @@ func (p *Plugin) OperationStatus(ctx context.Context, session, kind, id string) 
 	}
 	switch kind {
 	case "workspace_shell":
-		result, err := p.readShellOperation(session, shellRequest{OperationID: id, Action: "status"})
+		result, err := p.shellOperation(ctx, session, shellRequest{Workspace: "server", OperationID: id, Action: "status"})
 		return json.RawMessage(result.Output), err
 	case "web_script":
 		env := webscript.Environment{Runtime: p.webRuntime, Session: session, ExecutionTarget: p.executionTarget()}

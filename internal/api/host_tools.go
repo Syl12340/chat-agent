@@ -14,6 +14,7 @@ type HostToolsConfig struct {
 	Sessions         []string
 	WorkspaceRoot    string
 	WorkspaceMode    string
+	WorkspaceWorker  string
 	WorkspaceActions string
 	// AutoGrant is restricted to loopback desktop mode. It removes the redundant
 	// per-conversation machine switch. The workspace file policy and sandbox
@@ -48,6 +49,9 @@ func (c Config) hostPlugins() ([]pluginapi.Plugin, error) {
 		}
 		p.SetDesktopLocal(c.DesktopLocal)
 		if err := p.ConfigureFileMode(c.HostTools.WorkspaceMode); err != nil {
+			return nil, err
+		}
+		if err := p.ConfigureWorker(c.HostTools.WorkspaceWorker); err != nil {
 			return nil, err
 		}
 		plugins = append(plugins, p)

@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 
 	"chat-agent/internal/pluginapi"
 	"chat-agent/internal/probe"
@@ -46,6 +47,7 @@ type environmentDescription struct {
 	FileEditApproval     bool              `json:"file_edit_approval"`
 	Limits               map[string]string `json:"limits"`
 	Sandbox              sandbox.Status    `json:"sandbox"`
+	Worker               *workerInfo       `json:"worker,omitempty"`
 	Notes                []string          `json:"notes"`
 	WorkspaceRel         string            `json:"workspace"`
 }
@@ -116,6 +118,41 @@ func (p *Plugin) environment(ctx context.Context, raw json.RawMessage) (pluginap
 	}
 	if len(description.Missing) > 0 {
 		description.Notes = append(description.Notes, "programs in missing_programs are not available to the confined runner")
+	}
+	if p.worker != nil {
+		var info workerInfo
+		health, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		// Program discovery on the Core would describe the wrong executor.
+		description.Programs, description.Missing = nil, nil
+		description.Sandbox = sandbox.Status{}
+		description.Limits = map[string]string{}
+		description.Notes = nil
+		description.Available = p.worker.call(health, "/v1/info", nil, &info) == nil
+		description.TaskCgroupConfigured = description.Available
+		description.Network = "worker unavailable; check the worker service"
+		if description.Available {
+			description.Worker = &info
+			description.Shell = info.Shell
+			if info.FileMode == "read-only" {
+				description.FileMode = info.FileMode
+			}
+			description.Home = "private to each execution"
+			description.TempDir = "private to each execution"
+			description.Filesystem = "approved workspace and isolated runtime"
+			description.Network = "no direct network"
+			if info.Loopback {
+				description.Network = "private loopback for this operation"
+			}
+			if info.PackageProxy {
+				description.Network += "; standard HTTPS proxy for configured dependency hosts"
+			}
+			if info.PersistentHome {
+				description.Home = "persistent per conversation for workspace-write"
+			}
+			description.Limits["wait_seconds"] = "2 before returning the operation"
+			description.Limits["execution_seconds"] = "900 by default, maximum 3600"
+		}
 	}
 	return encoded(description)
 }

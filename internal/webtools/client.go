@@ -381,6 +381,13 @@ func (c *Client) dial(ctx context.Context, network, address string) (net.Conn, e
 	}
 	return nil, &Failure{Stage: StageTransport, Code: CodeConnectTimeout, Message: "could not open a connection to the site", Retryable: true, Host: host}
 }
+
+// DialPublicHTTPS uses the same DNS and pinned-address checks as web fetches.
+// The caller must separately authorize the host and enforce TLS.
+func DialPublicHTTPS(ctx context.Context, host string) (net.Conn, error) {
+	c := Client{resolver: net.DefaultResolver}
+	return c.dial(ctx, "tcp", net.JoinHostPort(host, "443"))
+}
 func (c *Client) FetchEnabled() bool {
 	return c != nil && (len(c.hosts) > 0 || len(c.sources) > 0 || len(c.origins) > 0)
 }
