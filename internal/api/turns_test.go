@@ -219,3 +219,17 @@ func TestTurnMergeWindowDebouncesButHasMaxWait(t *testing.T) {
 		t.Fatalf("merge window ignored debounce or max wait: %v", elapsed)
 	}
 }
+
+func TestMergeWindowWidensForChannelTurns(t *testing.T) {
+	channelDebounce, channelWait := mergeWindowForOrigin(turns.TurnOrigin{Kind: "channel", Platform: "onebot-v11"})
+	if channelDebounce != channelMergeDebounce || channelWait != channelMergeMaxWait {
+		t.Fatalf("channel window = %v/%v, want %v/%v", channelDebounce, channelWait, channelMergeDebounce, channelMergeMaxWait)
+	}
+	webDebounce, webWait := mergeWindowForOrigin(turns.TurnOrigin{})
+	if webDebounce != turnMergeDebounce || webWait != turnMergeMaxWait {
+		t.Fatalf("web window = %v/%v, want %v/%v", webDebounce, webWait, turnMergeDebounce, turnMergeMaxWait)
+	}
+	if channelWait <= webWait {
+		t.Fatalf("channel window %v must outlast the web window %v", channelWait, webWait)
+	}
+}

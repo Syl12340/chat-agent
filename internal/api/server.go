@@ -118,6 +118,10 @@ type runState struct {
 	// arrival is present only on ordinary queued turns. A later message nudges
 	// the short debounce window without ever extending it past its max wait.
 	arrival chan struct{}
+	// debounce and maxWait are this run's aggregation window. They differ by
+	// audience: a channel sender is still typing when the first message lands.
+	debounce time.Duration
+	maxWait  time.Duration
 }
 type Server struct {
 	config     Config

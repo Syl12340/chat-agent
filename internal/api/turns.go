@@ -23,7 +23,41 @@ import (
 const (
 	turnMergeDebounce = 650 * time.Millisecond
 	turnMergeMaxWait  = 1800 * time.Millisecond
+
+	// An IM conversation is not a chat box. People there type one thought across
+	// two or three messages seconds apart, and those belong in one answer, so the
+	// window has to outlast that habit. The web UI keeps the short window above:
+	// the person already finished typing before pressing send, and making every
+	// web reply wait five seconds would be a regression, not a character.
+	channelMergeDebounce = 1800 * time.Millisecond
+	channelMergeMaxWait  = 5000 * time.Millisecond
 )
+
+// mergeWindowFor picks the aggregation window for a session's newest queued turn.
+// Channel turns wait longer because the person there is usually still typing when
+// the first message arrives; a web turn keeps the short window, because the person
+// had already finished before pressing send.
+func (s *Server) mergeWindowFor(id string) (time.Duration, time.Duration) {
+	items, _, err := s.turns.List(id)
+	if err == nil {
+		for i := len(items) - 1; i >= 0; i-- {
+			if items[i].Status != "queued" {
+				continue
+			}
+			return mergeWindowForOrigin(items[i].Origin)
+		}
+	}
+	return turnMergeDebounce, turnMergeMaxWait
+}
+
+// mergeWindowForOrigin is the whole audience rule, kept separate so it can be
+// tested without a running server.
+func mergeWindowForOrigin(origin turns.TurnOrigin) (time.Duration, time.Duration) {
+	if origin.Kind == "channel" {
+		return channelMergeDebounce, channelMergeMaxWait
+	}
+	return turnMergeDebounce, turnMergeMaxWait
+}
 
 func waitTurnMergeWindow(ctx context.Context, arrival <-chan struct{}, debounce, maxWait time.Duration) bool {
 	deadline := time.Now().Add(maxWait)
@@ -217,7 +251,8 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 		return
 	}
 	ctx, cancel := context.WithCancel(s.workCtx)
-	state := &runState{cancel: cancel, done: make(chan struct{}), queued: true, arrival: make(chan struct{}, 1)}
+	debounce, maxWait := s.mergeWindowFor(id)
+	state := &runState{cancel: cancel, done: make(chan struct{}), queued: true, arrival: make(chan struct{}, 1), debounce: debounce, maxWait: maxWait}
 	s.runs[id] = state
 	s.workWG.Add(1)
 	go func() {
@@ -250,7 +285,7 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 			}
 		}()
 		for {
-			if !waitTurnMergeWindow(ctx, state.arrival, turnMergeDebounce, turnMergeMaxWait) {
+			if !waitTurnMergeWindow(ctx, state.arrival, state.debounce, state.maxWait) {
 				return
 			}
 			// Close the aggregation window and select its durable batch while holding
