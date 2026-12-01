@@ -91,6 +91,12 @@ type oneBotIntegration struct {
 	bionic *channelstore.BionicSettings
 	// stickers is the character's own reaction images. Nil sends no stickers.
 	stickers *companion.StickerVault
+	// gate decides whether an un-addressed group message deserves an answer.
+	gate *channelstore.ReplyGate
+	// repliedAt records the last time the character spoke in a chat, which the gate
+	// reads as a cooldown so it does not answer twice in a row.
+	repliedMu sync.Mutex
+	repliedAt map[string]time.Time
 
 	// Typing rhythm. jitter is nil where a test wants fixed delays; lastArrival
 	// records when a person last spoke in a session, so a half-sent reply can stop
@@ -153,7 +159,15 @@ func newOneBotIntegration(server *Server, cfg OneBotConfig, dir string) (_ *oneB
 		stickers:    stickers,
 		jitter:      func() float64 { return mathrand.Float64()*2 - 1 },
 		lastArrival: map[string]time.Time{},
+		repliedAt:   map[string]time.Time{},
 	}
+	// The gate answers un-addressed group messages. Without a decision model it
+	// falls back to the rules alone, which means: stay quiet unless addressed.
+	scorer := newDecisionAttentionScorer(server.decision, cfg.RoleID)
+	integration.gate = channelstore.NewReplyGate(
+		channelstore.DefaultGatePolicy(), scorer,
+		func() float64 { return mathrand.Float64() },
+	)
 	defer func() {
 		if err != nil {
 			cancel()
@@ -367,6 +381,29 @@ func (o *oneBotIntegration) sendBubble(record channelstore.OutboxRecord, bubble 
 	return nil
 }
 
+// channelReplyCooldown is how long the character stays quiet after speaking in a
+// group. Answering twice in a row reads as piling on even when both messages were
+// fair to answer.
+const channelReplyCooldown = 20 * time.Second
+
+// inCooldown reports whether the character spoke in this chat recently.
+func (o *oneBotIntegration) inCooldown(chatID string) bool {
+	o.repliedMu.Lock()
+	defer o.repliedMu.Unlock()
+	at, ok := o.repliedAt[chatID]
+	return ok && time.Since(at) < channelReplyCooldown
+}
+
+// markReplied records that the character is about to speak in this chat.
+func (o *oneBotIntegration) markReplied(chatID string) {
+	if chatID == "" {
+		return
+	}
+	o.repliedMu.Lock()
+	o.repliedAt[chatID] = time.Now()
+	o.repliedMu.Unlock()
+}
+
 // features returns the habits configured for the chat this delivery belongs to.
 func (o *oneBotIntegration) features(record channelstore.OutboxRecord) channelstore.BionicFeatures {
 	kind := record.Conversation
@@ -449,12 +486,25 @@ func (s *Server) oneBotWebhook(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "OneBot 事件无效")
 		return
 	}
-	// In a group the character speaks only when someone addresses it. Whether an
-	// un-addressed remark deserves a reaction is the attention gate's decision, and
-	// until that gate exists, silence is the honest default.
+	// In a group the character speaks only when the gate says so: being addressed
+	// always wins, and anything else has to clear the attention gate.
 	if rich.Scope == "group" && !rich.Mentioned {
-		w.WriteHeader(http.StatusNoContent)
-		return
+		verdict := s.onebot.gate.Decide(r.Context(), channelstore.Attention{
+			Scope:      "group",
+			Addressed:  false,
+			InCooldown: s.onebot.inCooldown(rich.ChatID),
+			Text:       rich.Text(),
+		})
+		if verdict.Action != channelstore.ActionReply {
+			// A reaction needs an emoji the deployment has not chosen yet, so it is
+			// recorded rather than sent: a guess would put a wrong face on a joke.
+			if verdict.Action == channelstore.ActionReact {
+				log.Printf("OneBot attention: reaction wanted in group %s (%s)", rich.ChatID, verdict.Reason)
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		s.onebot.markReplied(rich.ChatID)
 	}
 	inbox, duplicate, err := s.onebot.store.Accept(envelope, envelope.EventID)
 	if err != nil {

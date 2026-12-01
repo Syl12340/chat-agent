@@ -65,6 +65,7 @@ func newPacingTestIntegration(sender bubbleSender) *oneBotIntegration {
 		jitter:      nil,
 		waitFor:     func(context.Context, time.Duration) bool { return true },
 		lastArrival: map[string]time.Time{},
+		repliedAt:   map[string]time.Time{},
 	}
 }
 
@@ -234,6 +235,34 @@ func TestDeliverSendsPokeAction(t *testing.T) {
 	// In a direct message the only person available to poke is the other side.
 	if sender.pokes[0] != "private:20002->20002" {
 		t.Fatalf("poke = %q", sender.pokes[0])
+	}
+}
+
+// A deployment without a decision model has no scorer, so the gate keeps its
+// rules-only behaviour instead of calling something that does not exist.
+func TestAttentionScorerNeedsDecisionModel(t *testing.T) {
+	if scorer := newDecisionAttentionScorer(nil, "companion"); scorer != nil {
+		t.Fatal("no decision model means no scorer")
+	}
+}
+
+// The cooldown that keeps the character from answering a group twice in a row is
+// tracked per chat.
+func TestReplyCooldownTracksChats(t *testing.T) {
+	integration := newPacingTestIntegration(&recordingSender{})
+	if integration.inCooldown("50005") {
+		t.Fatal("nothing has been said yet")
+	}
+	integration.markReplied("50005")
+	if !integration.inCooldown("50005") {
+		t.Fatal("just spoke, so this chat should be cooling down")
+	}
+	if integration.inCooldown("60006") {
+		t.Fatal("the cooldown belongs to one chat, not to the channel")
+	}
+	integration.markReplied("")
+	if _, ok := integration.repliedAt[""]; ok {
+		t.Fatal("an empty chat id must not be recorded")
 	}
 }
 
