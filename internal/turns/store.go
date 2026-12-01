@@ -133,7 +133,7 @@ func clone(st *state) *state {
 }
 
 func decodeState(id string, b []byte) (*state, bool, error) {
-	if len(b) > 12<<20 {
+	if len(b) > ledgerLimit {
 		return nil, false, ErrLimit
 	}
 	d := json.NewDecoder(bytes.NewReader(b))
@@ -265,18 +265,33 @@ func EmptyProjection(id string) ([]byte, error) {
 	return json.Marshal(&state{Version: 3, SessionID: id, Items: []record{}})
 }
 func (s *Store) save(st *state) error {
+	return s.saveProjection(st, false)
+}
+
+func (s *Store) saveProjection(st *state, purge bool) error {
 	b, err := json.Marshal(st)
 	if err != nil {
 		return err
 	}
-	if len(b) > 12<<20 {
+	if len(b) > ledgerLimit {
 		return ErrLimit
 	}
 	path, err := s.path(st.SessionID)
 	if err != nil {
 		return err
 	}
-	if err = storage.Replace(path, b); err != nil {
+	if purge {
+		if err := purgeProjectionBackups(path); err != nil {
+			return err
+		}
+	} else if err := snapshotProjection(st.SessionID, path); err != nil {
+		return err
+	}
+	if err = storage.ReplaceDurable(path, b); err != nil {
+		if errors.Is(err, storage.ErrDirectorySync) {
+			delete(s.cache, st.SessionID)
+			delete(s.checkpoint, st.SessionID)
+		}
 		return err
 	}
 	s.cache[st.SessionID] = st
@@ -314,7 +329,7 @@ func (s *Store) load(id string) (*state, error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.Open(path)
+	b, err := ReadProjection(id, path)
 	if errors.Is(err, os.ErrNotExist) {
 		if s.resolver != nil {
 			return nil, errors.New("runtime turn projection is missing")
@@ -326,24 +341,16 @@ func (s *Store) load(id string) (*state, error) {
 	if err != nil {
 		return nil, err
 	}
-	b, err := io.ReadAll(io.LimitReader(f, (12<<20)+1))
-	closeErr := f.Close()
-	if err != nil {
-		return nil, err
-	}
-	if closeErr != nil {
-		return nil, closeErr
-	}
 	st, changed, err := decodeState(id, b)
 	if err != nil {
 		return nil, err
 	}
-	s.cache[id] = st
 	if changed {
 		if err = s.save(st); err != nil {
-			delete(s.cache, id)
 			return nil, err
 		}
+	} else {
+		s.cache[id] = st
 	}
 	return st, nil
 }
@@ -539,7 +546,7 @@ func (s *Store) Remove(id, rid string) error {
 	for i := range next.Items {
 		next.Items[i].Sequence = i + 1
 	}
-	return s.save(next)
+	return s.saveProjection(next, true)
 }
 
 // Delete removes a whole session ledger, used when its conversation is deleted.
@@ -552,9 +559,16 @@ func (s *Store) Delete(id string) error {
 		return pathErr
 	}
 	delete(s.paths, id)
+	delete(s.checkpoint, id)
+	if err := purgeProjectionBackups(path); err != nil {
+		return err
+	}
 	err := os.Remove(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	if err == nil {
+		return storage.SyncDir(filepath.Dir(path))
 	}
 	return nil
 }
@@ -810,7 +824,7 @@ func (s *Store) Reset(id string) error {
 		r.StartIndex = 0
 		r.EndIndex = 0
 	}
-	return s.save(next)
+	return s.saveProjection(next, true)
 }
 func (s *Store) Close() error {
 	s.mu.Lock()

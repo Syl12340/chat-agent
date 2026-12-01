@@ -29,10 +29,11 @@ func RunShellWorker() error {
 	if !filepath.IsAbs(state) || !filepath.IsAbs(socket) {
 		return errors.New("shell worker needs absolute state and socket paths")
 	}
-	parent, err := os.Stat(filepath.Dir(socket))
-	if err != nil || !parent.IsDir() || parent.Mode().Perm() != 0700 {
-		return errors.New("shell worker socket directory must be private (0700)")
+	releaseSocket, err := claimWorkerSocket(socket)
+	if err != nil {
+		return err
 	}
+	defer releaseSocket()
 	if err := os.MkdirAll(state, 0700); err != nil {
 		return err
 	}
@@ -112,8 +113,11 @@ func RunShellWorker() error {
 			http.Error(w, "invalid shell worker arguments", http.StatusBadRequest)
 			return
 		}
-		ctx := probe.ToolContext(r.Context(), call.Session, "", call.ID, call.ID)
+		ctx, cancel := context.WithTimeout(r.Context(), workerRequestTimeout(r.URL.Path, call))
+		defer cancel()
+		ctx = probe.ToolContext(ctx, call.Session, "", call.ID, call.ID)
 		result, err := p.shell(ctx, raw)
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(workerControlTimeout))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
@@ -122,15 +126,69 @@ func RunShellWorker() error {
 		_, _ = w.Write([]byte(result.Output))
 	})
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: time.Second, ReadTimeout: 3 * time.Second,
-		WriteTimeout: 12 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 8192}
+		IdleTimeout: 15 * time.Second, MaxHeaderBytes: 8192}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	go func() {
-		<-ctx.Done()
-		_ = server.Close()
-	}()
-	if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(listener) }()
+	select {
+	case err := <-done:
 		return err
+	case <-ctx.Done():
+		drain, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		if err := server.Shutdown(drain); err != nil {
+			_ = server.Close()
+		}
+		if err := <-done; !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
 	}
 	return nil
+}
+
+func claimWorkerSocket(path string) (func(), error) {
+	parent := filepath.Dir(path)
+	var dir syscall.Stat_t
+	if syscall.Lstat(parent, &dir) != nil || dir.Mode&syscall.S_IFMT != syscall.S_IFDIR ||
+		dir.Mode&0777 != 0700 || dir.Uid != uint32(os.Geteuid()) {
+		return nil, errors.New("shell worker socket directory must be owned and private (0700)")
+	}
+	lock, err := os.Open(parent)
+	if err != nil {
+		return nil, err
+	}
+	release := func() { _ = lock.Close() }
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		release()
+		return nil, err
+	}
+	if err := removeStaleWorkerSocket(path); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
+
+func removeStaleWorkerSocket(path string) error {
+	var socket syscall.Stat_t
+	err := syscall.Lstat(path, &socket)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if socket.Mode&syscall.S_IFMT != syscall.S_IFSOCK || socket.Uid != uint32(os.Geteuid()) {
+		return errors.New("shell worker socket path is occupied by an unexpected file")
+	}
+	conn, err := net.DialTimeout("unix", path, time.Second)
+	if err == nil {
+		_ = conn.Close()
+		return errors.New("shell worker is already listening")
+	}
+	if !errors.Is(err, syscall.ECONNREFUSED) {
+		return err
+	}
+	return os.Remove(path)
 }

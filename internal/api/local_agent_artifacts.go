@@ -2,17 +2,32 @@ package api
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 
+	"chat-agent/internal/localagent"
 	"chat-agent/internal/storage"
 )
 
 const localArtifactLimit = 32 << 20
+
+type artifactBody struct {
+	io.Reader
+	control *http.ResponseController
+}
+
+func (b artifactBody) Read(p []byte) (int, error) {
+	if err := b.control.SetReadDeadline(time.Now().Add(localagent.ArtifactIdleTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return 0, err
+	}
+	return b.Reader.Read(p)
+}
 
 func (s *Server) uploadLocalArtifact(w http.ResponseWriter, r *http.Request) {
 	device, ok := s.localAgentAuthorized(r)
@@ -25,10 +40,24 @@ func (s *Server) uploadLocalArtifact(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "operation cannot accept artifacts")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, localArtifactLimit+1)
-	raw, err := io.ReadAll(r.Body)
-	if err != nil || len(raw) > localArtifactLimit {
+	control := http.NewResponseController(w)
+	r.Body = http.MaxBytesReader(w, r.Body, localArtifactLimit)
+	raw, err := io.ReadAll(artifactBody{Reader: r.Body, control: control})
+	var tooLarge *http.MaxBytesError
+	var timeout interface{ Timeout() bool }
+	switch {
+	case errors.As(err, &tooLarge):
 		fail(w, 413, "artifact is too large")
+		return
+	case errors.As(err, &timeout) && timeout.Timeout():
+		fail(w, 408, "artifact upload stalled")
+		return
+	case err != nil:
+		fail(w, 400, "could not read artifact")
+		return
+	}
+	if !s.localQueue.artifactUploadAllowed(op, device) {
+		fail(w, 409, "operation cannot accept artifacts")
 		return
 	}
 	hash := sha256.Sum256(raw)
@@ -41,7 +70,7 @@ func (s *Server) uploadLocalArtifact(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "artifact storage unavailable")
 		return
 	}
-	if err = storage.Replace(filepath.Join(dir, digest), raw); err != nil {
+	if err = storage.ReplaceDurable(filepath.Join(dir, digest), raw); err != nil {
 		fail(w, 500, "artifact storage unavailable")
 		return
 	}

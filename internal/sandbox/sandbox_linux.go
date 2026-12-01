@@ -226,14 +226,12 @@ func Run(policy Policy, argv []string) error {
 	// These process limits complement the filesystem boundary. They do not make
 	// Landlock a VM, but they stop a normal shell task from leaving giant files,
 	// core dumps or an unbounded descriptor table behind.
-	// The address-space and process caps are what stop one shell command from taking
-	// the whole service down. They stay looser than the service's own ceiling
-	// (MemoryMax=256M, TasksMax=128) because the shell needs room to start a Python or
-	// Node interpreter; the cgroup remains the outer bound for the unit.
+	// Without a delegated task cgroup, keep the fallback's memory and process
+	// bounds. Full toolchains belong in the worker's separately bounded cgroup.
 	limits := map[int]syscall.Rlimit{
 		syscall.RLIMIT_CORE:   {Cur: 0, Max: 0},
 		syscall.RLIMIT_FSIZE:  {Cur: 32 << 20, Max: 32 << 20},
-		syscall.RLIMIT_NOFILE: {Cur: 64, Max: 64},
+		syscall.RLIMIT_NOFILE: {Cur: 256, Max: 256},
 		syscall.RLIMIT_CPU:    {Cur: 15, Max: 15},
 		syscall.RLIMIT_AS:     {Cur: 512 << 20, Max: 512 << 20},
 		rlimitProcesses:       {Cur: 64, Max: 64},

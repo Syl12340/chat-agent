@@ -94,8 +94,7 @@ func (s *isolatedShell) run(ctx context.Context, root, cwd, command, mode string
 		}
 		defer closeProxy()
 		args = append(args, "--ro-bind", socket, "/run/ca-packages.sock")
-		env = append(env, "HTTPS_PROXY", "http://127.0.0.1:18571", "https_proxy", "http://127.0.0.1:18571",
-			"NO_PROXY", "localhost,127.0.0.1,::1")
+		env = append(env, "CA_NAMESPACE_PACKAGE_BRIDGE", "1")
 		network = "approved_package_https_proxy"
 	}
 	for i := 0; i < len(env); i += 2 {
@@ -245,13 +244,16 @@ func RunNamespaceEntry(argv []string) int {
 			return 70
 		}
 	}
-	if os.Getenv("HTTPS_PROXY") != "" {
-		stop, err := startNamespaceBridge()
+	var proxyEnv []string
+	if os.Getenv("CA_NAMESPACE_PACKAGE_BRIDGE") == "1" {
+		proxyURL, stop, err := startNamespaceBridge(context.Background(), "/run/ca-packages.sock")
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "package proxy bridge unavailable")
 			return 70
 		}
 		defer stop()
+		proxyEnv = []string{"HTTPS_PROXY=" + proxyURL, "https_proxy=" + proxyURL,
+			"NO_PROXY=localhost,127.0.0.1,::1", "no_proxy=localhost,127.0.0.1,::1"}
 	}
 	// Ctrl-C goes to the terminal foreground group. Keep the bridge alive
 	// while the shell or its foreground command handles that signal.
@@ -259,6 +261,7 @@ func RunNamespaceEntry(argv []string) int {
 	signal.Notify(interrupts, syscall.SIGINT)
 	defer signal.Stop(interrupts)
 	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env = append(os.Environ(), proxyEnv...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		var exit *exec.ExitError

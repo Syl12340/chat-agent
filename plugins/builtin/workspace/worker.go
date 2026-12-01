@@ -18,6 +18,15 @@ import (
 
 const WorkerMarker = "__shell-worker"
 const NamespaceEntryMarker = "__shell-namespace-entry"
+const workerControlTimeout = 12 * time.Second
+const workerMaxJobTime = 15 * time.Minute
+
+func workerRequestTimeout(path string, body any) time.Duration {
+	if call, ok := body.(workerCall); path == "/v1/shell" && ok && (call.Args.Action == "" || call.Args.Action == "run") {
+		return workerMaxJobTime + workerControlTimeout
+	}
+	return workerControlTimeout
+}
 
 type shellWorker struct {
 	client *http.Client
@@ -64,11 +73,13 @@ func (p *Plugin) ConfigureWorker(socket string) error {
 		},
 		MaxIdleConnsPerHost: 2, IdleConnTimeout: 30 * time.Second,
 	}
-	p.worker = &shellWorker{client: &http.Client{Transport: transport, Timeout: 12 * time.Second}, scope: p.workerScope()}
+	p.worker = &shellWorker{client: &http.Client{Transport: transport}, scope: p.workerScope()}
 	return nil
 }
 
 func (w *shellWorker) call(ctx context.Context, path string, body any, output any) error {
+	ctx, cancel := context.WithTimeout(ctx, workerRequestTimeout(path, body))
+	defer cancel()
 	var payload []byte
 	method := http.MethodGet
 	if body != nil {
