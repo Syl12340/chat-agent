@@ -206,3 +206,122 @@
 .jsonKey {
   color: var(--accent-primary);
 }
+
+.chatUiCard {
+  margin: 14px 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  background: var(--surface-card);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chatUiHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.chatUiTitle {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.chatUiBadge {
+  font-size: 11px;
+  color: var(--ink-secondary);
+  background: var(--surface-elevated);
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+}
+
+.chatUiQuestion {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.chatUiOptions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chatUiOption {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-canvas);
+  font-size: 13.5px;
+  cursor: pointer;
+}
+
+.chatUiOptionSelected {
+  border-color: var(--accent-primary);
+  background: var(--accent-soft);
+}
+
+.chatUiField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.chatUiField input {
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-canvas);
+  color: var(--ink-primary);
+  font: inherit;
+}
+
+.chatUiBars {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chatUiBarRow {
+  display: grid;
+  grid-template-columns: minmax(64px, 120px) 1fr auto;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.chatUiBarTrack {
+  height: 10px;
+  border-radius: 999px;
+  background: var(--surface-elevated);
+  overflow: hidden;
+}
+
+.chatUiBarFill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent-primary);
+}
+
+.chatUiSvg {
+  width: 100%;
+  max-height: 220px;
+  border-radius: 10px;
+  background: var(--surface-canvas);
+  border: 1px solid var(--border-subtle);
+}
+
+.chatUiActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

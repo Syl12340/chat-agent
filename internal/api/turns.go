@@ -379,6 +379,17 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 					case probe.EventToolCallStart:
 						toolStarted = time.Now()
 						events = append(events, startToolView(ev))
+					case probe.EventToolOutputDelta:
+						if last := len(events) - 1; last >= 0 && ev.ToolOutput != nil && ev.ToolOutput.CallID == events[last].ID {
+							event := &events[last]
+							if len(event.Output) < 16<<10 {
+								chunk := ev.ToolOutput.Chunk
+								if ev.ToolOutput.Stream == "stderr" {
+									chunk = "[stderr] " + chunk
+								}
+								event.Output += strings.ToValidUTF8(chunk[:min(len(chunk), (16<<10)-len(event.Output))], "")
+							}
+						}
 					case probe.EventToolResult:
 						if last := len(events) - 1; last >= 0 && events[last].ID == ev.ToolCall.ID {
 							finishToolView(&events[last], ev.Result, time.Since(toolStarted))
@@ -407,6 +418,15 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 						if err := storage.Replace(filepath.Join(s.runtime.Root(), id, "turn-checkpoint.json"), data); err != nil {
 							progressErr = err
 							cancel()
+						}
+					case probe.EventRunState:
+						if ev.RunState != nil {
+							checkpoint := turnRunState{RequestID: root, Checkpoint: *ev.RunState}
+							data, _ := json.Marshal(checkpoint)
+							if err := storage.Replace(filepath.Join(s.runtime.Root(), id, "turn-state.json"), data); err != nil {
+								progressErr = err
+								cancel()
+							}
 						}
 					}
 					if progressErr == nil {

@@ -1,16 +1,18 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import '../styles/tokens.css'
 import '../styles/base.css'
 import '../dsh/input-modality.ts'
-import { AgentPanelsModal } from '../components/AgentPanelsModal.tsx'
+import { AgentPanelsModal, type AgentPanelTab } from '../components/AgentPanelsModal.tsx'
 import { AuthOverlay } from '../components/AuthOverlay.tsx'
 import { ComposerDock } from '../components/ComposerDock.tsx'
 import { LayoutShell } from '../components/LayoutShell.tsx'
 import { MessageTurn } from '../components/MessageTurn.tsx'
-import { SettingsModal } from '../components/SettingsModal.tsx'
+import { PersistentSurfaceCard } from '../components/PresentationView.tsx'
+import { applyThemePreference, readThemePreference, SettingsModal } from '../components/SettingsModal.tsx'
 import modalCss from '../components/Modals.module.css'
 import { chatStore, useChatStore } from '../store/chatStore.ts'
+import type { PresentationEffect } from '../types/events.ts'
 import appCss from './app.module.css'
 
 const SUGGESTIONS = [
@@ -42,16 +44,50 @@ function readRailCollapsed(): boolean {
   }
 }
 
+function compactUsageTokens(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return ''
+  if (value >= 1e6) return `${(value / 1e6).toFixed(1).replace(/\.0$/, '')}M`
+  if (value >= 1e3) return `${(value / 1e3).toFixed(1).replace(/\.0$/, '')}K`
+  return String(value)
+}
+
 function ChatApp() {
   const snap = useChatStore()
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readRailCollapsed)
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [agentPanelsOpen, setAgentPanelsOpen] = useState(false)
+  const [agentPanelsTab, setAgentPanelsTab] = useState<AgentPanelTab>('memory')
   const [followBottom, setFollowBottom] = useState(true)
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const dismissTopLayerRef = useRef<() => boolean>(() => false)
+
+  dismissTopLayerRef.current = () => {
+    if (snap.previewImageUrl) {
+      chatStore.setPreviewImageUrl('')
+      return true
+    }
+    if (snap.artifactDrawer.open) {
+      chatStore.closeArtifactDrawer()
+      return true
+    }
+    if (settingsOpen) {
+      setSettingsOpen(false)
+      return true
+    }
+    if (agentPanelsOpen) {
+      setAgentPanelsOpen(false)
+      return true
+    }
+    if (mobileDrawerOpen) {
+      setMobileDrawerOpen(false)
+      return true
+    }
+    return false
+  }
 
   useEffect(() => {
+    applyThemePreference(readThemePreference())
     if (typeof navigator !== 'undefined' && /ChatAgentAndroid\//.test(navigator.userAgent)) {
       document.body.dataset.nativeInsets = ''
     }
@@ -66,36 +102,20 @@ function ChatApp() {
         void chatStore.selectSession(sid)
       }
     }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && dismissTopLayerRef.current()) {
+        event.preventDefault()
+      }
+    }
     window.addEventListener('online', onOnline)
     window.addEventListener('offline', onOffline)
     document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('chat-native-open-session', onOpenSession)
+    window.addEventListener('keydown', onKeyDown)
 
-    // Register global Android back-gesture dismissal hook
+    // Register global Android back-gesture dismissal hook once
     const win = window as unknown as { chatDismissTopLayer?: () => boolean }
-    win.chatDismissTopLayer = () => {
-      if (snap.previewImageUrl) {
-        chatStore.setPreviewImageUrl('')
-        return true
-      }
-      if (snap.artifactDrawer.open) {
-        chatStore.closeArtifactDrawer()
-        return true
-      }
-      if (settingsOpen) {
-        setSettingsOpen(false)
-        return true
-      }
-      if (agentPanelsOpen) {
-        setAgentPanelsOpen(false)
-        return true
-      }
-      if (mobileDrawerOpen) {
-        setMobileDrawerOpen(false)
-        return true
-      }
-      return false
-    }
+    win.chatDismissTopLayer = () => dismissTopLayerRef.current()
 
     const params = new URLSearchParams(location.hash.startsWith('#') ? location.hash.slice(1) : '')
     const launchToken = params.get('access_token') || ''
@@ -109,16 +129,17 @@ function ChatApp() {
       window.removeEventListener('offline', onOffline)
       document.removeEventListener('visibilitychange', onVisibility)
       window.removeEventListener('chat-native-open-session', onOpenSession)
+      window.removeEventListener('keydown', onKeyDown)
+      delete win.chatDismissTopLayer
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [snap.previewImageUrl, snap.artifactDrawer.open, settingsOpen, agentPanelsOpen, mobileDrawerOpen])
+  }, [])
 
   // Follow latest message smoothly when streaming or updating turns
   useEffect(() => {
     const el = scrollRef.current
     if (!el || !followBottom) return
     el.scrollTop = el.scrollHeight
-  }, [snap.turns, followBottom])
+  }, [snap.turns, snap.surfaces, followBottom])
 
   const currentSession = snap.sessions.find(s => s.id === snap.currentSessionId)
   const chatTitle = currentSession?.title || '新的开始'
@@ -156,6 +177,63 @@ function ChatApp() {
     })
   }
 
+  const handleSurfaceEffect = (effect: PresentationEffect) => {
+    if (effect.type === 'insert_draft' && effect.text) {
+      chatStore.setDraftText(effect.text)
+    } else if (effect.type === 'copy' && effect.text) {
+      handleCopy(effect.text)
+      chatStore.setNotice('已复制到剪贴板。')
+    } else if (effect.type === 'toast' && effect.text) {
+      chatStore.setNotice(effect.text)
+    } else if (effect.type === 'open_https' && effect.url) {
+      chatStore.openUrlInDrawer(effect.url)
+    } else if (effect.type === 'refresh') {
+      void chatStore.refreshHistory()
+      void chatStore.refreshSurfaces()
+    }
+  }
+
+  const usageBadge = useMemo(() => {
+    const turns = snap.history?.turns || []
+    let steps = 0
+    let input = 0
+    let cacheRead = 0
+    let cacheWrite = 0
+    let output = 0
+    let total = 0
+    let decodeMs = 0
+    let latestPrompt = 0
+    let contextWindow = 0
+    for (const t of turns) {
+      const stats = t.stats
+      if (!stats) continue
+      const u = stats.usage || {}
+      steps += stats.steps || 0
+      input += u.input_tokens || 0
+      cacheRead += u.cache_read_tokens || 0
+      cacheWrite += u.cache_write_tokens || 0
+      output += u.output_tokens || 0
+      const billed = (u.input_tokens || 0) + (u.cache_read_tokens || 0) + (u.cache_write_tokens || 0)
+      total += u.total_tokens || billed + (u.output_tokens || 0)
+      decodeMs += stats.decode_ms || 0
+      if (stats.latest_prompt_tokens) latestPrompt = stats.latest_prompt_tokens
+      if (stats.context_window) contextWindow = stats.context_window
+    }
+    if (!steps && !total) return undefined
+    const parts: string[] = [`${steps} 步`]
+    if (total > 0) parts.push(`${compactUsageTokens(total)} tok`)
+    const billed = input + cacheRead + cacheWrite
+    if (billed > 0) parts.push(`缓存 ${Math.round((cacheRead / billed) * 100)}%`)
+    if (decodeMs > 0 && output > 0) {
+      const rate = output / (decodeMs / 1000)
+      parts.push(`${rate >= 10 ? Math.round(rate) : rate.toFixed(1)} tok/s`)
+    }
+    if (latestPrompt > 0 && contextWindow > 0) {
+      parts.push(`上下文 ${Math.min(100, Math.round((latestPrompt / contextWindow) * 100))}%`)
+    }
+    return <span className={appCss.usagePill}>{parts.join(' · ')}</span>
+  }, [snap.history?.turns])
+
   const queuedTurns = (snap.history?.turns || []).filter(t => t.status === 'queued')
   const showQueueBar = Boolean(
     queuedTurns.length ||
@@ -188,7 +266,10 @@ function ChatApp() {
         onNewChat={() => void chatStore.newChat()}
         onResetChat={() => void chatStore.resetCurrentSession()}
         onOpenSettings={() => setSettingsOpen(true)}
-        onOpenAgentPanels={() => setAgentPanelsOpen(true)}
+        onOpenAgentPanels={() => {
+          setAgentPanelsTab('memory')
+          setAgentPanelsOpen(true)
+        }}
         pendingBadgeCount={snap.pendingMemoryCount}
         sidebarCollapsed={sidebarCollapsed}
         onToggleSidebarCollapsed={() => {
@@ -296,7 +377,11 @@ function ChatApp() {
               onPickImages={files => void chatStore.addImageFiles(files)}
               onPickCamera={files => void chatStore.addImageFiles(files)}
               onRemoveDraft={id => chatStore.removeImageDraft(id)}
-              onOpenCourseware={() => setAgentPanelsOpen(true)}
+              onOpenCourseware={() => {
+                setAgentPanelsTab('courseware')
+                setAgentPanelsOpen(true)
+              }}
+              {...(usageBadge ? { usageBadge } : {})}
               onSend={() => {
                 setFollowBottom(true)
                 void chatStore.sendTurn()
@@ -360,15 +445,28 @@ function ChatApp() {
                 onOpenWorkspaceFile={file => void chatStore.openArtifact({ name: file.name, download: file.download_url })}
                 onLookupOperation={(name, opId) => void chatStore.lookupOperationInDrawer(name, opId)}
                 onInspectOutput={(title, content) => chatStore.openTextInDrawer(title, content)}
+                onFillDraft={text => chatStore.setDraftText(text)}
                 getApprovalBinding={chatStore.getApprovalBinding}
               />
             ))}
           </div>
         )}
+        {snap.surfaces.length > 0 && (
+          <section className={appCss.surfacesStack} aria-label="会话固定面板">
+            {snap.surfaces.map(surface => (
+              <PersistentSurfaceCard
+                key={`${surface.id}:${surface.revision}`}
+                item={surface}
+                onDelete={(id, rev) => chatStore.deleteSurface(id, rev)}
+                onEffect={handleSurfaceEffect}
+              />
+            ))}
+          </section>
+        )}
       </LayoutShell>
 
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
-      <AgentPanelsModal open={agentPanelsOpen} onClose={() => setAgentPanelsOpen(false)} />
+      <AgentPanelsModal open={agentPanelsOpen} initialTab={agentPanelsTab} onClose={() => setAgentPanelsOpen(false)} />
 
       {snap.previewImageUrl && (
         <div

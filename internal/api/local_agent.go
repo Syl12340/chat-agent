@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
@@ -14,11 +13,13 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"chat-agent/internal/execplane"
 	"chat-agent/internal/localagent"
 	"chat-agent/internal/probe"
 	"chat-agent/internal/storage"
@@ -66,6 +67,9 @@ type localPending struct {
 	claimedAt    *time.Time
 	canceled     bool
 	cancelReason string
+	streamed     bool
+	output       chan localagent.StreamFrame
+	outputBytes  int
 }
 
 type localDeviceState struct {
@@ -124,6 +128,7 @@ type localQueue struct {
 	operations map[string]localOperationView
 	tasks      map[string]localagent.Task
 	canceled   map[string]bool
+	streams    map[string]chan struct{}
 	statePath  string
 }
 
@@ -136,6 +141,7 @@ func newLocalQueue(paths ...string) *localQueue {
 		operations: map[string]localOperationView{},
 		tasks:      map[string]localagent.Task{},
 		canceled:   map[string]bool{},
+		streams:    map[string]chan struct{}{},
 	}
 	if len(paths) > 0 && paths[0] != "" {
 		q.statePath = paths[0]
@@ -199,9 +205,9 @@ func newLocalQueue(paths ...string) *localQueue {
 	return q
 }
 
-func (q *localQueue) saveLocked() {
+func (q *localQueue) saveLocked() error {
 	if q.statePath == "" {
-		return
+		return nil
 	}
 	items := make([]localOperationView, 0, len(q.operations))
 	for _, item := range q.operations {
@@ -223,11 +229,14 @@ func (q *localQueue) saveLocked() {
 			receipts = append(receipts, receipt)
 		}
 	}
-	if raw, err := json.Marshal(localQueueState{Version: 3, Operations: items, Tasks: tasks, Receipts: receipts}); err == nil {
-		if err := storage.Replace(q.statePath, raw); err != nil {
-			log.Printf("local agent operation state could not be saved")
-		}
+	raw, err := json.Marshal(localQueueState{Version: 3, Operations: items, Tasks: tasks, Receipts: receipts})
+	if err == nil {
+		err = storage.Replace(q.statePath, raw)
 	}
+	if err != nil {
+		log.Printf("local agent operation state could not be saved")
+	}
+	return err
 }
 
 const (
@@ -269,7 +278,7 @@ func (q *localQueue) pruneExpiredLocked(now time.Time) {
 }
 
 func (q *localQueue) enqueue(task localagent.Task, device string, ttl time.Duration) *localPending {
-	item := &localPending{task: task, device: device, waiting: make(chan localagent.Receipt, 1), expiresAt: time.Now().Add(ttl)}
+	item := &localPending{task: task, device: device, waiting: make(chan localagent.Receipt, 1), output: make(chan localagent.StreamFrame, 64), expiresAt: time.Now().Add(ttl)}
 	q.mu.Lock()
 	q.pending[device] = append(q.pending[device], item)
 	target := task.Path
@@ -280,15 +289,35 @@ func (q *localQueue) enqueue(task localagent.Task, device string, ttl time.Durat
 	q.operations[task.OperationID] = localOperationView{OperationID: task.OperationID, DeviceID: device, RequestSHA: localTaskDigest(task), Kind: task.Kind, Target: target, Status: "queued", CreatedAt: now, RetainUntil: now.Add(localOperationRetention)}
 	q.tasks[task.OperationID] = task
 	q.saveLocked()
+	q.wakeStreamLocked(device)
 	q.mu.Unlock()
 	return item
 }
 
 func (q *localQueue) claim(device string, capabilities, actions []string) *localagent.Task {
+	task, _ := q.claimTask(device, capabilities, actions, false)
+	return task
+}
+
+func (q *localQueue) claimTask(device string, capabilities, actions []string, stream bool) (*localagent.Task, string) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	now := time.Now()
+	if !stream && q.streams[device] != nil {
+		return nil, ""
+	}
 	q.devices[device] = localDeviceState{DeviceID: device, Configured: true, Online: true, LastSeen: now.UTC(), Capabilities: append([]string(nil), capabilities...), Actions: append([]string(nil), actions...)}
+	if stream {
+		for _, item := range q.inflight {
+			if item.device == device {
+				if !item.streamed {
+					return nil, ""
+				}
+				task := item.task
+				return &task, item.cancelReason
+			}
+		}
+	}
 	queued := q.pending[device]
 	for len(queued) > 0 {
 		item := queued[0]
@@ -305,23 +334,29 @@ func (q *localQueue) claim(device string, capabilities, actions []string) *local
 		}
 		q.pending[device] = queued
 		q.inflight[item.task.OperationID] = item
+		item.streamed = stream
 		claimed := now.UTC()
 		item.claimedAt = &claimed
 		view := q.operations[item.task.OperationID]
+		previous := view
 		view.Status, view.ClaimedAt = "running", &claimed
 		q.operations[item.task.OperationID] = view
-		q.saveLocked()
+		if err := q.saveLocked(); err != nil {
+			delete(q.inflight, item.task.OperationID)
+			q.operations[item.task.OperationID] = previous
+			item.claimedAt = nil
+			q.pending[device] = append([]*localPending{item}, queued...)
+			return nil, ""
+		}
 		task := item.task
-		return &task
+		return &task, ""
 	}
 	q.pending[device] = queued
-	return nil
+	return nil, ""
 }
 
 func localTaskDigest(task localagent.Task) string {
-	raw, _ := json.Marshal(task)
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
+	return localagent.TaskDigest(task)
 }
 
 func localOperationFiles(receipt localagent.Receipt) []localOperationFile {
@@ -366,9 +401,10 @@ func (q *localQueue) complete(device string, receipt localagent.Receipt) (*local
 	q.mu.Lock()
 	item, ok := q.inflight[receipt.OperationID]
 	if !ok {
-		if prior, found := q.receipts[receipt.OperationID]; found && reflect.DeepEqual(prior, receipt) {
+		if prior, found := q.receipts[receipt.OperationID]; found && q.operations[receipt.OperationID].DeviceID == device && reflect.DeepEqual(prior, receipt) {
+			err := q.saveLocked()
 			q.mu.Unlock()
-			return nil, false, nil
+			return nil, false, err
 		}
 		view, found := q.operations[receipt.OperationID]
 		storedTask, taskStored := q.tasks[receipt.OperationID]
@@ -389,9 +425,9 @@ func (q *localQueue) complete(device string, receipt localagent.Receipt) (*local
 				}
 				view.CompletedAt = &completed
 				q.operations[receipt.OperationID] = view
-				q.saveLocked()
+				err := q.saveLocked()
 				q.mu.Unlock()
-				return nil, false, nil
+				return nil, false, err
 			}
 		}
 		q.mu.Unlock()
@@ -431,12 +467,13 @@ func (q *localQueue) complete(device string, receipt localagent.Receipt) (*local
 		delete(q.receipts, q.order[0])
 		q.order = q.order[1:]
 	}
-	q.saveLocked()
+	saveErr := q.saveLocked()
+	q.wakeStreamLocked(device)
 	q.mu.Unlock()
 	if ok {
 		item.waiting <- receipt
 	}
-	return item, true, nil
+	return item, true, saveErr
 }
 
 // cancel removes a queued task immediately, but a running task only enters
@@ -474,6 +511,7 @@ func (q *localQueue) cancel(operationID string, reason string) bool {
 		}
 		q.operations[operationID] = view
 		q.saveLocked()
+		q.wakeStreamLocked(found.device)
 	}
 	q.mu.Unlock()
 	if found != nil && queuedCancellation {
@@ -526,7 +564,11 @@ func (q *localQueue) artifactUploadAllowed(operationID, device string) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	item := q.inflight[operationID]
-	return item != nil && item.device == device && !q.canceled[operationID]
+	if item != nil {
+		return item.device == device && !q.canceled[operationID]
+	}
+	view := q.operations[operationID]
+	return view.DeviceID == device && view.Status == "interrupted" && view.ClaimedAt != nil
 }
 
 func (q *localQueue) artifact(operationID, digest string) (localagent.Artifact, bool) {
@@ -593,11 +635,11 @@ func (s *Server) localAgentTools(scope localTaskScope) []probe.Tool {
 		Timeout: s.localAgentWait() + 5*time.Second,
 		Usage: "when the user mentions a file, folder or program on their own computer — 我的电脑, 本机, 桌面, 本地, \"on my machine\" — try this before answering that you have no access, because a paired machine may be online. " +
 			"A refusal here is a fact (the endpoint was off); guessing that no channel exists is not. If the call times out, say the endpoint is not running.",
-		Description: "Read, list or search files in the workspace of a paired computer. Paths are relative to that workspace; anything escaping it is refused.",
+		Description: "Read, list or search files in a paired workspace. Paths are workspace-relative. Use batch_inspect for several read-only inspections when the endpoint advertises it.",
 		Parameters: json.RawMessage(`{"type":"object","properties":{` +
-			`"kind":{"type":"string","enum":["list","read","search"],"description":"what to do"},` +
+			`"kind":{"type":"string","enum":["list","read","search","batch_inspect"],"description":"what to do"},` +
 			`"path":{"type":"string","description":"workspace-relative path for list or read"},` +
-			`"query":{"type":"string","description":"substring for search"}` +
+			`"query":{"type":"string","description":"substring for search"},"inspection":` + execplane.InspectionSchema +
 			`},"required":["kind"],"additionalProperties":false}`),
 		Present: func(raw json.RawMessage) (string, string) {
 			var v struct{ Path, Query string }
@@ -703,14 +745,27 @@ func (s *Server) localAgentWait() time.Duration {
 
 func (s *Server) runLocalTask(ctx context.Context, raw json.RawMessage, scope localTaskScope) (probe.ToolResult, error) {
 	var input struct {
-		Kind  string `json:"kind"`
-		Path  string `json:"path"`
-		Query string `json:"query"`
+		Kind       string                 `json:"kind"`
+		Path       string                 `json:"path"`
+		Query      string                 `json:"query"`
+		Inspection []execplane.Inspection `json:"inspection"`
 	}
 	if json.Unmarshal(raw, &input) != nil {
 		return probe.ToolResult{}, errors.New("invalid request")
 	}
-	return s.dispatchLocalTask(ctx, scope.bind(localagent.Task{Kind: input.Kind, Path: input.Path, Query: input.Query}))
+	if input.Kind == "batch_inspect" {
+		if err := execplane.ValidateInspection(input.Inspection); err != nil {
+			return probe.ToolResult{}, err
+		}
+		device := s.localAgentDevice()
+		s.localQueue.mu.Lock()
+		supported := slices.Contains(s.localQueue.devices[device].Capabilities, "batch_inspect")
+		s.localQueue.mu.Unlock()
+		if !supported {
+			return probe.ToolResult{}, errors.New("endpoint does not advertise batch_inspect; use individual read-only calls")
+		}
+	}
+	return s.dispatchLocalTask(ctx, scope.bind(localagent.Task{Kind: input.Kind, Path: input.Path, Query: input.Query, Inspection: input.Inspection}))
 }
 
 func (s *Server) runLocalWrite(ctx context.Context, raw json.RawMessage, scope localTaskScope) (probe.ToolResult, error) {
@@ -782,28 +837,101 @@ func (s *Server) runLocalJobStatus(raw json.RawMessage, scope localTaskScope) (p
 	return encoded(view)
 }
 
-func (s *Server) dispatchLocalTask(ctx context.Context, task localagent.Task) (probe.ToolResult, error) {
+func (s *Server) localAgentDevice() string {
 	device := s.config.LocalAgent.DefaultDevice
-	if device == "" {
-		for id := range s.config.LocalAgent.Devices {
+	if device != "" {
+		return device
+	}
+	for id := range s.config.LocalAgent.Devices {
+		if device == "" || id < device {
 			device = id
-			break
 		}
 	}
+	return device
+}
+
+func (s *Server) dispatchLocalTask(ctx context.Context, task localagent.Task) (probe.ToolResult, error) {
+	device := s.localAgentDevice()
 	operationID, err := newOperationID()
 	if err != nil {
 		return probe.ToolResult{}, err
 	}
 	task.Protocol, task.OperationID = localagent.Protocol, operationID
+	raw, err := json.Marshal(task)
+	if err != nil {
+		return probe.ToolResult{}, err
+	}
+	profile := "read-only"
+	if task.Kind == "exec" || task.Kind == "write" {
+		profile = "workspace-write"
+	}
+	req := execplane.ExecRequest{OperationID: operationID, RequestSHA256: localTaskDigest(task),
+		SessionID: task.SessionID, RoleID: task.RoleID, ToolName: task.Kind, ArgsJSON: raw,
+		Profile: profile, TimeoutSec: int(s.localAgentWait() / time.Second)}
+	target, err := (execplane.ToolRouter{LocalDevice: execplane.LocalTarget{
+		DeviceID: device,
+		Dispatch: func(ctx context.Context, request execplane.ExecRequest, emit func(execplane.ExecEvent)) error {
+			return s.executeLocalRequest(ctx, device, request, emit)
+		},
+	}}).Resolve(execplane.TargetLocalDevice)
+	if err != nil {
+		return probe.ToolResult{}, err
+	}
+	var receipt localagent.Receipt
+	err = target.ExecuteStream(ctx, req, func(event execplane.ExecEvent) {
+		switch event.Type {
+		case "done":
+			_ = json.Unmarshal(event.ResultJSON, &receipt)
+		case "stdout_delta":
+			probe.EmitToolOutput(ctx, operationID, "stdout", event.Chunk)
+		case "stderr_delta":
+			probe.EmitToolOutput(ctx, operationID, "stderr", event.Chunk)
+		}
+	})
+	if err != nil {
+		return probe.ToolResult{}, err
+	}
+	if receipt.OperationID != operationID {
+		return probe.ToolResult{}, errors.New("missing local execution receipt")
+	}
+	return localReceiptResult(receipt)
+}
+
+func (s *Server) executeLocalRequest(ctx context.Context, device string, request execplane.ExecRequest, emit func(execplane.ExecEvent)) error {
+	var task localagent.Task
+	if json.Unmarshal(request.ArgsJSON, &task) != nil || task.OperationID != request.OperationID ||
+		task.SessionID != request.SessionID || task.RoleID != request.RoleID || task.Kind != request.ToolName ||
+		localTaskDigest(task) != request.RequestSHA256 {
+		return errors.New("local execution request scope or digest mismatch")
+	}
+	operationID := task.OperationID
+	probe.MarkRemoteExecution(ctx, operationID)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	item := s.localQueue.enqueue(task, device, s.localAgentWait()+10*time.Second)
 	defer s.localQueue.cancel(operationID, "caller stopped waiting")
-	select {
-	case receipt := <-item.waiting:
-		return localReceiptResult(receipt)
-	case <-ctx.Done():
-		return probe.ToolResult{}, errors.New("the local endpoint did not answer in time; it may be offline")
-	case <-time.After(s.localAgentWait()):
-		return probe.ToolResult{}, fmt.Errorf("the local endpoint %q did not claim the task within %s; it may be offline", device, s.localAgentWait())
+	timer := time.NewTimer(s.localAgentWait())
+	defer timer.Stop()
+	for {
+		select {
+		case delta := <-item.output:
+			emit(execplane.ExecEvent{Type: delta.Stream + "_delta", Chunk: delta.Chunk})
+		case receipt := <-item.waiting:
+			for len(item.output) != 0 {
+				delta := <-item.output
+				emit(execplane.ExecEvent{Type: delta.Stream + "_delta", Chunk: delta.Chunk})
+			}
+			raw, err := json.Marshal(receipt)
+			if err == nil {
+				emit(execplane.ExecEvent{Type: "done", ResultJSON: raw})
+			}
+			return err
+		case <-ctx.Done():
+			return errors.New("the local endpoint stopped responding; query the original operation before retrying")
+		case <-timer.C:
+			return fmt.Errorf("no receipt from endpoint %q within %s; query operation %s before retrying", device, s.localAgentWait(), operationID)
+		}
 	}
 }
 
@@ -966,9 +1094,13 @@ func (s *Server) localAgentComplete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "receipt operation id does not match the path"})
 		return
 	}
-	if _, _, err := s.localQueue.complete(device, receipt); err != nil {
+	item, _, err := s.localQueue.complete(device, receipt)
+	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
+	}
+	if item == nil {
+		s.resumeReconciledRemote(receipt.OperationID)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

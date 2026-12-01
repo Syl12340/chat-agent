@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"chat-agent/internal/execplane"
 	"chat-agent/internal/pluginapi"
 	"chat-agent/internal/probe"
 	"chat-agent/internal/storage"
@@ -168,7 +169,7 @@ func (p *Plugin) Manifest() pluginapi.Manifest {
 	// Two hand-written lists describe the same set: this manifest and the Tool values
 	// below. A tool added to one and not the other is invisible to the model or
 	// promised without existing, so WorkspaceTools() in the tests checks they agree.
-	tools := []string{"workspace_list", "workspace_read", "workspace_search", "workspace_env", "workspace_write", "workspace_share"}
+	tools := []string{"workspace_list", "workspace_read", "workspace_search", "workspace_batch_inspect", "workspace_env", "workspace_write", "workspace_share"}
 	if len(p.actions) > 0 && canExecute() {
 		tools = append(tools, "workspace_exec")
 	}
@@ -222,6 +223,8 @@ func (p *Plugin) Register(registry *pluginapi.Registry) error {
 		{Name: "workspace_list", Description: "List the approved server workspace. Use path . for its root.", Parameters: json.RawMessage(path), Handler: p.list},
 		{Name: "workspace_read", Description: "Read a UTF-8 text file in the approved workspace. If truncated, call workspace_read with the JSON object after next_read. The sha256 covers the full file and is accepted by workspace_write.", Parameters: json.RawMessage(read), Handler: p.read},
 		{Name: "workspace_search", Description: "Find literal text in small files in the approved server workspace.", Parameters: json.RawMessage(search), Handler: p.search},
+		{Name: "workspace_batch_inspect", Kind: "read", Description: "List, search and read line ranges in one bounded call to the server workspace.",
+			Parameters: json.RawMessage(`{"type":"object","properties":{"inspection":` + execplane.InspectionSchema + `},"required":["inspection"],"additionalProperties":false}`), Handler: p.batchInspect},
 		{Name: "workspace_env", Kind: "read", Description: "Report what this machine can actually run: operating system, shell, which programs exist, working directory, network policy and confinement status. Call it before writing shell commands, and trust missing_programs over assumptions.", Usage: "call once at the start of a task that needs shell work; re-read it after a deploy or when a command fails because a program is missing.", Parameters: json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`), Handler: p.environment},
 		{Name: "workspace_write", Kind: "edit", Description: "Create or replace one bounded UTF-8 file in the approved workspace. The expected SHA-256 prevents overwriting a file that changed since it was read.", Usage: "read an existing file first and pass its exact SHA-256; use expected_sha256=missing only for a new path. Write only what the user requested and verify important changes by reading them back.", Parameters: json.RawMessage(`{"type":"object","properties":{"workspace":{"type":"string","enum":["server"]},"path":{"type":"string","maxLength":256},"content":{"type":"string","maxLength":262144},"expected_sha256":{"type":"string","maxLength":64}},"required":["workspace","path","content","expected_sha256"],"additionalProperties":false}`), Risk: string(probe.RiskHigh), Handler: p.write},
 		{Name: "workspace_share", Kind: "read", Description: "Offer one regular file from the approved workspace to the user as an authenticated, same-session download. The receipt includes the exact size and SHA-256; never expose an absolute host path.", Usage: "use after creating or locating the exact file the user asked to receive; share the file itself instead of pasting binary data or a host path.", Parameters: json.RawMessage(path), Handler: p.share},
@@ -264,7 +267,7 @@ func (p *Plugin) Register(registry *pluginapi.Registry) error {
 			Parameters: json.RawMessage(shell),
 			Kind:       "execute", Risk: string(probe.RiskHigh), Timeout: 15 * time.Second,
 			ApprovalWhen: p.shellApproval,
-			Handler:      p.shell,
+			Handler:      p.executeShellTarget,
 		})
 	}
 	if p.web != nil && p.web.FetchEnabled() {
@@ -337,19 +340,33 @@ func (p *Plugin) list(ctx context.Context, raw json.RawMessage) (pluginapi.Resul
 	if err != nil {
 		return pluginapi.Result{}, err
 	}
+	if err := ctx.Err(); err != nil {
+		return pluginapi.Result{}, err
+	}
+	names, err := p.listPath(path)
+	if err != nil {
+		return pluginapi.Result{}, err
+	}
+	return encoded(map[string]any{"entries": names, "limit": 100})
+}
+
+func (p *Plugin) listPath(path string) ([]string, error) {
+	if !allowedPath(path) {
+		return nil, errors.New("invalid workspace path")
+	}
 	root, err := p.root.OpenRoot(path)
 	if err != nil {
-		return pluginapi.Result{}, errors.New("workspace directory unavailable")
+		return nil, errors.New("workspace directory unavailable")
 	}
 	defer root.Close()
 	f, err := root.Open(".")
 	if err != nil {
-		return pluginapi.Result{}, errors.New("workspace directory unavailable")
+		return nil, errors.New("workspace directory unavailable")
 	}
 	defer f.Close()
 	items, err := f.ReadDir(100)
 	if err != nil && !errors.Is(err, io.EOF) {
-		return pluginapi.Result{}, errors.New("workspace directory unavailable")
+		return nil, errors.New("workspace directory unavailable")
 	}
 	names := []string{}
 	for _, entry := range items {
@@ -362,10 +379,7 @@ func (p *Plugin) list(ctx context.Context, raw json.RawMessage) (pluginapi.Resul
 		}
 		names = append(names, name)
 	}
-	if err := ctx.Err(); err != nil {
-		return pluginapi.Result{}, err
-	}
-	return encoded(map[string]any{"entries": names, "limit": 100})
+	return names, nil
 }
 
 func (p *Plugin) text(path string) (string, error) {
@@ -581,6 +595,14 @@ func (p *Plugin) search(ctx context.Context, raw json.RawMessage) (pluginapi.Res
 	if json.Unmarshal(raw, &args) != nil || args.Workspace != "server" || strings.TrimSpace(args.Query) == "" || len(args.Query) > 512 {
 		return pluginapi.Result{}, errors.New("invalid search query")
 	}
+	paths, err := p.searchText(ctx, args.Query)
+	if err != nil {
+		return pluginapi.Result{}, err
+	}
+	return encoded(map[string]any{"matches": paths, "scan_limit": 200})
+}
+
+func (p *Plugin) searchText(ctx context.Context, query string) ([]string, error) {
 	paths := []string{}
 	visited := 0
 	err := fs.WalkDir(p.root.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
@@ -608,16 +630,47 @@ func (p *Plugin) search(ctx context.Context, raw json.RawMessage) (pluginapi.Res
 		}
 		if entry.Type().IsRegular() {
 			content, err := p.text(path)
-			if err == nil && strings.Contains(content, args.Query) {
+			if err == nil && strings.Contains(content, query) {
 				paths = append(paths, path)
 			}
 		}
 		return nil
 	})
 	if err != nil {
+		return nil, err
+	}
+	return paths, nil
+}
+
+type serverInspection struct {
+	p   *Plugin
+	ctx context.Context
+}
+
+func (s serverInspection) List(path string) ([]string, error) { return s.p.listPath(path) }
+
+func (s serverInspection) Search(query string) ([]string, error) { return s.p.searchText(s.ctx, query) }
+
+func (s serverInspection) Read(path string) (string, error) {
+	if !allowedPath(path) {
+		return "", errors.New("invalid workspace path")
+	}
+	data, err := s.p.readWhole(path)
+	return string(data), err
+}
+
+func (p *Plugin) batchInspect(ctx context.Context, raw json.RawMessage) (pluginapi.Result, error) {
+	var request struct {
+		Inspection []execplane.Inspection `json:"inspection"`
+	}
+	if json.Unmarshal(raw, &request) != nil {
+		return pluginapi.Result{}, errors.New("invalid batch_inspect request")
+	}
+	results, err := execplane.Inspect(ctx, serverInspection{p: p, ctx: ctx}, request.Inspection)
+	if err != nil {
 		return pluginapi.Result{}, err
 	}
-	return encoded(map[string]any{"matches": paths, "scan_limit": 200})
+	return encoded(results)
 }
 
 // share issues a content-bound URL rather than copying bytes into the model

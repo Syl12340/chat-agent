@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -69,7 +70,25 @@ func run() error {
 	if err := carrier.Validate(); err != nil {
 		return err
 	}
-	ctx := context.Background()
+	ctx, stopAgent := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stopAgent()
+	// Only old servers without an upgrade endpoint select the legacy loop.
+	for ctx.Err() == nil {
+		err := carrier.RunStream(ctx, executor)
+		if errors.Is(err, localagent.ErrStreamUnsupported) {
+			break
+		}
+		if ctx.Err() == nil {
+			fmt.Fprintln(os.Stderr, err)
+			select {
+			case <-ctx.Done():
+			case <-time.After(3 * time.Second):
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
 	for {
 		task, err := carrier.Claim(ctx)
 		if err != nil {

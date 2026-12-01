@@ -15,8 +15,8 @@ import (
 	"mime"
 	"net/http"
 	"sort"
-	"time"
 	"strings"
+	"time"
 )
 
 // ModelRequest is a prepared step snapshot. No credentials or execution
@@ -33,7 +33,7 @@ type ModelRequest struct {
 	// ResponseFormat is passed through untouched when set.
 	ResponseFormat json.RawMessage `json:"response_format,omitempty"`
 	HistoryFloor   int             `json:"history_floor"`
-	HostStep        StepContext  `json:"host_step"`
+	HostStep       StepContext     `json:"host_step"`
 }
 
 type ModelProvider interface {
@@ -95,7 +95,7 @@ func (a *Agent) stream(ctx context.Context, step int, assembly PromptAssembly, e
 	}
 	request := ModelRequest{Model: a.config.Model, System: system,
 		Messages: modelVisibleMessages(messages), Tools: assembly.Tools.Schemas(), Thinking: a.config.Thinking, ReasoningEffort: a.config.ReasoningEffort,
-		ResponseFormat: a.config.ResponseFormat,
+		ResponseFormat:  a.config.ResponseFormat,
 		MaxOutputTokens: a.config.MaxOutputTokens, TokenParameter: a.config.TokenParameter, HistoryFloor: assembly.HistoryFloor, HostStep: assembly.Step}
 	if a.config.Recorder != nil {
 		if err := a.config.Recorder.ModelRequested(ctx, step, request); err != nil {
@@ -120,7 +120,7 @@ func (a *Agent) stream(ctx context.Context, step int, assembly PromptAssembly, e
 	if a.config.Demo {
 		response, runErr = a.demoStream(ctx, assembly.Tools, recordingEmit)
 	} else {
-		response, runErr = a.provider.Stream(ctx, request, recordingEmit)
+		response, runErr = a.streamModelStep(ctx, step, request, recordingEmit)
 	}
 	if a.config.Recorder != nil {
 		recorded := response
@@ -147,7 +147,6 @@ func (a *Agent) stream(ctx context.Context, step int, assembly PromptAssembly, e
 	}
 	return response, runErr
 }
-
 
 // interruptedPrefixNote describes the newest interrupted answer, or returns empty.
 //

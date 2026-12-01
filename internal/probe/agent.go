@@ -56,6 +56,8 @@ type Config struct {
 	Approvals                     *ApprovalStore
 	InteractiveApproval           bool
 	Provider                      ModelProvider
+	ModelRetries                  int
+	FallbackModel                 string
 	ContextBytes, KeepRecentTurns int
 	HistoryFloor                  int
 	Thinking, ReasoningEffort     string
@@ -192,7 +194,9 @@ const (
 	EventTextDelta       EventType = "text_delta"
 	EventToolCallStart   EventType = "tool_start"
 	EventToolResult      EventType = "tool_result"
+	EventToolOutputDelta EventType = "tool_output_delta"
 	EventCheckpoint      EventType = "checkpoint"
+	EventRunState        EventType = "run_state"
 	EventDone            EventType = "done"
 	EventError           EventType = "error"
 	EventCompactionStart EventType = "compaction_start"
@@ -219,11 +223,13 @@ type ToolResult struct {
 	outputRef string
 }
 type Event struct {
-	Type     EventType
-	Text     string
-	ToolCall *ToolCall
-	ToolView *ToolView
-	Result   *ToolResult
+	Type       EventType
+	Text       string
+	ToolCall   *ToolCall
+	ToolView   *ToolView
+	Result     *ToolResult
+	ToolOutput *ToolOutputDelta
+	RunState   *Checkpoint
 	// Usage carries what one model call cost, reported once that call ends. It rides
 	// the event stream rather than the reply so a caller can show cost before the
 	// turn is finished, and so a mid-turn failure still accounts for what was spent.
@@ -400,6 +406,14 @@ func New(c Config, sess *Session) (*Agent, error) {
 		}}}, tools...)
 	}
 	a := &Agent{config: c, session: sess, taskPlan: c.ResumePlan}
+	if c.UtilityModel != "" && !c.Demo && !c.Proactive {
+		for _, tool := range tools {
+			if tool.Name == "local_workspace" || tool.Name == "workspace_batch_inspect" {
+				tools = append(append([]Tool(nil), tools...), a.investigationTool())
+				break
+			}
+		}
+	}
 	if c.Recorder != nil {
 		tools = append(append([]Tool(nil), tools...), a.taskPlanTool())
 	}
@@ -473,6 +487,10 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 			emit(e)
 		}
 	}
+	state := func(value Checkpoint) {
+		value.HistoryIndex = len(a.session.Messages())
+		send(Event{Type: EventRunState, RunState: &value})
+	}
 	defer func() {
 		if ctx.Err() != nil {
 			runErr = errors.Join(context.Cause(ctx), runErr)
@@ -480,6 +498,7 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 		if runErr != nil {
 			send(Event{Type: EventError, Error: runErr})
 		} else {
+			state(Checkpoint{State: CheckpointSettled})
 			send(Event{Type: EventDone})
 		}
 	}()
@@ -520,13 +539,14 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 	if err := a.session.append(inputs...); err != nil {
 		return err
 	}
-	toolCtx := WithToolInputs(ctx, inputs)
+	toolCtx := context.WithValue(WithToolInputs(ctx, inputs), toolOutputSinkKey{}, send)
 	if a.config.ContextBytes > 0 {
 		// Size the same message projection a provider receives. Display-only
 		// final reasoning remains in the journal but must not force an early
 		// summary when it is not sent back to the model.
 		data, _ := json.Marshal(modelVisibleMessages(a.session.ContextMessagesFrom(a.config.HistoryFloor)))
 		if len(data) > a.config.ContextBytes {
+			state(Checkpoint{State: CheckpointCompact})
 			send(Event{Type: EventCompactionStart})
 			changed, err := a.compactLocked(ctx)
 			if err != nil {
@@ -560,6 +580,7 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 		if err != nil {
 			return err
 		}
+		state(Checkpoint{State: CheckpointPlanning, Step: turn})
 		response, err := a.stream(ctx, turn, assembly, send)
 		if err != nil {
 			// Keep what was already delivered. A stopped answer is still an answer the
@@ -621,9 +642,21 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 				var recordErr error
 				var notifyApproval func(ToolResult)
 				if a.config.InteractiveApproval {
-					notifyApproval = func(pending ToolResult) { send(Event{Type: EventToolResult, ToolCall: &call, Result: &pending}) }
+					notifyApproval = func(pending ToolResult) {
+						if pending.Decision != nil && pending.Decision.Approval != nil {
+							approval := pending.Decision.Approval
+							state(Checkpoint{State: CheckpointApproval, Step: turn, CallID: call.ID,
+								PendingApprovalID: approval.ID, ArgumentDigest: approval.Digest})
+						}
+						send(Event{Type: EventToolResult, ToolCall: &call, Result: &pending})
+					}
 				}
 				callCtx := context.WithValue(toolCtx, externalContentKey{}, externalInput)
+				callCtx = context.WithValue(callCtx, admittedForInvestigation{}, assembly.Tools)
+				callCtx = context.WithValue(callCtx, checkpointSinkKey{}, func(point Checkpoint) {
+					point.Step = turn
+					state(point)
+				})
 				result, recordErr = a.executor.execute(callCtx, assembly.Tools, call, a.config.Recorder, turn, notifyApproval)
 				if recordErr != nil {
 					results = append(results, result)

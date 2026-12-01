@@ -5,14 +5,21 @@
 // operator allow-list. The package never invokes a shell or privilege broker.
 package localagent
 
-import "time"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"time"
+
+	"chat-agent/internal/execplane"
+)
 
 const Protocol = "ca.local-agent.v1"
 
 // Kinds lists the task kinds the executor accepts. It is exported so the error a
 // caller gets for an unknown kind can name the alternatives instead of only
 // saying that something was unsupported.
-var Kinds = []string{"list", "read", "search", "share", "write", "exec"}
+var Kinds = []string{"list", "read", "search", "share", "write", "exec", "batch_inspect"}
 
 type Task struct {
 	Protocol    string `json:"protocol"`
@@ -32,8 +39,9 @@ type Task struct {
 	Content string `json:"content,omitempty"`
 	// ExpectedSHA256 is either the current lowercase SHA-256 or "missing".
 	// Requiring it makes every write an explicit compare-and-swap operation.
-	ExpectedSHA256 string   `json:"expected_sha256,omitempty"`
-	Artifacts      []string `json:"artifacts,omitempty"`
+	ExpectedSHA256 string                 `json:"expected_sha256,omitempty"`
+	Artifacts      []string               `json:"artifacts,omitempty"`
+	Inspection     []execplane.Inspection `json:"inspection,omitempty"`
 }
 
 type Artifact struct {
@@ -42,6 +50,12 @@ type Artifact struct {
 	MediaType string `json:"media_type"`
 	Bytes     int64  `json:"bytes"`
 	SHA256    string `json:"sha256"`
+}
+
+func TaskDigest(task Task) string {
+	raw, _ := json.Marshal(task)
+	digest := sha256.Sum256(raw)
+	return hex.EncodeToString(digest[:])
 }
 
 type Receipt struct {

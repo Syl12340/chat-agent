@@ -219,15 +219,55 @@ export interface TaskContract {
   }>
 }
 
+export interface PresentationEffect {
+  type: 'insert_draft' | 'copy' | 'toast' | 'open_https' | 'refresh' | 'replace_view' | 'patch_view' | string
+  text?: string
+  url?: string
+  view?: PresentationView
+  patch?: { revision?: number; root?: PresentationNode }
+  operation_id?: string
+}
+
+export interface PresentationAction {
+  id: string
+  label: string
+  expected_revision?: number
+  effect: PresentationEffect
+}
+
+export interface PresentationNode {
+  type: 'stack' | 'row' | 'text' | 'callout' | 'empty_state' | 'metric' | 'progress' | 'table' | 'actions' | string
+  id?: string
+  text?: string
+  label?: string
+  value?: string
+  unit?: string
+  tone?: 'muted' | 'info' | 'success' | 'warning' | 'danger' | string
+  progress?: number
+  headers?: string[]
+  rows?: string[][]
+  children?: PresentationNode[]
+  actions?: PresentationAction[]
+}
+
+export interface PresentationView {
+  protocol?: string
+  version?: number
+  surface?: 'tool_card' | 'panel' | 'strip' | string
+  id?: string
+  revision?: number
+  operation_id?: string
+  title?: string
+  root?: PresentationNode
+  fallback?: string
+}
+
 export interface PersistentSurfaceItem {
   id: string
   revision: number
   created_at: string
-  view: {
-    title?: string
-    surface?: string
-    [key: string]: unknown
-  }
+  updated_at?: string
+  view: PresentationView
 }
 
 export interface ProbeSSEEventMap {

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -20,6 +21,9 @@ type Carrier struct {
 	Token   string
 	Client  *http.Client
 	Actions []string
+
+	streamMu sync.Mutex
+	active   *streamJob
 }
 
 func (c *Carrier) Validate() error {
@@ -51,7 +55,7 @@ func isLoopbackHost(host string) bool {
 }
 
 func (c *Carrier) Claim(ctx context.Context) (*Task, error) {
-	request := map[string]any{"protocol": Protocol, "device_id": c.Device, "capabilities": []string{"list", "read", "search", "share", "write", "exec", "artifact-metadata", "cancel-poll"}, "actions": c.Actions}
+	request := map[string]any{"protocol": Protocol, "device_id": c.Device, "capabilities": c.capabilities(), "actions": c.Actions}
 	var task Task
 	status, err := c.call(ctx, http.MethodPost, "/api/local-agent/v1/tasks/claim", request, &task)
 	if status == http.StatusNoContent {

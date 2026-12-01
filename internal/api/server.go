@@ -600,6 +600,7 @@ func (s *Server) Handler() http.Handler {
 	// operator access token, so these two sit in the same mux but not behind the
 	// admin check.
 	mux.HandleFunc("POST /api/local-agent/v1/tasks/claim", s.localAgentClaim)
+	mux.HandleFunc("GET /api/local-agent/v1/stream", s.localAgentStream)
 	mux.HandleFunc("POST /api/local-agent/v1/tasks/{operation}/complete", s.localAgentComplete)
 	mux.HandleFunc("GET /api/local-agent/v1/tasks/{operation}/cancel", s.localAgentCancelState)
 	mux.HandleFunc("POST /api/local-agent/v1/tasks/{operation}/artifacts/{sha}", s.uploadLocalArtifact)
@@ -695,7 +696,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 // version is the service version reported by /api/status.
-const version = "0.7.92"
+const version = "0.7.94"
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	model := s.config.Agent.Model
@@ -1029,6 +1030,8 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request) {
 			toolStarted = time.Now()
 			toolEvent = startToolView(ev)
 			send("tool_start", toolEvent)
+		case probe.EventToolOutputDelta:
+			send("tool_output_delta", ev.ToolOutput)
 		case probe.EventToolResult:
 			finishToolView(&toolEvent, ev.Result, time.Since(toolStarted))
 			payload := map[string]any{"id": toolEvent.ID, "name": toolEvent.Name, "arguments": toolEvent.Arguments, "output": toolEvent.Output, "error": toolEvent.Error, "code": ev.Result.Code, "view": toolEvent.View, "status": toolEvent.Status, "elapsed_ms": toolEvent.ElapsedMS, "approval": toolEvent.Approval}

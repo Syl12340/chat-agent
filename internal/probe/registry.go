@@ -76,7 +76,8 @@ func admissibleWithExternalContent(name string) bool {
 	case "get_current_time", "memory_search", "skill_load", "todo_list", "reminder_list",
 		"web_search", "web_fetch", "web_open", "web_read", "web_script", "courseware_list", "courseware_read",
 		"literature_search", "literature_read",
-		"workspace_env", "workspace_list", "workspace_read", "workspace_search",
+		"workspace_env", "workspace_list", "workspace_read", "workspace_search", "workspace_batch_inspect",
+		"local_job_status",
 		"image_health", "image_status", "decide", "read_tool_output", "update_task_plan", requestToolsName:
 		return true
 	}

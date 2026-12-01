@@ -125,3 +125,15 @@
   padding: 2px 10px;
   font-size: 12px;
 }
+
+.surfacesStack {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.usagePill {
+  font-size: 11px;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}

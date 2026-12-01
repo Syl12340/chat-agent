@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"chat-agent/internal/probe"
 	"chat-agent/internal/turns"
 )
 
@@ -19,6 +20,60 @@ type turnCheckpoint struct {
 	Step       int    `json:"step"`
 	HistoryEnd int    `json:"history_end"`
 	Plan       string `json:"plan,omitempty"`
+}
+
+type turnRunState struct {
+	RequestID string `json:"request_id"`
+	probe.Checkpoint
+}
+
+// A receipt from a previously dispatched operation can wake a turn that was
+// interrupted by a Core restart. Recovery only sees the existing receipt.
+// A canceled turn, changed scope or a newer user turn is never woken this way.
+func (s *Server) resumeReconciledRemote(operation string) {
+	if s.turns == nil || s.runtime == nil || !validID(operation) {
+		return
+	}
+	s.localQueue.mu.Lock()
+	task, present := s.localQueue.tasks[operation]
+	view := s.localQueue.operations[operation]
+	s.localQueue.mu.Unlock()
+	if !present || view.Status != "completed" || !validID(task.SessionID) || !validID(task.RequestID) ||
+		view.RequestSHA != localTaskDigest(task) || view.ClaimedAt == nil {
+		return
+	}
+	raw, err := os.ReadFile(filepath.Join(s.runtime.Root(), task.SessionID, "turn-state.json"))
+	var state turnRunState
+	if err != nil || len(raw) > 8192 || json.Unmarshal(raw, &state) != nil ||
+		state.State != probe.CheckpointRemote || state.RequestID != task.RequestID || state.PendingOperationID != operation {
+		return
+	}
+	sess, err := s.session(task.SessionID)
+	if err != nil || sess.RoleID() != task.RoleID {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing || s.runs[task.SessionID] != nil || len(s.runs) >= 4 || s.publicChannelSession(task.SessionID) {
+		return
+	}
+	items, paused, err := s.turns.List(task.SessionID)
+	if err != nil || !paused || len(items) == 0 {
+		return
+	}
+	last := items[len(items)-1]
+	if last.ID != task.RequestID || last.Status != "interrupted" || last.Origin.Kind != "" ||
+		state.HistoryIndex <= last.StartIndex || state.HistoryIndex > len(sess.Messages()) {
+		return
+	}
+	if _, err := s.selectChat(last.Model, last.Thinking); err != nil {
+		return
+	}
+	message := "远端已补交原操作回执。先用 local_job_status 查询原编号 " + operation + "，根据已有结果继续。禁止重放该操作。"
+	if _, duplicate, err := s.turns.ResumeCheckpoint(task.SessionID, recoveryID(last.ID), last.ID, message, last.Model, last.Thinking); err != nil || duplicate {
+		return
+	}
+	s.startTurnWorkerLocked(task.SessionID, sess)
 }
 
 func (s *Server) readTurnCheckpoint(id string) (turnCheckpoint, error) {

@@ -27,6 +27,10 @@ func currentAuth(r *http.Request) requestAuth {
 	return value
 }
 func publicDeviceRequest(r *http.Request) bool {
+	if r.Method == http.MethodGet {
+		return r.URL.Path == "/api/local-agent/v1/stream" ||
+			strings.HasPrefix(r.URL.Path, "/api/local-agent/v1/tasks/") && strings.HasSuffix(r.URL.Path, "/cancel")
+	}
 	if r.Method != http.MethodPost {
 		return false
 	}

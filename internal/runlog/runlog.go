@@ -97,9 +97,15 @@ type Recorder struct {
 	active    bool
 	steps     map[int]string
 	pending   map[int]bool
+	retries   map[int][]modelRetry
 	tools     map[string]toolState
 	outputs   map[string]Reference
 	now       func() time.Time
+}
+
+type modelRetry struct {
+	Model   string `json:"model"`
+	Attempt int    `json:"attempt"`
 }
 
 func Open(root string, scope Scope) (*Recorder, error) {
@@ -476,7 +482,8 @@ func (r *Recorder) ModelFinished(_ context.Context, step int, response probe.Mes
 		Status   string        `json:"status"`
 		Response probe.Message `json:"response"`
 		Error    string        `json:"error,omitempty"`
-	}{Status: status, Response: response}
+		Retries  []modelRetry  `json:"retries,omitempty"`
+	}{Status: status, Response: response, Retries: r.retries[step]}
 	if runErr != nil {
 		value.Error = bound(runErr.Error(), 4096)
 	}
@@ -488,6 +495,20 @@ func (r *Recorder) ModelFinished(_ context.Context, step int, response probe.Mes
 		return err
 	}
 	delete(r.pending, step)
+	delete(r.retries, step)
+	return nil
+}
+
+func (r *Recorder) ModelRetried(_ context.Context, step int, model string, attempt int) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.active || !r.pending[step] || attempt < 1 || attempt > 4 {
+		return r.failLocked(errors.New("model retry without a pending step"))
+	}
+	if r.retries == nil {
+		r.retries = map[int][]modelRetry{}
+	}
+	r.retries[step] = append(r.retries[step], modelRetry{Model: model, Attempt: attempt})
 	return nil
 }
 

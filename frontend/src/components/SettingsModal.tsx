@@ -3,6 +3,30 @@ import clsx from 'clsx'
 import { chatStore, useChatStore } from '../store/chatStore.ts'
 import css from './Modals.module.css'
 
+export type ThemePreference = 'auto' | 'light' | 'dark'
+const THEME_STORAGE_KEY = 'chat-theme-mode'
+
+export function readThemePreference(): ThemePreference {
+  try {
+    const raw = localStorage.getItem(THEME_STORAGE_KEY)
+    if (raw === 'light' || raw === 'dark' || raw === 'auto') return raw
+  } catch {
+    // Ignore storage errors
+  }
+  return 'auto'
+}
+
+export function applyThemePreference(mode: ThemePreference): void {
+  if (typeof document !== 'undefined') {
+    document.documentElement.style.colorScheme = mode === 'auto' ? 'light dark' : mode
+  }
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, mode)
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 interface DeviceRecord {
   id: string
   name: string
@@ -20,10 +44,38 @@ interface ModelConfigRecord {
   thinking?: boolean
 }
 
+interface ChannelGateway {
+  id: string
+  enabled: boolean
+  stats?: { mappings?: number; outbox?: { pending?: number; sending?: number; unknown?: number } }
+  status?: { ready?: boolean; issues?: string[] }
+}
+
+interface ChannelIdentityRecord {
+  id: string
+  platform: string
+  remote_user_id: string
+}
+
+interface ChannelsPayload {
+  gateways?: ChannelGateway[]
+  identities?: ChannelIdentityRecord[]
+}
+
+const GATEWAY_LABELS: Record<string, string> = {
+  'qq-official': 'QQ 官方',
+  'onebot-v11': 'OneBot',
+  astrbot: 'AstrBot',
+}
+
 export function SettingsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const snap = useChatStore()
+  const [theme, setTheme] = useState<ThemePreference>(() => readThemePreference())
   const [devices, setDevices] = useState<DeviceRecord[]>([])
   const [models, setModels] = useState<ModelConfigRecord[]>([])
+  const [channels, setChannels] = useState<ChannelsPayload | null>(null)
+  const [linkCode, setLinkCode] = useState('')
+  const [linkSourceId, setLinkSourceId] = useState('')
   const [compactMsg, setCompactMsg] = useState('整理只影响发给模型的上下文，完整聊天记录仍保留。')
   const [statusMsg, setStatusMsg] = useState('')
   const [form, setForm] = useState({
@@ -38,12 +90,16 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
 
   const refreshData = async () => {
     try {
-      const [devList, modelList] = await Promise.all([
+      const [devList, modelList, channelData] = await Promise.all([
         chatStore.client.json<DeviceRecord[]>('/api/devices').catch(() => []),
         chatStore.client.json<ModelConfigRecord[]>('/api/models').catch(() => []),
+        snap.config?.device_admin
+          ? chatStore.client.json<ChannelsPayload>('/api/channels').catch(() => null)
+          : Promise.resolve(null),
       ])
       setDevices(Array.isArray(devList) ? devList : [])
       setModels(Array.isArray(modelList) ? modelList : [])
+      setChannels(channelData)
     } catch {
       // Ignore permission-gated sections
     }
@@ -105,6 +161,51 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     }
   }
 
+  const changeTheme = (next: ThemePreference) => {
+    setTheme(next)
+    applyThemePreference(next)
+  }
+
+  const issueLinkCode = async () => {
+    try {
+      const res = await chatStore.client.json<{ code: string }>('/api/channels/link-codes', { method: 'POST' })
+      setLinkCode(res.code)
+      setStatusMsg(`请在 10 分钟内于目标 IM 私聊发送：绑定 ${res.code}`)
+    } catch (err) {
+      setStatusMsg((err as Error).message || '生成绑定码失败')
+    }
+  }
+
+  const revokeChannelIdentity = async (item: ChannelIdentityRecord) => {
+    const label = GATEWAY_LABELS[item.platform] || item.platform
+    if (typeof confirm === 'function' && !confirm(`解绑 ${label} 的这个账号？之后需要重新使用绑定码。`)) return
+    try {
+      await chatStore.client.json(`/api/channels/identities/${encodeURIComponent(item.id)}`, { method: 'DELETE' })
+      setStatusMsg('已解绑；未结算的私聊投递已停止。')
+      await refreshData()
+    } catch (err) {
+      setStatusMsg((err as Error).message || '解绑 IM 身份失败')
+    }
+  }
+
+  const linkCurrentToChannel = async () => {
+    if (!snap.currentSessionId || !linkSourceId) return
+    try {
+      await chatStore.client.json(`/api/sessions/${encodeURIComponent(snap.currentSessionId)}/channel-link`, {
+        method: 'POST',
+        body: JSON.stringify({ channel_session_id: linkSourceId }),
+      })
+      setLinkSourceId('')
+      setStatusMsg('后续 IM 消息会进入当前会话；旧会话记录保持不变。')
+      await chatStore.refreshSessions()
+      await refreshData()
+    } catch (err) {
+      setStatusMsg((err as Error).message || '关联渠道会话失败')
+    }
+  }
+
+  const linkableChannelSessions = snap.sessions.filter(s => Boolean(s.channel) && s.id !== snap.currentSessionId)
+
   return (
     <div className={css.backdrop} role="dialog" aria-modal="true" aria-labelledby="spa-settings-title" onClick={e => { if (e.target === e.currentTarget) onClose() }}>
       <div className={css.modal}>
@@ -114,6 +215,30 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
         </header>
 
         <div className={css.modalBody}>
+          <section className={css.section}>
+            <h3>外观主题</h3>
+            <div className={css.row} role="radiogroup" aria-label="外观主题">
+              {(
+                [
+                  ['auto', '自动跟随系统'],
+                  ['light', '浅色'],
+                  ['dark', '深色'],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  role="radio"
+                  aria-checked={theme === mode}
+                  className={clsx(css.btn, theme === mode && css.btnPrimary)}
+                  onClick={() => changeTheme(mode)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </section>
+
           <section className={css.section}>
             <h3>连接信息</h3>
             <dl className={css.kvGrid}>
@@ -167,6 +292,86 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
 
           {snap.config?.device_admin && (
             <>
+              <section className={css.section}>
+                <div className={css.row}>
+                  <h3>聊天渠道与 IM 绑定</h3>
+                  <button type="button" className={css.btn} onClick={() => void refreshData()}>刷新</button>
+                </div>
+                <p className={css.muted}>应用、QQ 与已配置的 AstrBot 平台共用同一个 Agent。私聊账号只需绑定一次，群聊不会读取私人记忆。</p>
+                {(channels?.gateways || []).map(gw => {
+                  const pending = (gw.stats?.outbox?.pending || 0) + (gw.stats?.outbox?.sending || 0)
+                  const unknown = gw.stats?.outbox?.unknown || 0
+                  return (
+                    <div key={gw.id} className={css.itemCard}>
+                      <div className={css.row}>
+                        <strong>{GATEWAY_LABELS[gw.id] || gw.id}</strong>
+                        <span className={css.muted}>
+                          {gw.enabled
+                            ? `已启用 · ${gw.stats?.mappings || 0} 个会话 · 待投递 ${pending} · 未确认 ${unknown}`
+                            : '未启用'}
+                        </span>
+                      </div>
+                      {gw.id === 'astrbot' && gw.status && (
+                        <span className={css.muted}>
+                          {gw.status.ready ? '接入检查通过' : `尚未完成接入：${(gw.status.issues || []).join('；')}`}
+                        </span>
+                      )}
+                    </div>
+                  )
+                })}
+                {(channels?.identities || []).length === 0 ? (
+                  <p className={css.muted}>还没有绑定 IM 账号。</p>
+                ) : (
+                  (channels?.identities || []).map(ident => {
+                    const masked = ident.remote_user_id.length > 12
+                      ? `${ident.remote_user_id.slice(0, 6)}…${ident.remote_user_id.slice(-4)}`
+                      : ident.remote_user_id
+                    return (
+                      <div key={ident.id} className={css.itemCard}>
+                        <div className={css.row}>
+                          <strong>{GATEWAY_LABELS[ident.platform] || ident.platform}</strong>
+                          <span className={css.muted}>已绑定 · {masked}</span>
+                          <button type="button" className={clsx(css.btn, css.btnDanger)} onClick={() => void revokeChannelIdentity(ident)}>
+                            解绑
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  })
+                )}
+                <div className={css.row}>
+                  <button type="button" className={css.btn} onClick={() => void issueLinkCode()}>
+                    生成 IM 绑定码
+                  </button>
+                  {linkCode && <code className={css.codeBox}>{linkCode}</code>}
+                </div>
+                {linkableChannelSessions.length > 0 && (
+                  <div className={css.row}>
+                    <select
+                      aria-label="选择已有 IM 会话关联到当前会话"
+                      value={linkSourceId}
+                      onChange={e => setLinkSourceId(e.target.value)}
+                      style={{ flex: 1, minHeight: 36, borderRadius: 8, border: '1px solid var(--border-subtle)', padding: '0 10px', background: 'var(--surface-canvas)', color: 'var(--ink-primary)' }}
+                    >
+                      <option value="">选择一个已有 IM 会话</option>
+                      {linkableChannelSessions.map(s => (
+                        <option key={s.id} value={s.id}>
+                          {`${s.channel?.platform === 'qq-official' ? 'QQ' : (s.channel?.platform || 'IM')} · ${s.title}`}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      className={clsx(css.btn, css.btnPrimary)}
+                      disabled={!snap.currentSessionId || !linkSourceId}
+                      onClick={() => void linkCurrentToChannel()}
+                    >
+                      关联到当前会话
+                    </button>
+                  </div>
+                )}
+              </section>
+
               <section className={css.section}>
                 <h3>设备管理</h3>
                 {devices.length === 0 ? (

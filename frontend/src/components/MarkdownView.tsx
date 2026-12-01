@@ -182,20 +182,268 @@ function JsonBranch({ data, label, level }: { data: unknown; label: string; leve
   )
 }
 
+interface ChatUIDef {
+  schema_version: number
+  id: string
+  type: string
+  props: Record<string, unknown>
+}
+
+const CHAT_UI_NAMES: Record<string, string> = {
+  'quiz.single_choice': '单选练习',
+  'quiz.fill_blank': '简短填空',
+  'table.data': '数据表',
+  'chart.bar': '柱状图',
+  'chart.line': '折线图',
+  'diagram.flow': '流程与关系',
+}
+
+function parseChatUIDef(source: string): ChatUIDef | null {
+  if (encoder.encode(source).length > 32768) return null
+  try {
+    const val = JSON.parse(source, (key, item) => {
+      if (key === '__proto__' || key === 'prototype' || key === 'constructor') {
+        throw new Error('unsafe')
+      }
+      return item
+    }) as Partial<ChatUIDef> | null
+    if (
+      !val ||
+      typeof val !== 'object' ||
+      val.schema_version !== 1 ||
+      typeof val.id !== 'string' ||
+      typeof val.type !== 'string' ||
+      !val.props ||
+      typeof val.props !== 'object' ||
+      !(val.type in CHAT_UI_NAMES)
+    ) {
+      return null
+    }
+    return val as ChatUIDef
+  } catch {
+    return null
+  }
+}
+
+function ChatUIBlockView({
+  def,
+  rawSource,
+  onCopy,
+  onFillDraft,
+}: {
+  def: ChatUIDef
+  rawSource: string
+  onCopy?: ((text: string) => void) | undefined
+  onFillDraft?: ((text: string) => void) | undefined
+}) {
+  const [choice, setChoice] = useState('')
+  const [fields, setFields] = useState<Record<string, string>>({})
+  const [copied, setCopied] = useState(false)
+  const props = def.props
+  const title = (typeof props.title === 'string' && props.title) || CHAT_UI_NAMES[def.type] || '互动内容'
+
+  if (def.type === 'quiz.single_choice') {
+    const question = typeof props.question === 'string' ? props.question : ''
+    const options = Array.isArray(props.options)
+      ? (props.options as Array<{ id?: string; label?: string }>).filter(o => o && typeof o.id === 'string' && typeof o.label === 'string')
+      : []
+    const selectedLabel = options.find(o => o.id === choice)?.label || ''
+    return (
+      <section className={css.chatUiCard}>
+        <div className={css.chatUiHeader}>
+          <span className={css.chatUiTitle}>{title}</span>
+          <span className={css.chatUiBadge}>单选</span>
+        </div>
+        {question && <p className={css.chatUiQuestion}>{question}</p>}
+        <div className={css.chatUiOptions}>
+          {options.map(opt => (
+            <label
+              key={opt.id}
+              className={`${css.chatUiOption}${choice === opt.id ? ` ${css.chatUiOptionSelected}` : ''}`}
+            >
+              <input
+                type="radio"
+                name={`chat-ui-${def.id}`}
+                checked={choice === opt.id}
+                onChange={() => setChoice(opt.id || '')}
+              />
+              <span>{opt.label}</span>
+            </label>
+          ))}
+        </div>
+        {onFillDraft && (
+          <div className={css.chatUiActions}>
+            <button
+              type="button"
+              className={css.codeBtn}
+              disabled={!choice}
+              onClick={() => onFillDraft(`【作答 · ${title}】我选择：${selectedLabel || choice}`)}
+            >
+              填入回答
+            </button>
+          </div>
+        )}
+      </section>
+    )
+  }
+
+  if (def.type === 'quiz.fill_blank') {
+    const question = typeof props.question === 'string' ? props.question : ''
+    const formFields = Array.isArray(props.fields)
+      ? (props.fields as Array<{ id?: string; label?: string; placeholder?: string }>).filter(
+          f => f && typeof f.id === 'string' && typeof f.label === 'string',
+        )
+      : []
+    const allFilled = formFields.length > 0 && formFields.every(f => (fields[f.id || ''] || '').trim().length > 0)
+    return (
+      <section className={css.chatUiCard}>
+        <div className={css.chatUiHeader}>
+          <span className={css.chatUiTitle}>{title}</span>
+          <span className={css.chatUiBadge}>填空</span>
+        </div>
+        {question && <p className={css.chatUiQuestion}>{question}</p>}
+        {formFields.map(f => (
+          <label key={f.id} className={css.chatUiField}>
+            <span>{f.label}</span>
+            <input
+              type="text"
+              placeholder={f.placeholder || ''}
+              value={fields[f.id || ''] || ''}
+              onChange={e => setFields(prev => ({ ...prev, [f.id || '']: e.target.value }))}
+            />
+          </label>
+        ))}
+        {onFillDraft && (
+          <div className={css.chatUiActions}>
+            <button
+              type="button"
+              className={css.codeBtn}
+              disabled={!allFilled}
+              onClick={() => {
+                const summary = formFields.map(f => `${f.label}: ${(fields[f.id || ''] || '').trim()}`).join('；')
+                onFillDraft(`【作答 · ${title}】${summary}`)
+              }}
+            >
+              填入回答
+            </button>
+          </div>
+        )}
+      </section>
+    )
+  }
+
+  if (def.type === 'table.data') {
+    const columns = Array.isArray(props.columns)
+      ? (props.columns as Array<{ id?: string; label?: string }>).filter(c => c && typeof c.label === 'string')
+      : []
+    const rows = Array.isArray(props.rows) ? (props.rows as Array<Array<string | number>>) : []
+    return (
+      <section className={css.chatUiCard}>
+        <div className={css.chatUiHeader}>
+          <span className={css.chatUiTitle}>{title}</span>
+          <span className={css.chatUiBadge}>数据表</span>
+        </div>
+        <div className={css.tableWrap}>
+          <table>
+            <thead>
+              <tr>
+                {columns.map((c, idx) => (
+                  <th key={c.id || idx}>{c.label}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row, rIdx) => (
+                <tr key={rIdx}>
+                  {columns.map((_, cIdx) => (
+                    <td key={cIdx}>{String(row[cIdx] ?? '')}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    )
+  }
+
+  if (def.type === 'chart.bar') {
+    const categories = Array.isArray(props.categories) ? (props.categories as string[]) : []
+    const series = Array.isArray(props.series)
+      ? (props.series as Array<{ name?: string; values?: number[] }>)
+      : []
+    const first = series[0]
+    const values = Array.isArray(first?.values) ? first.values : []
+    const maxVal = Math.max(1, ...values.map(v => (Number.isFinite(v) ? Math.abs(v) : 0)))
+    return (
+      <section className={css.chatUiCard}>
+        <div className={css.chatUiHeader}>
+          <span className={css.chatUiTitle}>{title}</span>
+          <span className={css.chatUiBadge}>柱状图</span>
+        </div>
+        <div className={css.chatUiBars}>
+          {categories.map((cat, idx) => {
+            const v = Number(values[idx] ?? 0)
+            const pct = Math.max(0, Math.min(100, (Math.abs(v) / maxVal) * 100))
+            return (
+              <div key={idx} className={css.chatUiBarRow}>
+                <span>{cat}</span>
+                <div className={css.chatUiBarTrack}>
+                  <div className={css.chatUiBarFill} style={{ width: `${pct}%` }} />
+                </div>
+                <span>{String(v)}</span>
+              </div>
+            )
+          })}
+        </div>
+      </section>
+    )
+  }
+
+  return (
+    <section className={css.chatUiCard}>
+      <div className={css.chatUiHeader}>
+        <span className={css.chatUiTitle}>{title}</span>
+        <button
+          type="button"
+          className={css.codeBtn}
+          onClick={() => {
+            onCopy?.(rawSource)
+            setCopied(true)
+            setTimeout(() => setCopied(false), 1500)
+          }}
+        >
+          {copied ? '已复制' : '复制数据'}
+        </button>
+      </div>
+      <pre className={css.codePre}>
+        <code>{rawSource}</code>
+      </pre>
+    </section>
+  )
+}
+
 function CodeBlockView({
   source,
   language,
   closed,
   onCopy,
+  onFillDraft,
 }: {
   source: string
   language: string
   closed: boolean
   onCopy?: ((text: string) => void) | undefined
+  onFillDraft?: ((text: string) => void) | undefined
 }) {
   const [copied, setCopied] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
   const [treeMode, setTreeMode] = useState(false)
+
+  const chatUiDef = useMemo(() => {
+    if (!closed || language.toLowerCase() !== 'chat-ui') return null
+    return parseChatUIDef(source)
+  }, [source, language, closed])
 
   const parsedJson = useMemo(() => {
     if (!closed || language.toLowerCase() !== 'json' || encoder.encode(source).length > 32768) {
@@ -214,6 +462,10 @@ function CodeBlockView({
       return null
     }
   }, [source, language, closed])
+
+  if (chatUiDef) {
+    return <ChatUIBlockView def={chatUiDef} rawSource={source} onCopy={onCopy} onFillDraft={onFillDraft} />
+  }
 
   const displaySource =
     source.length > 32768 ? `${source.slice(0, 32768)}\n…展示已截断，可复制完整源码` : source
@@ -466,6 +718,7 @@ function renderBlocks(
   onOpenUrl: ((url: string) => void) | undefined,
   prefix: string,
   depth = 0,
+  onFillDraft?: ((text: string) => void) | undefined,
 ): ReactNode[] {
   if (depth > 8) {
     return [<pre key={`${prefix}:pre`} className={css.codePre}>{lines.join('\n')}</pre>]
@@ -504,6 +757,7 @@ function renderBlocks(
           language={(fence[3] || '').trim().slice(0, 32)}
           closed={end < lines.length}
           onCopy={onCopy}
+          onFillDraft={onFillDraft}
         />,
       )
       i = Math.min(end + 1, lines.length)
@@ -731,18 +985,19 @@ export interface MarkdownViewProps {
   content: string
   onCopy?: (text: string) => void
   onOpenUrl?: (url: string) => void
+  onFillDraft?: (text: string) => void
 }
 
 /**
  * Streaming-friendly Markdown + code block copy + local KaTeX MathML renderer.
  */
-export const MarkdownView = memo(function MarkdownView({ content, onCopy, onOpenUrl }: MarkdownViewProps) {
+export const MarkdownView = memo(function MarkdownView({ content, onCopy, onOpenUrl, onFillDraft }: MarkdownViewProps) {
   const rendered = useMemo(() => {
     const normalized = String(content ?? '').replace(/\r\n?/g, '\n')
     const lines = normalized.split('\n')
     const budget: MathBudget = { count: 0, bytes: 0 }
-    return renderBlocks(lines, budget, onCopy, onOpenUrl, 'md')
-  }, [content, onCopy, onOpenUrl])
+    return renderBlocks(lines, budget, onCopy, onOpenUrl, 'md', 0, onFillDraft)
+  }, [content, onCopy, onOpenUrl, onFillDraft])
 
   return <div className={css.markdown}>{rendered}</div>
 })

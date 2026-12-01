@@ -366,6 +366,19 @@ export function LayoutShell({
           </div>
 
           <footer className={css.drawerFooter}>
+            {artifactDrawer.text !== undefined && !artifactDrawer.imageUrl && (
+              <button
+                type="button"
+                className={css.drawerActionBtn}
+                onClick={() => {
+                  if (artifactDrawer.text) {
+                    void navigator.clipboard?.writeText(artifactDrawer.text).catch(() => {})
+                  }
+                }}
+              >
+                复制内容
+              </button>
+            )}
             {artifactDrawer.onReload && (
               <button type="button" className={css.drawerActionBtn} onClick={artifactDrawer.onReload}>
                 刷新

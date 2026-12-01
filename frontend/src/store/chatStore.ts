@@ -11,6 +11,7 @@ import type {
   ChatMessage,
   HostToolsState,
   MediaImageRef,
+  PersistentSurfaceItem,
   ProbeSSEEvent,
   SessionHistoryPayload,
   SessionInfo,
@@ -118,6 +119,7 @@ export interface ChatSnapshot {
   isCompacting: boolean
   pendingSubmission: PendingSubmission | null
   pendingMemoryCount: number
+  surfaces: PersistentSurfaceItem[]
   artifactDrawer: ArtifactDrawerState
   previewImageUrl: string
 }
@@ -291,6 +293,7 @@ export class ChatStore {
   private isCompacting = false
   private pendingSubmission: PendingSubmission | null = null
   private pendingMemoryCount = 0
+  private surfaces: PersistentSurfaceItem[] = []
   private liveOverlay: LiveStreamOverlay | null = null
   private approvalStates = new Map<string, ApprovalRecordState>()
   private imageBlobCache = new Map<string, Promise<string>>()
@@ -388,6 +391,7 @@ export class ChatStore {
       isCompacting: this.isCompacting,
       pendingSubmission: this.pendingSubmission,
       pendingMemoryCount: this.pendingMemoryCount,
+      surfaces: this.surfaces,
       artifactDrawer: this.artifactDrawer,
       previewImageUrl: this.previewImageUrl,
     }
@@ -519,6 +523,7 @@ export class ChatStore {
     this.sessions = []
     this.currentSessionId = null
     this.history = null
+    this.surfaces = []
     this.liveOverlay = null
     this.contracts.clear()
     this.approvalStates.clear()
@@ -539,8 +544,46 @@ export class ChatStore {
   }
 
   private async refreshAllAfterResync(): Promise<void> {
-    await Promise.allSettled([this.refreshSessions(), this.refreshHistory(), this.refreshMemoryCount()])
+    await Promise.allSettled([
+      this.refreshSessions(),
+      this.refreshHistory(),
+      this.refreshMemoryCount(),
+      ...(this.currentSessionId ? [this.refreshSurfaces(this.currentSessionId)] : []),
+    ])
     this.emit()
+  }
+
+  async refreshSurfaces(sessionId = this.currentSessionId): Promise<void> {
+    if (!sessionId || !this.token) {
+      this.surfaces = []
+      this.emit()
+      return
+    }
+    try {
+      const res = await this.client.json<{ items?: PersistentSurfaceItem[] }>(
+        `/api/sessions/${encodeURIComponent(sessionId)}/surfaces`,
+      )
+      if (sessionId !== this.currentSessionId) return
+      this.surfaces = Array.isArray(res?.items) ? res.items : []
+      this.emit()
+    } catch {
+      // Non-fatal: keep last confirmed surfaces while connection recovers
+    }
+  }
+
+  async deleteSurface(surfaceId: string, revision: number): Promise<void> {
+    const sid = this.currentSessionId
+    if (!sid || !this.token) return
+    try {
+      await this.client.json(
+        `/api/sessions/${encodeURIComponent(sid)}/surfaces/${encodeURIComponent(surfaceId)}?revision=${encodeURIComponent(String(revision))}`,
+        { method: 'DELETE' },
+      )
+      if (sid === this.currentSessionId) await this.refreshSurfaces(sid)
+    } catch (error) {
+      this.setNotice((error as Error).message || '移除持久化界面失败。')
+      if (sid === this.currentSessionId) await this.refreshSurfaces(sid)
+    }
   }
 
   async loadRoles(): Promise<void> {
@@ -715,6 +758,7 @@ export class ChatStore {
     this.cancelPoll()
     this.sessionEpoch++
     this.clearImageDrafts(true)
+    this.surfaces = []
     this.isLoading = true
     this.noticeText = ''
     this.emit()
@@ -735,6 +779,7 @@ export class ChatStore {
     const epoch = ++this.sessionEpoch
     this.cancelPoll()
     this.clearImageDrafts(true)
+    this.surfaces = []
     this.isLoading = true
     this.noticeText = ''
     this.emit()
@@ -747,6 +792,7 @@ export class ChatStore {
       this.pendingSubmission = this.restorePendingSubmission(id)
       this.applyHistory(history)
       void this.syncContracts(id)
+      void this.refreshSurfaces(id)
       void this.refreshHostTools()
       this.schedulePoll()
     } catch (error) {
@@ -769,6 +815,7 @@ export class ChatStore {
         this.cancelPoll()
         this.currentSessionId = null
         this.history = null
+        this.surfaces = []
         removeSessionStorage(SESSION_KEY)
         const next = this.sessions.find(s => !s.unavailable)
         if (next) await this.selectSession(next.id)
@@ -833,6 +880,7 @@ export class ChatStore {
       const prevActive = Boolean(this.history?.active)
       this.applyHistory(value)
       void this.syncContracts(sid)
+      void this.refreshSurfaces(sid)
       if (prevActive && !value.active) {
         void Promise.allSettled([this.refreshSessions(), this.refreshMemoryCount()])
       }
@@ -1327,7 +1375,10 @@ export class ChatStore {
           update({ submitting: false, error: (error as Error).message || '授权失败，请重试。' })
         }
       },
-
+      onDeny: () => {
+        if (state.submitting || state.resolution !== 'pending') return
+        update({ resolution: 'denied', error: '' })
+      },
     }
   }
 

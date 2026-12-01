@@ -33,6 +33,7 @@ export function ApprovalCard({
   submitting = false,
   error = '',
   onApproveOnce,
+  onDeny,
 }: ApprovalCardProps) {
   const [showArgs, setShowArgs] = useState(false)
   const displayName = toolDisplayName(request.tool)
@@ -100,6 +101,11 @@ export function ApprovalCard({
           <button type="button" className={clsx(css.btn, css.btnPrimary)} disabled={submitting} onClick={() => void onApproveOnce(request)}>
             {submitting ? '正在确认…' : '仅本次允许'}
           </button>
+          {onDeny && (
+            <button type="button" className={clsx(css.btn, css.btnDanger)} disabled={submitting} onClick={() => onDeny(request)}>
+              拒绝
+            </button>
+          )}
         </div>
       )}
     </section>

@@ -50,6 +50,7 @@ export interface MessageTurnProps {
   onOpenWorkspaceFile?: (file: WorkspaceFileLink) => void
   onLookupOperation?: (toolName: string, operationId: string) => void
   onInspectOutput?: (title: string, content: string) => void
+  onFillDraft?: (text: string) => void
   getApprovalBinding?: (tool: ToolEvent, request: ApprovalRequest) => ApprovalBinding | undefined
 }
 
@@ -189,6 +190,7 @@ export function MessageTurn({
   onOpenWorkspaceFile,
   onLookupOperation,
   onInspectOutput,
+  onFillDraft,
   getApprovalBinding,
 }: MessageTurnProps) {
   const [copied, setCopied] = useState(false)
@@ -260,6 +262,7 @@ export function MessageTurn({
             content={turn.text}
             onCopy={onCopy}
             {...(onOpenUrl ? { onOpenUrl } : {})}
+            {...(onFillDraft ? { onFillDraft } : {})}
           />
         )}
 

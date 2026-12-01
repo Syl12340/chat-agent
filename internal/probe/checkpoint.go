@@ -1,0 +1,36 @@
+package probe
+
+import "context"
+
+type CheckpointState string
+
+const (
+	CheckpointPlanning CheckpointState = "PLANNING"
+	CheckpointApproval CheckpointState = "AWAITING_APPROVAL"
+	CheckpointRemote   CheckpointState = "EXECUTING_REMOTE"
+	CheckpointCompact  CheckpointState = "COMPACTING"
+	CheckpointSettled  CheckpointState = "SETTLED"
+)
+
+// Checkpoint points at the durable session journal. In-flight state is tracked
+// separately from the last completed step so it cannot make an unknown action
+// look like a committed tool result.
+type Checkpoint struct {
+	State              CheckpointState `json:"state"`
+	Step               int             `json:"step,omitempty"`
+	HistoryIndex       int             `json:"history_index,omitempty"`
+	CallID             string          `json:"call_id,omitempty"`
+	PendingOperationID string          `json:"pending_operation_id,omitempty"`
+	PendingApprovalID  string          `json:"pending_approval_id,omitempty"`
+	ArgumentDigest     string          `json:"argument_digest,omitempty"`
+}
+
+type checkpointSinkKey struct{}
+
+// MarkRemoteExecution lets the authenticated dispatch path attach its original
+// operation ID to the current turn without making the carrier own a turn.
+func MarkRemoteExecution(ctx context.Context, id string) {
+	if sink, ok := ctx.Value(checkpointSinkKey{}).(func(Checkpoint)); ok {
+		sink(Checkpoint{State: CheckpointRemote, CallID: ToolCallID(ctx), PendingOperationID: id})
+	}
+}

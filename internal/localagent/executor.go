@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,8 +12,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
+	"chat-agent/internal/execplane"
 	"chat-agent/internal/storage"
 )
 
@@ -23,24 +24,48 @@ type Executor struct {
 	Actions map[string][]string
 	Store   *ReceiptStore
 	Timeout time.Duration
+	mu      sync.Mutex
 }
 
 func (e *Executor) Execute(parent context.Context, task Task) Receipt {
+	return e.execute(parent, task, "", nil)
+}
+
+func (e *Executor) execute(parent context.Context, task Task, delivery string, emit func(string, string)) Receipt {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	started := time.Now().UTC()
 	receipt := Receipt{Protocol: Protocol, OperationID: task.OperationID, StartedAt: started,
 		Guard: map[string]any{"kind": "workspace-guard", "workspace": e.Guard.Path(), "os_sandbox": false, "shell": false, "privilege_escalation": false}}
-	raw, _ := json.Marshal(task)
-	digest := sha256.Sum256(raw)
-	receipt.RequestSHA256 = hex.EncodeToString(digest[:])
+	receipt.RequestSHA256 = TaskDigest(task)
 	if prior, ok := e.Store.Get(task.OperationID); ok {
 		if prior.RequestSHA256 == receipt.RequestSHA256 {
+			if prior.Status == "in_progress" {
+				prior.Status, prior.Error, prior.CompletedAt = "failed", "previous execution did not record an outcome; verify it before retrying", time.Now().UTC()
+				_ = e.Store.put(prior, delivery)
+			} else if delivery != "" {
+				_ = e.Store.put(prior, delivery)
+			}
 			return prior
 		}
 		receipt.Status, receipt.Error, receipt.CompletedAt = "rejected", "operation identity was already used for a different task", time.Now().UTC()
 		return receipt
 	}
+	if task.Kind == "write" || task.Kind == "exec" {
+		started := receipt
+		started.Status = "in_progress"
+		if err := e.Store.Put(started); err != nil {
+			receipt.Status, receipt.Error, receipt.CompletedAt = "failed", "could not durably register the operation before execution", time.Now().UTC()
+			return receipt
+		}
+	}
 	if task.Protocol != Protocol || !storage.ValidID(task.OperationID) || !strings.HasPrefix(task.OperationID, "op_") {
 		receipt.Status, receipt.Error, receipt.CompletedAt = "rejected", "invalid task protocol or operation identity", time.Now().UTC()
+		return receipt
+	}
+	if parent.Err() != nil {
+		receipt.Status, receipt.Error, receipt.CompletedAt = "canceled", "canceled before execution", time.Now().UTC()
+		_ = e.Store.put(receipt, delivery)
 		return receipt
 	}
 	ctx, cancel := context.WithTimeout(parent, e.timeout())
@@ -60,6 +85,17 @@ func (e *Executor) Execute(parent context.Context, task Task) Receipt {
 		}
 	case "search":
 		receipt.Entries, err = e.Guard.Search(task.Query)
+	case "batch_inspect":
+		if len(task.Artifacts) != 0 {
+			err = errors.New("batch_inspect cannot publish artifacts")
+			break
+		}
+		var results []execplane.InspectionResult
+		results, err = execplane.Inspect(ctx, e.Guard, task.Inspection)
+		if err == nil {
+			data, marshalErr := json.Marshal(results)
+			receipt.Output, err = string(data), marshalErr
+		}
 	case "share":
 		if len(task.Artifacts) == 0 {
 			err = errors.New("share requires at least one artifact")
@@ -70,7 +106,7 @@ func (e *Executor) Execute(parent context.Context, task Task) Receipt {
 			receipt.Output = "workspace file replaced"
 		}
 	case "exec":
-		receipt.Output, err = e.runAction(ctx, task.Action, task.OperationID)
+		receipt.Output, err = e.runActionStream(ctx, task.Action, task.OperationID, emit)
 	default:
 		// Name the accepted kinds: a caller that guessed "action" for the fixed
 		// allow-list has no way to discover "exec" from a bare refusal.
@@ -97,7 +133,10 @@ func (e *Executor) Execute(parent context.Context, task Task) Receipt {
 	} else {
 		receipt.Status = "completed"
 	}
-	_ = e.Store.Put(receipt)
+	if err := e.Store.put(receipt, delivery); err != nil {
+		receipt.Status, receipt.Error = "failed", "execution outcome could not be recorded; verify before retrying"
+		receipt.Artifacts = nil
+	}
 	return receipt
 }
 
@@ -109,6 +148,10 @@ func (e *Executor) timeout() time.Duration {
 }
 
 func (e *Executor) runAction(ctx context.Context, name, operationID string) (string, error) {
+	return e.runActionStream(ctx, name, operationID, nil)
+}
+
+func (e *Executor) runActionStream(ctx context.Context, name, operationID string, emit func(string, string)) (string, error) {
 	argv := e.Actions[name]
 	if len(argv) == 0 || !filepath.IsAbs(argv[0]) {
 		return "", errors.New("action is not in the local allow-list")
@@ -124,6 +167,11 @@ func (e *Executor) runAction(ctx context.Context, name, operationID string) (str
 	cmd.WaitDelay = time.Second
 	var stdout, stderr cappedBuffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if emit != nil {
+		cmd.Stdout = actionStream{buffer: &stdout, stream: "stdout", emit: emit}
+		cmd.Stderr = actionStream{buffer: &stderr, stream: "stderr", emit: emit}
+	}
+	configureActionCancellation(cmd)
 	if err := cmd.Run(); err != nil {
 		detail := strings.TrimSpace(stderr.String())
 		if detail == "" {
@@ -132,6 +180,22 @@ func (e *Executor) runAction(ctx context.Context, name, operationID string) (str
 		return stdout.String(), errors.New(detail)
 	}
 	return stdout.String(), nil
+}
+
+type actionStream struct {
+	buffer *cappedBuffer
+	stream string
+	emit   func(string, string)
+}
+
+func (s actionStream) Write(p []byte) (int, error) {
+	remaining := max(0, (32<<10)-s.buffer.Len())
+	for current := p[:min(remaining, len(p))]; len(current) != 0; {
+		next := min(2048, len(current))
+		s.emit(s.stream, string(current[:next]))
+		current = current[next:]
+	}
+	return s.buffer.Write(p)
 }
 
 func processEnvironment(operationID string) []string {

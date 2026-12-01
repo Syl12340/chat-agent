@@ -3,7 +3,18 @@ import clsx from 'clsx'
 import { chatStore, useChatStore } from '../store/chatStore.ts'
 import css from './Modals.module.css'
 
-type TabId = 'memory' | 'role' | 'tasks' | 'courseware' | 'care'
+export type AgentPanelTab =
+  | 'memory'
+  | 'role'
+  | 'proposals'
+  | 'companion'
+  | 'tasks'
+  | 'activities'
+  | 'courseware'
+  | 'topics'
+  | 'life'
+  | 'care'
+  | 'local-agent'
 
 interface MemoryItem {
   id: string
@@ -13,6 +24,30 @@ interface MemoryItem {
   updated_at: string
 }
 
+interface RoleProposalItem {
+  id: string
+  file: string
+  content: string
+  reason: string
+  status: string
+  revision: number
+  created_at: string
+}
+
+interface CompanionPrefs {
+  preferred_name: string
+  reply_length: string
+  reply_rhythm: string
+  tone: string
+  advice: string
+  questions: string
+}
+
+interface CompanionSnapshot {
+  revision: number
+  preferences: CompanionPrefs
+}
+
 interface TaskItem {
   id: string
   title: string
@@ -20,10 +55,48 @@ interface TaskItem {
   due_at?: string
 }
 
+interface ActivityItem {
+  id: string
+  kind: string
+  title: string
+  goal: string
+  progress: string
+  status: string
+  revision: number
+}
+
 interface CoursewareItem {
   id: string
   name: string
   text_bytes?: number
+}
+
+interface TopicSettings {
+  revision: number
+  enabled: boolean
+  queries: string[]
+  window_start: string
+  window_end: string
+  visits_per_day: number
+  scan_probability: number
+}
+
+interface TopicRecord {
+  id: string
+  revision: number
+  status: string
+  query?: string
+  content?: string
+  due_at: string
+}
+
+interface EpisodeItem {
+  id: string
+  title: string
+  content: string
+  status: string
+  revision: number
+  created_at: string
 }
 
 interface CareItem {
@@ -33,23 +106,88 @@ interface CareItem {
   created_at: string
 }
 
-export function AgentPanelsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+interface LocalAgentDevice {
+  device_id: string
+  online: boolean
+  capabilities?: string[]
+  actions?: string[]
+  last_seen?: string
+}
+
+interface LocalAgentOperation {
+  operation_id: string
+  kind: string
+  status: string
+  device_id: string
+  target?: string
+  output?: string
+  error?: string
+}
+
+const TABS: ReadonlyArray<readonly [AgentPanelTab, string]> = [
+  ['memory', '记忆管理'],
+  ['role', '角色设定'],
+  ['proposals', '设定提案'],
+  ['companion', '陪伴偏好'],
+  ['tasks', '待办'],
+  ['activities', '共同活动'],
+  ['courseware', '课件资料'],
+  ['topics', '共同话题'],
+  ['life', '生活事件'],
+  ['care', '关怀收件箱'],
+  ['local-agent', '本机代理'],
+]
+
+export function AgentPanelsModal({
+  open,
+  initialTab = 'memory',
+  onClose,
+}: {
+  open: boolean
+  initialTab?: AgentPanelTab
+  onClose: () => void
+}) {
   const snap = useChatStore()
-  const [tab, setTab] = useState<TabId>('memory')
+  const [tab, setTab] = useState<AgentPanelTab>(initialTab)
   const [memories, setMemories] = useState<MemoryItem[]>([])
   const [memInput, setMemInput] = useState('')
   const [roleDoc, setRoleDoc] = useState<{ identity: string; rules: string; profile: string } | null>(null)
   const [roleFile, setRoleFile] = useState<'IDENTITY.md' | 'RULES.md' | 'PROFILE.md'>('IDENTITY.md')
   const [roleText, setRoleText] = useState('')
+  const [proposals, setProposals] = useState<RoleProposalItem[]>([])
+  const [companionSnap, setCompanionSnap] = useState<CompanionSnapshot | null>(null)
+  const [companionForm, setCompanionForm] = useState<CompanionPrefs>({
+    preferred_name: '',
+    reply_length: 'default',
+    reply_rhythm: 'default',
+    tone: 'default',
+    advice: 'default',
+    questions: 'default',
+  })
   const [todos, setTodos] = useState<TaskItem[]>([])
   const [todoInput, setTodoInput] = useState('')
+  const [activities, setActivities] = useState<ActivityItem[]>([])
+  const [activityTitle, setActivityTitle] = useState('')
+  const [activityKind, setActivityKind] = useState('reading')
   const [courseware, setCourseware] = useState<CoursewareItem[]>([])
+  const [topicSettings, setTopicSettings] = useState<TopicSettings | null>(null)
+  const [topicRecords, setTopicRecords] = useState<TopicRecord[]>([])
+  const [topicQueriesText, setTopicQueriesText] = useState('')
+  const [episodes, setEpisodes] = useState<EpisodeItem[]>([])
+  const [episodeTitle, setEpisodeTitle] = useState('')
+  const [episodeContent, setEpisodeContent] = useState('')
   const [careItems, setCareItems] = useState<CareItem[]>([])
+  const [localDevices, setLocalDevices] = useState<LocalAgentDevice[]>([])
+  const [localOperations, setLocalOperations] = useState<LocalAgentOperation[]>([])
   const [msg, setMsg] = useState('')
 
   const roleId = snap.roleID || 'companion'
 
-  const loadTab = async (target: TabId) => {
+  useEffect(() => {
+    if (open) setTab(initialTab)
+  }, [open, initialTab])
+
+  const loadTab = async (target: AgentPanelTab) => {
     setMsg('')
     try {
       if (target === 'memory') {
@@ -61,15 +199,43 @@ export function AgentPanelsModal({ open, onClose }: { open: boolean; onClose: ()
         )
         setRoleDoc(doc)
         setRoleText(roleFile === 'IDENTITY.md' ? doc.identity : roleFile === 'RULES.md' ? doc.rules : doc.profile)
+      } else if (target === 'proposals') {
+        const list = await chatStore.client.json<RoleProposalItem[]>(`/api/roles/${encodeURIComponent(roleId)}/proposals`)
+        setProposals(Array.isArray(list) ? list : [])
+      } else if (target === 'companion') {
+        const data = await chatStore.client.json<CompanionSnapshot>(`/api/roles/${encodeURIComponent(roleId)}/companion`)
+        setCompanionSnap(data)
+        setCompanionForm(data.preferences)
       } else if (target === 'tasks') {
         const list = await chatStore.client.json<TaskItem[]>(`/api/todos?role_id=${encodeURIComponent(roleId)}`)
         setTodos(Array.isArray(list) ? list : [])
+      } else if (target === 'activities') {
+        const list = await chatStore.client.json<ActivityItem[]>(`/api/activities?role_id=${encodeURIComponent(roleId)}`)
+        setActivities(Array.isArray(list) ? list : [])
       } else if (target === 'courseware') {
         const list = await chatStore.client.json<CoursewareItem[]>(`/api/courseware?role_id=${encodeURIComponent(roleId)}`)
         setCourseware(Array.isArray(list) ? list : [])
+      } else if (target === 'topics') {
+        const [settings, records] = await Promise.all([
+          chatStore.client.json<TopicSettings>(`/api/topics/settings?role_id=${encodeURIComponent(roleId)}`),
+          chatStore.client.json<TopicRecord[]>(`/api/topics?role_id=${encodeURIComponent(roleId)}`),
+        ])
+        setTopicSettings(settings)
+        setTopicQueriesText((settings.queries || []).join('\n'))
+        setTopicRecords(Array.isArray(records) ? records : [])
+      } else if (target === 'life') {
+        const list = await chatStore.client.json<EpisodeItem[]>(`/api/episodes?role_id=${encodeURIComponent(roleId)}`)
+        setEpisodes(Array.isArray(list) ? list : [])
       } else if (target === 'care') {
         const list = await chatStore.client.json<CareItem[]>(`/api/care?role_id=${encodeURIComponent(roleId)}`)
         setCareItems(Array.isArray(list) ? list : [])
+      } else if (target === 'local-agent') {
+        const status = await chatStore.client.json<{
+          devices?: LocalAgentDevice[]
+          operations?: LocalAgentOperation[]
+        }>('/api/local-agent/status')
+        setLocalDevices(Array.isArray(status?.devices) ? status.devices : [])
+        setLocalOperations(Array.isArray(status?.operations) ? status.operations : [])
       }
     } catch (err) {
       setMsg((err as Error).message || '读取失败')
@@ -145,6 +311,41 @@ export function AgentPanelsModal({ open, onClose }: { open: boolean; onClose: ()
     }
   }
 
+  const reviewProposal = async (item: RoleProposalItem, action: 'approve' | 'reject') => {
+    try {
+      await chatStore.client.json(
+        `/api/roles/${encodeURIComponent(roleId)}/proposals/${encodeURIComponent(item.id)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ action, revision: item.revision }),
+        },
+      )
+      setMsg(action === 'approve' ? '提案已应用到角色设定。' : '已拒绝该设定提案。')
+      await loadTab('proposals')
+    } catch (err) {
+      setMsg((err as Error).message || '处理提案失败')
+    }
+  }
+
+  const saveCompanion = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!companionSnap) return
+    try {
+      const updated = await chatStore.client.json<CompanionSnapshot>(
+        `/api/roles/${encodeURIComponent(roleId)}/companion`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ revision: companionSnap.revision, ...companionForm }),
+        },
+      )
+      setCompanionSnap(updated)
+      setCompanionForm(updated.preferences)
+      setMsg('陪伴偏好已更新。')
+    } catch (err) {
+      setMsg((err as Error).message || '保存陪伴偏好失败')
+    }
+  }
+
   const addTodo = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!todoInput.trim()) return
@@ -157,6 +358,96 @@ export function AgentPanelsModal({ open, onClose }: { open: boolean; onClose: ()
       await loadTab('tasks')
     } catch (err) {
       setMsg((err as Error).message || '添加待办失败')
+    }
+  }
+
+  const addActivity = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!activityTitle.trim()) return
+    try {
+      await chatStore.client.json(`/api/activities?role_id=${encodeURIComponent(roleId)}`, {
+        method: 'POST',
+        body: JSON.stringify({
+          kind: activityKind,
+          title: activityTitle.trim(),
+          goal: '',
+          progress: '刚刚创建',
+          idempotency_key: `act-${Date.now()}`,
+        }),
+      })
+      setActivityTitle('')
+      setMsg('共同活动已保存。')
+      await loadTab('activities')
+    } catch (err) {
+      setMsg((err as Error).message || '保存共同活动失败')
+    }
+  }
+
+  const attachActivityToSession = async (activityId: string) => {
+    if (!snap.currentSessionId) return
+    try {
+      await chatStore.client.json(`/api/activities/${encodeURIComponent(activityId)}/attach?role_id=${encodeURIComponent(roleId)}`, {
+        method: 'POST',
+        body: JSON.stringify({ session_id: snap.currentSessionId }),
+      })
+      setMsg('已关联到当前会话。')
+      await chatStore.refreshHistory()
+    } catch (err) {
+      setMsg((err as Error).message || '关联失败')
+    }
+  }
+
+  const saveTopicSettings = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!topicSettings) return
+    const queries = topicQueriesText
+      .split('\n')
+      .map(s => s.trim())
+      .filter(Boolean)
+      .slice(0, 5)
+    try {
+      const updated = await chatStore.client.json<TopicSettings>(`/api/topics/settings?role_id=${encodeURIComponent(roleId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ ...topicSettings, queries }),
+      })
+      setTopicSettings(updated)
+      setTopicQueriesText((updated.queries || []).join('\n'))
+      setMsg('共同话题设置已保存。')
+    } catch (err) {
+      setMsg((err as Error).message || '保存话题设置失败')
+    }
+  }
+
+  const addEpisode = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!episodeTitle.trim() || !episodeContent.trim()) return
+    try {
+      await chatStore.client.json(`/api/episodes?role_id=${encodeURIComponent(roleId)}`, {
+        method: 'POST',
+        body: JSON.stringify({
+          title: episodeTitle.trim(),
+          content: episodeContent.trim(),
+          status: 'open',
+          allow_followup: false,
+        }),
+      })
+      setEpisodeTitle('')
+      setEpisodeContent('')
+      setMsg('生活事件已记录。')
+      await loadTab('life')
+    } catch (err) {
+      setMsg((err as Error).message || '保存事件失败')
+    }
+  }
+
+  const cancelLocalOperation = async (operationId: string) => {
+    try {
+      await chatStore.client.json(`/api/local-agent/operations/${encodeURIComponent(operationId)}/cancel`, {
+        method: 'POST',
+      })
+      await loadTab('local-agent')
+    } catch (err) {
+      setMsg((err as Error).message || '取消任务失败')
     }
   }
 
@@ -186,15 +477,7 @@ export function AgentPanelsModal({ open, onClose }: { open: boolean; onClose: ()
         </header>
 
         <div className={css.tabs} role="tablist">
-          {(
-            [
-              ['memory', '记忆管理'],
-              ['role', '角色设定'],
-              ['tasks', '待办'],
-              ['courseware', '课件资料'],
-              ['care', '关怀收件箱'],
-            ] as const
-          ).map(([id, label]) => (
+          {TABS.map(([id, label]) => (
             <button
               key={id}
               type="button"
@@ -266,6 +549,87 @@ export function AgentPanelsModal({ open, onClose }: { open: boolean; onClose: ()
             </form>
           )}
 
+          {tab === 'proposals' && (
+            <div className={css.section}>
+              {proposals.length === 0 ? (
+                <p className={css.muted}>暂无待审核的角色设定修改提案。</p>
+              ) : (
+                proposals.map(item => (
+                  <div key={item.id} className={css.itemCard}>
+                    <div className={css.row}>
+                      <strong>{item.file}</strong>
+                      <span className={css.muted}>{item.status}</span>
+                    </div>
+                    {item.reason && <p className={css.muted}>{item.reason}</p>}
+                    <pre className={css.codeBox}>{item.content}</pre>
+                    {item.status === 'pending' && (
+                      <div className={css.row}>
+                        <button type="button" className={clsx(css.btn, css.btnPrimary)} onClick={() => void reviewProposal(item, 'approve')}>批准应用</button>
+                        <button type="button" className={clsx(css.btn, css.btnDanger)} onClick={() => void reviewProposal(item, 'reject')}>拒绝</button>
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {tab === 'companion' && (
+            <form onSubmit={e => void saveCompanion(e)} className={css.section}>
+              <label className={css.field}>
+                <span>如何称呼你</span>
+                <input
+                  maxLength={40}
+                  value={companionForm.preferred_name}
+                  onChange={e => setCompanionForm({ ...companionForm, preferred_name: e.target.value })}
+                  placeholder="留空则自然交流"
+                />
+              </label>
+              <label className={css.field}>
+                <span>回复篇幅</span>
+                <select value={companionForm.reply_length} onChange={e => setCompanionForm({ ...companionForm, reply_length: e.target.value })}>
+                  <option value="default">默认</option>
+                  <option value="short">简短</option>
+                  <option value="detailed">细致</option>
+                </select>
+              </label>
+              <label className={css.field}>
+                <span>回复节奏</span>
+                <select value={companionForm.reply_rhythm} onChange={e => setCompanionForm({ ...companionForm, reply_rhythm: e.target.value })}>
+                  <option value="default">默认</option>
+                  <option value="single">单条完整</option>
+                  <option value="bubbles">自然分段</option>
+                </select>
+              </label>
+              <label className={css.field}>
+                <span>语气风格</span>
+                <select value={companionForm.tone} onChange={e => setCompanionForm({ ...companionForm, tone: e.target.value })}>
+                  <option value="default">默认</option>
+                  <option value="natural">自然克制</option>
+                  <option value="warm">温和关切</option>
+                  <option value="playful">轻松活泼</option>
+                </select>
+              </label>
+              <label className={css.field}>
+                <span>建议方式</span>
+                <select value={companionForm.advice} onChange={e => setCompanionForm({ ...companionForm, advice: e.target.value })}>
+                  <option value="default">默认</option>
+                  <option value="ask_first">先倾听再问是否需要建议</option>
+                  <option value="on_request">仅在请求时给出建议</option>
+                </select>
+              </label>
+              <label className={css.field}>
+                <span>提问频率</span>
+                <select value={companionForm.questions} onChange={e => setCompanionForm({ ...companionForm, questions: e.target.value })}>
+                  <option value="default">默认</option>
+                  <option value="light">少反问</option>
+                  <option value="normal">自然互动</option>
+                </select>
+              </label>
+              <button type="submit" className={clsx(css.btn, css.btnPrimary)} disabled={!companionSnap}>保存陪伴偏好</button>
+            </form>
+          )}
+
           {tab === 'tasks' && (
             <>
               <form onSubmit={e => void addTodo(e)} className={css.row}>
@@ -283,6 +647,51 @@ export function AgentPanelsModal({ open, onClose }: { open: boolean; onClose: ()
                     <span>{t.completed ? '✓ ' : ''}{t.title}</span>
                   </div>
                 ))}
+              </div>
+            </>
+          )}
+
+          {tab === 'activities' && (
+            <>
+              <form onSubmit={e => void addActivity(e)} className={css.section}>
+                <div className={css.row}>
+                  <select value={activityKind} onChange={e => setActivityKind(e.target.value)} style={{ minHeight: 36, borderRadius: 8, border: '1px solid var(--border-subtle)', padding: '0 8px', background: 'var(--surface-canvas)' }}>
+                    <option value="reading">共读</option>
+                    <option value="learning">学习</option>
+                    <option value="watch">追剧/观影</option>
+                    <option value="project">小项目</option>
+                  </select>
+                  <input
+                    style={{ flex: 1, minHeight: 36, padding: '6px 10px', borderRadius: 8, border: '1px solid var(--border-subtle)', background: 'var(--surface-canvas)' }}
+                    placeholder="添加一起推进的项目/书目…"
+                    value={activityTitle}
+                    onChange={e => setActivityTitle(e.target.value)}
+                  />
+                  <button type="submit" className={clsx(css.btn, css.btnPrimary)}>新建</button>
+                </div>
+              </form>
+              <div className={css.section}>
+                {activities.length === 0 ? (
+                  <p className={css.muted}>暂无共同活动记录。</p>
+                ) : (
+                  activities.map(item => (
+                    <div key={item.id} className={css.itemCard}>
+                      <div className={css.row}>
+                        <strong>{item.title}</strong>
+                        <span className={css.muted}>{item.status}</span>
+                      </div>
+                      {item.progress && <p className={css.muted}>{item.progress}</p>}
+                      <button
+                        type="button"
+                        className={css.btn}
+                        disabled={!snap.currentSessionId}
+                        onClick={() => void attachActivityToSession(item.id)}
+                      >
+                        关联到当前会话
+                      </button>
+                    </div>
+                  ))
+                )}
               </div>
             </>
           )}
@@ -306,6 +715,79 @@ export function AgentPanelsModal({ open, onClose }: { open: boolean; onClose: ()
             </div>
           )}
 
+          {tab === 'topics' && (
+            <>
+              {topicSettings && (
+                <form onSubmit={e => void saveTopicSettings(e)} className={css.section}>
+                  <label className={css.checkRow}>
+                    <input
+                      type="checkbox"
+                      checked={topicSettings.enabled}
+                      onChange={e => setTopicSettings({ ...topicSettings, enabled: e.target.checked })}
+                    />
+                    <span>启用共同关注话题（需服务端开启公开搜索与网页抓取）</span>
+                  </label>
+                  <label className={css.field}>
+                    <span>关注关键词（每行一条，最多 5 条）</span>
+                    <textarea
+                      rows={4}
+                      value={topicQueriesText}
+                      onChange={e => setTopicQueriesText(e.target.value)}
+                      placeholder="例如：Go 1.26 发布说明"
+                    />
+                  </label>
+                  <button type="submit" className={clsx(css.btn, css.btnPrimary)}>保存话题配置</button>
+                </form>
+              )}
+              <div className={css.section}>
+                {topicRecords.length === 0 ? (
+                  <p className={css.muted}>暂无话题追踪记录。</p>
+                ) : (
+                  topicRecords.map(rec => (
+                    <div key={rec.id} className={css.itemCard}>
+                      <div className={css.row}>
+                        <strong>{rec.query || '定时话题'}</strong>
+                        <span className={css.muted}>{rec.status}</span>
+                      </div>
+                      {rec.content && <p style={{ margin: 0 }}>{rec.content}</p>}
+                    </div>
+                  ))
+                )}
+              </div>
+            </>
+          )}
+
+          {tab === 'life' && (
+            <>
+              <form onSubmit={e => void addEpisode(e)} className={css.section}>
+                <label className={css.field}>
+                  <span>事件标题</span>
+                  <input value={episodeTitle} onChange={e => setEpisodeTitle(e.target.value)} placeholder="例如：周五有个汇报" />
+                </label>
+                <label className={css.field}>
+                  <span>事件详情</span>
+                  <textarea rows={2} value={episodeContent} onChange={e => setEpisodeContent(e.target.value)} placeholder="简要说明背景或后续关注点" />
+                </label>
+                <button type="submit" className={clsx(css.btn, css.btnPrimary)}>记录生活事件</button>
+              </form>
+              <div className={css.section}>
+                {episodes.length === 0 ? (
+                  <p className={css.muted}>暂无生活事件记录。</p>
+                ) : (
+                  episodes.map(ep => (
+                    <div key={ep.id} className={css.itemCard}>
+                      <div className={css.row}>
+                        <strong>{ep.title}</strong>
+                        <span className={css.muted}>{ep.status}</span>
+                      </div>
+                      <p style={{ margin: 0 }}>{ep.content}</p>
+                    </div>
+                  ))
+                )}
+              </div>
+            </>
+          )}
+
           {tab === 'care' && (
             <div className={css.section}>
               {careItems.length === 0 ? (
@@ -315,6 +797,44 @@ export function AgentPanelsModal({ open, onClose }: { open: boolean; onClose: ()
                   <div key={item.id} className={css.itemCard}>
                     <p style={{ margin: 0 }}>{item.message}</p>
                     <span className={css.muted}>{item.status} · {new Date(item.created_at).toLocaleString('zh-CN')}</span>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {tab === 'local-agent' && (
+            <div className={css.section}>
+              <h3>执行设备</h3>
+              {localDevices.length === 0 ? (
+                <p className={css.muted}>没有已连接的远程执行端（桌面本地版直接使用内置工作区）。</p>
+              ) : (
+                localDevices.map(dev => (
+                  <div key={dev.device_id} className={css.itemCard}>
+                    <strong>{dev.device_id}</strong>
+                    <span className={css.muted}>
+                      {dev.online ? '在线' : '离线'}
+                      {dev.capabilities?.length ? ` · ${dev.capabilities.join(' / ')}` : ''}
+                    </span>
+                  </div>
+                ))
+              )}
+              <h3>本机任务</h3>
+              {localOperations.length === 0 ? (
+                <p className={css.muted}>暂无本机代理任务记录。</p>
+              ) : (
+                localOperations.map(op => (
+                  <div key={op.operation_id} className={css.itemCard}>
+                    <div className={css.row}>
+                      <strong>{`${op.kind} · ${op.target || op.operation_id}`}</strong>
+                      <span className={css.muted}>{op.status}</span>
+                    </div>
+                    {op.error && <p className={css.status}>{op.error}</p>}
+                    {(op.status === 'queued' || op.status === 'running') && (
+                      <button type="button" className={clsx(css.btn, css.btnDanger)} onClick={() => void cancelLocalOperation(op.operation_id)}>
+                        请求取消
+                      </button>
+                    )}
                   </div>
                 ))
               )}

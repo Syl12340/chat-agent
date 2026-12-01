@@ -379,6 +379,8 @@ func run() error {
 		c.Demo = true
 	}
 	c.UtilityModel = utilityModel(c.Model)
+	c.ModelRetries = 3
+	c.FallbackModel = strings.TrimSpace(os.Getenv("CHAT_FALLBACK_MODEL"))
 	chatModels, err := api.ParseChatModels(os.Getenv("CHAT_CHAT_MODELS"))
 	if err != nil {
 		return err
