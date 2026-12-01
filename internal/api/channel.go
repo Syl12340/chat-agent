@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	mathrand "math/rand/v2"
 	"net/http"
 	"os"
 	"strconv"
@@ -69,6 +70,13 @@ type oneBotIntegration struct {
 	wake   chan struct{}
 	done   chan struct{}
 	close  sync.Once
+
+	// Typing rhythm. jitter is nil where a test wants fixed delays; lastArrival
+	// records when a person last spoke in a session, so a half-sent reply can stop
+	// instead of talking over them.
+	jitter      func() float64
+	arrivalMu   sync.Mutex
+	lastArrival map[string]time.Time
 }
 
 func newOneBotIntegration(server *Server, cfg OneBotConfig, dir string) (_ *oneBotIntegration, err error) {
@@ -102,7 +110,12 @@ func newOneBotIntegration(server *Server, cfg OneBotConfig, dir string) (_ *oneB
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(server.workCtx)
-	integration := &oneBotIntegration{server: server, config: cfg, store: store, client: client, ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1), done: make(chan struct{})}
+	integration := &oneBotIntegration{
+		server: server, config: cfg, store: store, client: client, ctx: ctx, cancel: cancel,
+		wake: make(chan struct{}, 1), done: make(chan struct{}),
+		jitter:      func() float64 { return mathrand.Float64()*2 - 1 },
+		lastArrival: map[string]time.Time{},
+	}
 	defer func() {
 		if err != nil {
 			cancel()
@@ -233,20 +246,78 @@ func (o *oneBotIntegration) dispatch() {
 			if !ok {
 				break
 			}
-			err = o.client.SendPrivateText(o.ctx, record.TargetID, record.Text)
-			state := "sent"
-			if err != nil {
-				state = "unknown"
-				if errors.Is(err, onebot.ErrActionRejected) || errors.Is(err, onebot.ErrInvalidEvent) {
-					state = "failed"
-				}
-			}
+			state := o.deliver(record)
 			if settleErr := o.store.SetOutboxState(record.DeliveryID, state); settleErr != nil {
 				log.Printf("OneBot outbox settlement failed")
 				break
 			}
 		}
 	}
+}
+
+// deliver sends one reply as paced bubbles. The reply stays one delivery intent: if
+// a later bubble fails, or the person writes again mid-reply, the delivery settles
+// as unknown rather than being retried, because part of it already reached the chat
+// and a retry would repeat it.
+func (o *oneBotIntegration) deliver(record channelstore.OutboxRecord) string {
+	pace := channelstore.PlanPace(record.Text, channelstore.PaceOptions{Jitter: o.jitter})
+	if pace.Empty() {
+		return "failed"
+	}
+	sent := 0
+	for i, bubble := range pace.Bubbles {
+		if i > 0 {
+			if o.superseded(record) {
+				log.Printf("OneBot reply stopped after %d bubble(s): the person wrote again", sent)
+				return "unknown"
+			}
+			timer := time.NewTimer(pace.Delays[i])
+			select {
+			case <-o.ctx.Done():
+				timer.Stop()
+				return "unknown"
+			case <-timer.C:
+			}
+		}
+		if err := o.sendBubble(record, bubble); err != nil {
+			// A rejected first bubble is a real failure; anything later means the
+			// reply is partly delivered, which only "unknown" describes honestly.
+			if sent == 0 && (errors.Is(err, onebot.ErrActionRejected) || errors.Is(err, onebot.ErrInvalidEvent)) {
+				return "failed"
+			}
+			return "unknown"
+		}
+		sent++
+	}
+	return "sent"
+}
+
+// sendBubble sends one bubble's text. Actions (stickers, pokes, voice lines) are
+// recognised but have no transport yet; skipping them still delivers the words.
+func (o *oneBotIntegration) sendBubble(record channelstore.OutboxRecord, bubble channelstore.Bubble) error {
+	text := bubble.Text()
+	if text == "" {
+		return nil
+	}
+	return o.client.SendText(o.ctx, record.Conversation, record.TargetID, text)
+}
+
+// superseded reports whether the person wrote again after this reply was created.
+func (o *oneBotIntegration) superseded(record channelstore.OutboxRecord) bool {
+	o.arrivalMu.Lock()
+	defer o.arrivalMu.Unlock()
+	at, ok := o.lastArrival[record.SessionID]
+	return ok && at.After(record.CreatedAt)
+}
+
+// markArrival records that a person spoke, so an in-flight reply can yield to them.
+func (o *oneBotIntegration) markArrival(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	o.arrivalMu.Lock()
+	o.lastArrival[sessionID] = time.Now()
+	o.arrivalMu.Unlock()
 }
 
 func (o *oneBotIntegration) Close(ctx context.Context) error {
@@ -303,6 +374,8 @@ func (s *Server) oneBotWebhook(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusServiceUnavailable, "OneBot 会话暂时不可用")
 		return
 	}
+	// A reply that is still being typed should yield to the person who just wrote.
+	s.onebot.markArrival(mapping.SessionID)
 	if strings.TrimSpace(envelope.Message.Text) == "/continue" {
 		if err := s.onebot.store.SetInboxState(envelope.EventID, "queued", mapping.SessionID); err != nil {
 			fail(w, http.StatusServiceUnavailable, "OneBot Inbox 暂时不可用")

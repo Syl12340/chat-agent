@@ -2,6 +2,7 @@ package onebot
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,17 +31,42 @@ func TestOwnerPrivateTextNormalization(t *testing.T) {
 	}
 }
 
-func TestRejectsUntrustedOrUnsupportedOneBotEvents(t *testing.T) {
+func TestRejectsUntrustedOneBotEvents(t *testing.T) {
 	cfg := WebhookConfig{AccountID: "10001", OwnerID: "20002"}
 	guest := []byte(`{"self_id":10001,"post_type":"message","message_type":"private","sub_type":"friend","message_id":8,"user_id":30003,"message":"hi"}`)
 	if _, err := Normalize(guest, "10001", cfg); !errors.Is(err, ErrIgnoredEvent) {
 		t.Fatalf("guest error = %v", err)
 	}
 	image := []byte(`{"self_id":10001,"post_type":"message","message_type":"private","sub_type":"friend","message_id":8,"user_id":20002,"message":[{"type":"image","data":{"file":"x"}}]}`)
-	if _, err := Normalize(image, "10001", cfg); !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("unsupported error = %v", err)
-	}
 	if _, err := Normalize(image, "wrong-self", cfg); !errors.Is(err, ErrInvalidEvent) {
 		t.Fatalf("self header error = %v", err)
+	}
+}
+
+// A picture carries no text of its own. Rejecting it told the model the person had
+// said nothing at all; it now arrives as a readable placeholder instead.
+func TestImageOnlyMessageBecomesPlaceholder(t *testing.T) {
+	cfg := WebhookConfig{AccountID: "10001", OwnerID: "20002"}
+	image := []byte(`{"self_id":10001,"post_type":"message","message_type":"private","sub_type":"friend","message_id":8,"user_id":20002,"message":[{"type":"image","data":{"file":"x","url":"https://example.test/x.png"}}]}`)
+	envelope, err := Normalize(image, "10001", cfg)
+	if err != nil {
+		t.Fatalf("image message rejected: %v", err)
+	}
+	if !strings.Contains(envelope.Message.Text, "[图片]") {
+		t.Fatalf("text = %q, want an image placeholder", envelope.Message.Text)
+	}
+}
+
+// A sticker and a voice note reach the model as captions, so a turn that was only
+// an emoji is still a turn the character can answer.
+func TestStickerAndVoiceBecomeCaptions(t *testing.T) {
+	cfg := WebhookConfig{AccountID: "10001", OwnerID: "20002"}
+	body := []byte(`{"self_id":10001,"post_type":"message","message_type":"private","sub_type":"friend","message_id":9,"user_id":20002,"message":[{"type":"mface","data":{"summary":"[开心]"}},{"type":"record","data":{"file":"v.amr"}}]}`)
+	envelope, err := Normalize(body, "10001", cfg)
+	if err != nil {
+		t.Fatalf("sticker message rejected: %v", err)
+	}
+	if !strings.Contains(envelope.Message.Text, "[开心]") || !strings.Contains(envelope.Message.Text, "[语音]") {
+		t.Fatalf("text = %q", envelope.Message.Text)
 	}
 }

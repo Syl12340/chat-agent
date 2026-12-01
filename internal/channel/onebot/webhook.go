@@ -113,9 +113,17 @@ func Normalize(body []byte, selfHeader string, cfg WebhookConfig) (channel.Envel
 	if messageID == "" {
 		return channel.Envelope{}, ErrInvalidEvent
 	}
-	text, err := plainText(incoming.Message)
+	// Read the whole message, not just its text: a picture or a sticker used to
+	// vanish here, so the model was told a person said nothing at all.
+	segments, err := channel.ParseOneBotSegments(incoming.Message)
 	if err != nil {
-		return channel.Envelope{}, err
+		// A message this adapter cannot read is unsupported, not malformed: the
+		// provider is told to stop sending it rather than that its request was bad.
+		return channel.Envelope{}, ErrUnsupported
+	}
+	text := channel.RichMessage{Segments: segments}.Text()
+	if text == "" {
+		return channel.Envelope{}, ErrInvalidEvent
 	}
 	requestID, err := channel.RequestID(accountID, messageID)
 	if err != nil {
@@ -154,47 +162,6 @@ func Normalize(body []byte, selfHeader string, cfg WebhookConfig) (channel.Envel
 		return channel.Envelope{}, err
 	}
 	return envelope, nil
-}
-
-func plainText(raw json.RawMessage) (string, error) {
-	if len(raw) == 0 {
-		return "", ErrInvalidEvent
-	}
-	if raw[0] == '"' {
-		var text string
-		if json.Unmarshal(raw, &text) != nil || strings.Contains(text, "[CQ:") {
-			return "", ErrUnsupported
-		}
-		text = strings.TrimSpace(text)
-		if text == "" || len(text) > 64<<10 {
-			return "", ErrUnsupported
-		}
-		return text, nil
-	}
-	var segments []struct {
-		Type string `json:"type"`
-		Data struct {
-			Text string `json:"text"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &segments); err != nil || len(segments) == 0 {
-		return "", ErrUnsupported
-	}
-	var out strings.Builder
-	for _, segment := range segments {
-		if segment.Type != "text" {
-			return "", ErrUnsupported
-		}
-		if out.Len()+len(segment.Data.Text) > 64<<10 {
-			return "", ErrUnsupported
-		}
-		out.WriteString(segment.Data.Text)
-	}
-	text := strings.TrimSpace(out.String())
-	if text == "" {
-		return "", ErrUnsupported
-	}
-	return text, nil
 }
 
 func decimalID(value string) (int64, error) {

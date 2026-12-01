@@ -56,27 +56,33 @@ func loopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-func (c *ActionClient) SendPrivateText(ctx context.Context, targetID, text string) error {
+// SendText delivers one text bubble to a private chat or a group. The caller names
+// the kind: pushing a group message through the private endpoint reaches the wrong
+// conversation and still reports success, so the kind is required, not defaulted.
+func (c *ActionClient) SendText(ctx context.Context, conversation, targetID, text string) error {
 	target, err := decimalID(targetID)
 	if err != nil || strings.TrimSpace(text) == "" || len(text) > 64<<10 {
 		return ErrInvalidEvent
 	}
-	payload := struct {
-		UserID  int64 `json:"user_id"`
-		Message []struct {
-			Type string            `json:"type"`
-			Data map[string]string `json:"data"`
-		} `json:"message"`
-	}{UserID: target}
-	payload.Message = append(payload.Message, struct {
-		Type string            `json:"type"`
-		Data map[string]string `json:"data"`
-	}{Type: "text", Data: map[string]string{"text": text}})
+	endpoint, idField := "/send_private_msg", "user_id"
+	switch conversation {
+	case "private", "":
+	case "group":
+		endpoint, idField = "/send_group_msg", "group_id"
+	default:
+		return ErrInvalidEvent
+	}
+	payload := map[string]any{
+		idField: target,
+		"message": []map[string]any{
+			{"type": "text", "data": map[string]string{"text": text}},
+		},
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/send_private_msg", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+endpoint, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
