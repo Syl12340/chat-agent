@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
+import { useModalFocus } from '../hooks/useModalFocus.ts'
 import { chatStore, useChatStore } from '../store/chatStore.ts'
 import css from './Modals.module.css'
 
@@ -142,11 +143,16 @@ export function AgentPanelsModal({
   open,
   initialTab = 'memory',
   onClose,
+  embedded = false,
+  allowedTabs,
 }: {
   open: boolean
   initialTab?: AgentPanelTab
   onClose: () => void
+  embedded?: boolean
+  allowedTabs?: AgentPanelTab[]
 }) {
+  const modalRef = useModalFocus(open && !embedded, onClose)
   const snap = useChatStore()
   const [tab, setTab] = useState<AgentPanelTab>(initialTab)
   const [memories, setMemories] = useState<MemoryItem[]>([])
@@ -154,6 +160,7 @@ export function AgentPanelsModal({
   const [roleDoc, setRoleDoc] = useState<{ identity: string; rules: string; profile: string } | null>(null)
   const [roleFile, setRoleFile] = useState<'IDENTITY.md' | 'RULES.md' | 'PROFILE.md'>('IDENTITY.md')
   const [roleText, setRoleText] = useState('')
+  const roleDrafts = useRef<Record<string, string>>({})
   const [proposals, setProposals] = useState<RoleProposalItem[]>([])
   const [companionSnap, setCompanionSnap] = useState<CompanionSnapshot | null>(null)
   const [companionForm, setCompanionForm] = useState<CompanionPrefs>({
@@ -198,7 +205,7 @@ export function AgentPanelsModal({
           `/api/roles/${encodeURIComponent(roleId)}`,
         )
         setRoleDoc(doc)
-        setRoleText(roleFile === 'IDENTITY.md' ? doc.identity : roleFile === 'RULES.md' ? doc.rules : doc.profile)
+        setRoleText(roleDrafts.current[`${roleId}:${roleFile}`] ?? (roleFile === 'IDENTITY.md' ? doc.identity : roleFile === 'RULES.md' ? doc.rules : doc.profile))
       } else if (target === 'proposals') {
         const list = await chatStore.client.json<RoleProposalItem[]>(`/api/roles/${encodeURIComponent(roleId)}/proposals`)
         setProposals(Array.isArray(list) ? list : [])
@@ -305,6 +312,7 @@ export function AgentPanelsModal({
         },
       )
       setRoleDoc(updated)
+      delete roleDrafts.current[`${roleId}:${roleFile}`]
       setMsg('角色文档已保存，新请求将使用更新后的设定。')
     } catch (err) {
       setMsg((err as Error).message || '保存失败')
@@ -469,15 +477,15 @@ export function AgentPanelsModal({
   }
 
   return (
-    <div className={css.backdrop} role="dialog" aria-modal="true" aria-labelledby="spa-agent-panels-title" onClick={e => { if (e.target === e.currentTarget) onClose() }}>
-      <div className={css.modal}>
-        <header className={css.modalHeader}>
-          <h2 id="spa-agent-panels-title">记忆、角色与学习工作台</h2>
+    <div ref={modalRef} tabIndex={-1} className={embedded ? css.embeddedPanel : css.backdrop} role={embedded ? undefined : 'dialog'} aria-modal={embedded ? undefined : true} aria-labelledby={embedded ? undefined : 'spa-agent-panels-title'} onClick={e => { if (!embedded && e.target === e.currentTarget) onClose() }}>
+      <div data-unsaved={Object.keys(roleDrafts.current).length > 0 ? "true" : undefined} className={embedded ? css.embeddedPanel : css.modal}>
+        {!embedded && <header className={css.modalHeader}>
+          <h2 id="spa-agent-panels-title">资料与活动</h2>
           <button type="button" className={css.closeBtn} aria-label="关闭工作台" onClick={onClose}>×</button>
-        </header>
+        </header>}
 
         <div className={css.tabs} role="tablist">
-          {TABS.map(([id, label]) => (
+          {TABS.filter(([id]) => !allowedTabs || allowedTabs.includes(id)).map(([id, label]) => (
             <button
               key={id}
               type="button"
@@ -532,7 +540,7 @@ export function AgentPanelsModal({
                     const next = e.target.value as 'IDENTITY.md' | 'RULES.md' | 'PROFILE.md'
                     setRoleFile(next)
                     if (roleDoc) {
-                      setRoleText(next === 'IDENTITY.md' ? roleDoc.identity : next === 'RULES.md' ? roleDoc.rules : roleDoc.profile)
+                      setRoleText(roleDrafts.current[`${roleId}:${next}`] ?? (next === 'IDENTITY.md' ? roleDoc.identity : next === 'RULES.md' ? roleDoc.rules : roleDoc.profile))
                     }
                   }}
                 >
@@ -543,9 +551,10 @@ export function AgentPanelsModal({
               </label>
               <label className={css.field}>
                 <span>文档内容</span>
-                <textarea rows={9} value={roleText} onChange={e => setRoleText(e.target.value)} />
+                <textarea rows={9} value={roleText} onChange={e => { roleDrafts.current[`${roleId}:${roleFile}`] = e.target.value; setRoleText(e.target.value) }} />
               </label>
               <button type="submit" className={clsx(css.btn, css.btnPrimary)}>保存当前文档</button>
+              {roleDrafts.current[`${roleId}:${roleFile}`] !== undefined && <p data-unsaved="true" className={css.hint} role="status">有未保存的修改，切换页面会保留草稿；关闭设置前请保存。</p>}
             </form>
           )}
 

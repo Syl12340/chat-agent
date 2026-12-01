@@ -116,6 +116,12 @@ export function ModelThinking({ state, disabled = false, onSelect }: ModelThinki
       role="dialog"
       aria-label="选择模型与思考强度"
       className={css.panel}
+      onKeyDown={event => {
+        if (!['ArrowDown','ArrowUp'].includes(event.key)) return
+        const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
+        const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
+        event.preventDefault(); buttons[(index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus()
+      }}
       onClose={() => {
         setOpen(false)
         triggerRef.current?.focus({ preventScroll: true })
@@ -144,7 +150,7 @@ export function ModelThinking({ state, disabled = false, onSelect }: ModelThinki
               type="button"
               className={clsx(css.row, item.id === state.model && css.rowActive)}
               aria-pressed={item.id === state.model}
-              onClick={() => choose(item.id, state.thinking)}
+              onClick={() => choose(item.id, item.thinking.includes(state.thinking) ? state.thinking : item.thinking[0] || 'off')}
             >
               <span className={css.rowLabel}>{item.label || item.id}</span>
               {item.id === state.model && <span className={css.rowMark} aria-hidden="true">✓</span>}

@@ -2,6 +2,19 @@ import { useEffect, useState } from 'react'
 import clsx from 'clsx'
 import { chatStore, useChatStore } from '../store/chatStore.ts'
 import css from './Modals.module.css'
+import { ConfirmActionItem } from './ConfirmActionItem.tsx'
+import { useModalFocus } from '../hooks/useModalFocus.ts'
+import { AgentPanelsModal, type AgentPanelTab } from './AgentPanelsModal.tsx'
+
+const GROUPS = [
+  ['general', '通用与外观'], ['roles', '角色与人设'], ['memory', '长期记忆'],
+  ['sandbox', '执行与沙箱'], ['channels', 'IM 频道与仿生'], ['models', '模型与用量'],
+] as const
+type SettingsGroup = typeof GROUPS[number][0]
+const GROUP_TABS: Partial<Record<SettingsGroup, AgentPanelTab[]>> = {
+  roles: ['role', 'proposals'], memory: ['memory', 'life'],
+  sandbox: ['local-agent'], channels: ['companion', 'topics', 'care'],
+}
 
 export type ThemePreference = 'auto' | 'light' | 'dark'
 const THEME_STORAGE_KEY = 'chat-theme-mode'
@@ -69,6 +82,15 @@ const GATEWAY_LABELS: Record<string, string> = {
 }
 
 export function SettingsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const [closeWarning, setCloseWarning] = useState(false)
+  const requestClose = () => {
+    if (modalRef.current?.querySelector('[data-unsaved="true"]')) { setCloseWarning(true); return }
+    onClose()
+  }
+  const modalRef = useModalFocus(open, requestClose)
+  const [group, setGroup] = useState<SettingsGroup>('general')
+  const [detailOpen, setDetailOpen] = useState(false)
+  const [visited, setVisited] = useState<SettingsGroup[]>([])
   const snap = useChatStore()
   const [theme, setTheme] = useState<ThemePreference>(() => readThemePreference())
   const [devices, setDevices] = useState<DeviceRecord[]>([])
@@ -177,8 +199,6 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   }
 
   const revokeChannelIdentity = async (item: ChannelIdentityRecord) => {
-    const label = GATEWAY_LABELS[item.platform] || item.platform
-    if (typeof confirm === 'function' && !confirm(`解绑 ${label} 的这个账号？之后需要重新使用绑定码。`)) return
     try {
       await chatStore.client.json(`/api/channels/identities/${encodeURIComponent(item.id)}`, { method: 'DELETE' })
       setStatusMsg('已解绑；未结算的私聊投递已停止。')
@@ -207,15 +227,31 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   const linkableChannelSessions = snap.sessions.filter(s => Boolean(s.channel) && s.id !== snap.currentSessionId)
 
   return (
-    <div className={css.backdrop} role="dialog" aria-modal="true" aria-labelledby="spa-settings-title" onClick={e => { if (e.target === e.currentTarget) onClose() }}>
-      <div className={css.modal}>
+    <div ref={modalRef} tabIndex={-1} className={css.backdrop} role="dialog" aria-modal="true" aria-labelledby="spa-settings-title" onClick={e => { if (e.target === e.currentTarget) requestClose() }}>
+      <div className={clsx(css.modal, css.settingsModal)}>
         <header className={css.modalHeader}>
-          <h2 id="spa-settings-title">设置与连接</h2>
-          <button type="button" className={css.closeBtn} aria-label="关闭设置" onClick={onClose}>×</button>
+          <h2 id="spa-settings-title">设置</h2>
+          <button type="button" className={css.closeBtn} aria-label="关闭设置" onClick={requestClose}>×</button>
         </header>
 
-        <div className={css.modalBody}>
-          <section className={css.section}>
+        {closeWarning && <div className={css.closeWarning} role="alert">
+          <span>有尚未保存的修改。</span>
+          <button type="button" className={css.btn} onClick={() => { setCloseWarning(false); modalRef.current?.querySelector<HTMLElement>('[data-settings-detail]')?.focus() }}>继续编辑</button>
+          <ConfirmActionItem className={clsx(css.btn)} onConfirm={() => { setCloseWarning(false); setForm({id:"",label:"",base_url:"",model:"",api_key:"",vision:false,thinking:false}); onClose() }}>放弃修改并关闭</ConfirmActionItem>
+        </div>}
+        <div className={clsx(css.settingsLayout, detailOpen && css.settingsDetailOpen)}>
+          <nav className={css.settingsNav} aria-label="设置分组">
+            {GROUPS.map(([id, label]) => <button key={id} type="button"
+              aria-current={group === id ? 'page' : undefined}
+              onClick={() => { setGroup(id); setVisited(items => items.includes(id) ? items : [...items, id]); setDetailOpen(true); setStatusMsg(''); requestAnimationFrame(() => modalRef.current?.querySelector<HTMLElement>('[data-settings-detail]')?.focus()) }}>{label}</button>)}
+          </nav>
+        <div data-settings-detail tabIndex={-1} className={clsx(css.modalBody, css.settingsDetail)}>
+          <button type="button" className={css.settingsBack} onClick={() => { setDetailOpen(false); requestAnimationFrame(() => modalRef.current?.querySelector<HTMLElement>('[aria-current="page"]')?.focus()) }}>← 设置</button>
+          {visited.filter(id => GROUP_TABS[id]).map(id => <div key={id} hidden={group !== id}>
+            <AgentPanelsModal open={open} embedded initialTab={GROUP_TABS[id]![0]!}
+              allowedTabs={GROUP_TABS[id]!} onClose={onClose} />
+          </div>)}
+          <section hidden={group !== 'general'} className={css.section}>
             <h3>外观主题</h3>
             <div className={css.row} role="radiogroup" aria-label="外观主题">
               {(
@@ -239,8 +275,16 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
             </div>
           </section>
 
-          <section className={css.section}>
+          <section hidden={group !== 'general'} className={css.section}>
             <h3>连接信息</h3>
+            {/ChatAgentAndroid\//.test(navigator.userAgent) && <div className={css.row}>
+              {([['refresh','刷新页面'],['checkUpdate','检查 App 更新'],['openServer','服务器连接']] as const).map(([action,label]) => <button key={action} type="button" className={css.btn} onClick={() => {
+                const shell = (window as unknown as {ChatAndroidShell?: Record<string,()=>Promise<unknown>>}).ChatAndroidShell
+                if (!shell?.[action]) { setStatusMsg('客户端连接尚未就绪。'); return }
+                void shell[action]().catch(error=>setStatusMsg(error.message || '操作失败'))
+              }}>{label}</button>)}
+            </div>}
+            <p className={css.hint}>客户端版本：{/ChatAgentAndroid\/([^\s]+)/.exec(navigator.userAgent)?.[1] || '网页版'}</p>
             <dl className={css.kvGrid}>
               <dt>服务端版本</dt>
               <dd>{snap.config?.version || '未知'}</dd>
@@ -269,7 +313,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
             </div>
           </section>
 
-          <section className={css.section}>
+          <section hidden={group !== 'models'} className={css.section}>
             <h3>上下文整理</h3>
             <p className={css.muted}>{compactMsg}</p>
             <div className={css.row}>
@@ -292,7 +336,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
 
           {snap.config?.device_admin && (
             <>
-              <section className={css.section}>
+              <section hidden={group !== 'channels'} className={css.section}>
                 <div className={css.row}>
                   <h3>聊天渠道与 IM 绑定</h3>
                   <button type="button" className={css.btn} onClick={() => void refreshData()}>刷新</button>
@@ -331,9 +375,9 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                         <div className={css.row}>
                           <strong>{GATEWAY_LABELS[ident.platform] || ident.platform}</strong>
                           <span className={css.muted}>已绑定 · {masked}</span>
-                          <button type="button" className={clsx(css.btn, css.btnDanger)} onClick={() => void revokeChannelIdentity(ident)}>
+                          <ConfirmActionItem className={clsx(css.btn, css.btnDanger)} onConfirm={() => revokeChannelIdentity(ident)}>
                             解绑
-                          </button>
+                          </ConfirmActionItem>
                         </div>
                       </div>
                     )
@@ -372,7 +416,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                 )}
               </section>
 
-              <section className={css.section}>
+              <section hidden={group !== 'sandbox'} className={css.section}>
                 <h3>设备管理</h3>
                 {devices.length === 0 ? (
                   <p className={css.muted}>暂无已登记设备。</p>
@@ -392,9 +436,9 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                           </button>
                         )}
                         {dev.status !== 'revoked' && (
-                          <button type="button" className={clsx(css.btn, css.btnDanger)} onClick={() => void updateDeviceStatus(dev.id, 'revoked')}>
+                          <ConfirmActionItem className={clsx(css.btn, css.btnDanger)} onConfirm={() => updateDeviceStatus(dev.id, 'revoked')}>
                             吊销
-                          </button>
+                          </ConfirmActionItem>
                         )}
                       </div>
                     </div>
@@ -402,21 +446,21 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                 )}
               </section>
 
-              <section className={css.section}>
+              <section hidden={group !== 'models'} className={css.section}>
                 <h3>模型服务配置</h3>
                 {models.map(m => (
                   <div key={m.id} className={css.itemCard}>
                     <div className={css.row}>
                       <strong>{m.label}</strong>
                       <code className={css.muted}>{m.model}</code>
-                      <button type="button" className={clsx(css.btn, css.btnDanger)} onClick={() => void deleteModelConfig(m.id)}>
+                      <ConfirmActionItem className={clsx(css.btn, css.btnDanger)} onConfirm={() => deleteModelConfig(m.id)}>
                         删除
-                      </button>
+                      </ConfirmActionItem>
                     </div>
                     <span className={css.muted}>{m.base_url}</span>
                   </div>
                 ))}
-                <form onSubmit={e => void submitModelConfig(e)} className={css.section}>
+                <form data-unsaved={Object.values(form).some(Boolean) ? "true" : undefined} onSubmit={e => void submitModelConfig(e)} className={css.section}>
                   <label className={css.field}>
                     <span>配置标识</span>
                     <input required pattern="[A-Za-z0-9_-]+" value={form.id} onChange={e => setForm({ ...form, id: e.target.value })} placeholder="例如 ecnu-personal" />
@@ -445,13 +489,17 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                     <input type="checkbox" checked={form.thinking} onChange={e => setForm({ ...form, thinking: e.target.checked })} />
                     <span>支持思考强度</span>
                   </label>
-                  <button type="submit" className={clsx(css.btn, css.btnPrimary)}>添加模型配置</button>
+                  <div className={css.saveBar}>
+                    {Object.values(form).some(Boolean) && <><span>有未保存更改</span><button type="button" className={css.btn} onClick={() => setForm({id:'',label:'',base_url:'',model:'',api_key:'',vision:false,thinking:false})}>重置</button></>}
+                    <button type="submit" className={clsx(css.btn, css.btnPrimary)}>保存配置</button>
+                  </div>
                 </form>
               </section>
             </>
           )}
 
           {statusMsg && <p className={css.status}>{statusMsg}</p>}
+        </div>
         </div>
       </div>
     </div>

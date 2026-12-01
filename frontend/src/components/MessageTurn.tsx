@@ -1,3 +1,4 @@
+import { ConfirmActionItem } from './ConfirmActionItem.tsx'
 import { useEffect, useState } from 'react'
 import clsx from 'clsx'
 import type {
@@ -217,9 +218,7 @@ export function MessageTurn({
             {turn.isSupplement && <span className={css.supplementTag}>已补充提示</span>}
             {turn.statusText && <span>{turn.statusText}</span>}
             {turn.canDeleteTurn && onDeleteTurn && (
-              <button type="button" className={css.actionBtn} onClick={onDeleteTurn}>
-                删除这轮记录
-              </button>
+              <ConfirmActionItem className={clsx(css.actionBtn)} onConfirm={onDeleteTurn}>删除这轮记录</ConfirmActionItem>
             )}
           </div>
         )}

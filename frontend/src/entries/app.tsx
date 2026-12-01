@@ -1,3 +1,6 @@
+import { CommandPalette } from '../components/CommandPalette.tsx'
+import { ModelThinking } from '../model-thinking/ModelThinking.tsx'
+import { ContextPanel } from '../components/ContextPanel.tsx'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import '../styles/tokens.css'
@@ -55,6 +58,7 @@ function ChatApp() {
   const snap = useChatStore()
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readRailCollapsed)
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false)
+  const [commandOpen, setCommandOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [agentPanelsOpen, setAgentPanelsOpen] = useState(false)
   const [agentPanelsTab, setAgentPanelsTab] = useState<AgentPanelTab>('memory')
@@ -63,21 +67,21 @@ function ChatApp() {
   const dismissTopLayerRef = useRef<() => boolean>(() => false)
 
   dismissTopLayerRef.current = () => {
+    if (commandOpen) { setCommandOpen(false); return true }
     if (snap.previewImageUrl) {
       chatStore.setPreviewImageUrl('')
       return true
     }
-    if (snap.artifactDrawer.open) {
-      chatStore.closeArtifactDrawer()
-      return true
-    }
     if (settingsOpen) {
-      setSettingsOpen(false)
+      document.querySelector<HTMLButtonElement>('[aria-label="关闭设置"]')?.click()
       return true
     }
     if (agentPanelsOpen) {
       setAgentPanelsOpen(false)
       return true
+    }
+    if (document.querySelector('[data-inspector="true"]')) {
+      window.dispatchEvent(new Event('chat-close-inspector')); return true
     }
     if (mobileDrawerOpen) {
       setMobileDrawerOpen(false)
@@ -88,6 +92,9 @@ function ChatApp() {
 
   useEffect(() => {
     applyThemePreference(readThemePreference())
+    if ('serviceWorker' in navigator && window.isSecureContext && !/ChatAgentAndroid\//.test(navigator.userAgent)) {
+      void navigator.serviceWorker.register('/sw.js').catch(() => {})
+    }
     if (typeof navigator !== 'undefined' && /ChatAgentAndroid\//.test(navigator.userAgent)) {
       document.body.dataset.nativeInsets = ''
     }
@@ -103,6 +110,10 @@ function ChatApp() {
       }
     }
     const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !document.querySelector('dialog[open], [aria-modal="true"]')) {
+        if (event.key.toLowerCase() === 'k') { event.preventDefault(); setCommandOpen(true); return }
+        if (event.key.toLowerCase() === 'b') { event.preventDefault(); setSidebarCollapsed(prev => { const next=!prev; try{localStorage.setItem('chat-rail',next?'1':'0')}catch{} return next }); return }
+      }
       if (event.key === 'Escape' && dismissTopLayerRef.current()) {
         event.preventDefault()
       }
@@ -267,7 +278,7 @@ function ChatApp() {
         onResetChat={() => void chatStore.resetCurrentSession()}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenAgentPanels={() => {
-          setAgentPanelsTab('memory')
+          setAgentPanelsTab('tasks')
           setAgentPanelsOpen(true)
         }}
         pendingBadgeCount={snap.pendingMemoryCount}
@@ -285,6 +296,16 @@ function ChatApp() {
         }}
         mobileDrawerOpen={mobileDrawerOpen}
         onSetMobileDrawerOpen={setMobileDrawerOpen}
+        modelSelector={<ModelThinking state={snap.modelState} disabled={!snap.authenticated || snap.isSubmitting} onSelect={(model, thinking) => chatStore.selectModelThinking(model, thinking)} />}
+        contextPanel={<ContextPanel />}
+        onExportChat={() => {
+          const text = snap.turns.map(turn => `## ${turn.role === 'user' ? '我' : '助手'}\n\n${turn.text || ''}`).join('\n\n')
+          const bridge = (window as unknown as {ChatAndroidExports?: {saveText: (text:string,name:string)=>boolean}}).ChatAndroidExports
+          if (bridge?.saveText(text, 'chat-agent.md')) return
+          const url = URL.createObjectURL(new Blob([text], {type:'text/markdown;charset=utf-8'}))
+          const a = document.createElement('a'); a.href=url; a.download='chat-agent.md'; a.click(); setTimeout(()=>URL.revokeObjectURL(url),1000)
+        }}
+        onCompactChat={() => { void chatStore.compactCurrentSession().then(() => chatStore.setNotice('上下文已整理。')).catch(error => chatStore.setNotice(error.message)) }}
         chatTitle={chatTitle}
         connectionLabel={connLabel}
         isDemo={Boolean(snap.config?.demo)}
@@ -368,6 +389,13 @@ function ChatApp() {
               onSelectModelThinking={(model, thinking) => chatStore.selectModelThinking(model, thinking)}
               drafts={snap.draftImages.map(d => ({ id: d.id, url: d.url }))}
               imageHint={snap.imageHint}
+              canVoiceInput={nativeShell}
+              onVoiceInput={() => {
+                const session = snap.currentSessionId
+                const voice = (window as unknown as {ChatAndroidVoice?: {recognize:()=>Promise<{text?:string;available?:boolean;canceled?:boolean}>}}).ChatAndroidVoice
+                if(!voice){chatStore.setNotice('语音服务尚未就绪，可使用键盘语音输入。');return}
+                void voice.recognize().then(result=>{if(result.text && chatStore.getSnapshot().currentSessionId === session)chatStore.setDraftText(result.text)}).catch(error=>chatStore.setNotice(error.message))
+              }}
               canPickImages={Boolean(selectedModelOption?.vision)}
               canPickCamera={!nativeShell && typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches && Boolean(selectedModelOption?.vision)}
               canPickCourseware={Boolean(snap.config)}
@@ -465,8 +493,9 @@ function ChatApp() {
         )}
       </LayoutShell>
 
+      <CommandPalette open={commandOpen} onClose={()=>setCommandOpen(false)} onSettings={()=>setSettingsOpen(true)} />
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
-      <AgentPanelsModal open={agentPanelsOpen} initialTab={agentPanelsTab} onClose={() => setAgentPanelsOpen(false)} />
+      <AgentPanelsModal open={agentPanelsOpen} allowedTabs={['tasks', 'activities', 'courseware']} initialTab={agentPanelsTab} onClose={() => setAgentPanelsOpen(false)} />
 
       {snap.previewImageUrl && (
         <div

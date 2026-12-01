@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { AdaptiveMenu } from './AdaptiveMenu.tsx'
+import { useEffect, useRef } from 'react'
 import clsx from 'clsx'
-import { ModelThinking, type ModelState } from '../model-thinking/ModelThinking.tsx'
+import { type ModelState } from '../model-thinking/ModelThinking.tsx'
 import css from './ComposerDock.module.css'
 
 export interface DraftAttachment {
@@ -54,8 +55,6 @@ export function ComposerDock({
   isStopping = false,
   disabled = false,
   canSend = true,
-  modelState,
-  onSelectModelThinking,
   drafts = [],
   imageHint = '',
   canPickImages = true,
@@ -78,8 +77,6 @@ export function ComposerDock({
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const cameraInputRef = useRef<HTMLInputElement>(null)
-  const menuWrapRef = useRef<HTMLDivElement>(null)
-  const [menuOpen, setMenuOpen] = useState(false)
 
   // Auto-resize textarea cleanly without layout jitter
   useEffect(() => {
@@ -88,25 +85,6 @@ export function ComposerDock({
     el.style.height = 'auto'
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`
   }, [value])
-
-  // Close attachment menu when clicking outside
-  useEffect(() => {
-    if (!menuOpen) return
-    const handleOutside = (event: MouseEvent) => {
-      if (menuWrapRef.current && !menuWrapRef.current.contains(event.target as Node)) {
-        setMenuOpen(false)
-      }
-    }
-    const handleKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setMenuOpen(false)
-    }
-    document.addEventListener('mousedown', handleOutside)
-    document.addEventListener('keydown', handleKey)
-    return () => {
-      document.removeEventListener('mousedown', handleOutside)
-      document.removeEventListener('keydown', handleKey)
-    }
-  }, [menuOpen])
 
   const trimmed = value.trim()
   const hasDraftImages = drafts.length > 0
@@ -219,29 +197,14 @@ export function ComposerDock({
         )}
 
         <div className={css.toolbar}>
-          <div className={css.toolbarLeft} ref={menuWrapRef}>
-            <button
-              type="button"
-              className={css.iconBtn}
-              aria-label="添加附件或挂载工作区资料"
-              aria-expanded={menuOpen}
-              disabled={disabled || isSubmitting}
-              onClick={() => setMenuOpen(prev => !prev)}
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M12 5v14M5 12h14" />
-              </svg>
-            </button>
-
-            {menuOpen && (
-              <div className={css.menu} role="menu" aria-label="附件与工作区挂载">
+          <div className={css.toolbarLeft}>
+            <AdaptiveMenu label="添加附件" trigger="＋" disabled={disabled || isSubmitting}>
                 <button
                   type="button"
-                  role="menuitem"
+                  data-close-menu="true"
                   className={css.menuItem}
                   disabled={!canPickImages || !onPickImages || drafts.length >= 3}
                   onClick={() => {
-                    setMenuOpen(false)
                     fileInputRef.current?.click()
                   }}
                 >
@@ -250,12 +213,11 @@ export function ComposerDock({
                 {canPickCamera && onPickCamera && (
                   <button
                     type="button"
-                    role="menuitem"
+                    data-close-menu="true"
                     className={css.menuItem}
                     disabled={!canPickImages || drafts.length >= 3}
                     onClick={() => {
-                      setMenuOpen(false)
-                      cameraInputRef.current?.click()
+                        cameraInputRef.current?.click()
                     }}
                   >
                     <span>拍照上传</span>
@@ -264,12 +226,11 @@ export function ComposerDock({
                 {onOpenCourseware && (
                   <button
                     type="button"
-                    role="menuitem"
+                    data-close-menu="true"
                     className={css.menuItem}
                     disabled={!canPickCourseware}
                     onClick={() => {
-                      setMenuOpen(false)
-                      onOpenCourseware()
+                        onOpenCourseware()
                     }}
                   >
                     <span>挂载课件资料</span>
@@ -278,18 +239,16 @@ export function ComposerDock({
                 {canVoiceInput && onVoiceInput && (
                   <button
                     type="button"
-                    role="menuitem"
+                    data-close-menu="true"
                     className={css.menuItem}
                     onClick={() => {
-                      setMenuOpen(false)
-                      onVoiceInput()
+                        onVoiceInput()
                     }}
                   >
                     <span>语音输入</span>
                   </button>
                 )}
-              </div>
-            )}
+            </AdaptiveMenu>
 
             {hostWorkspaceEnabled !== null && onToggleHostWorkspace && (
               <button
@@ -312,11 +271,7 @@ export function ComposerDock({
           </div>
 
           <div className={css.toolbarRight}>
-            <ModelThinking
-              state={modelState}
-              disabled={disabled || isSubmitting}
-              onSelect={onSelectModelThinking}
-            />
+
 
             {isStreaming && (
               <button

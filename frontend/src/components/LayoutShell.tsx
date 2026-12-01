@@ -1,3 +1,6 @@
+import { useEffect, useRef, useState } from 'react'
+import { AdaptiveMenu } from './AdaptiveMenu.tsx'
+import { ConfirmActionItem } from './ConfirmActionItem.tsx'
 import clsx from 'clsx'
 import type { SessionInfo } from '../types/events.ts'
 import css from './LayoutShell.module.css'
@@ -48,6 +51,10 @@ export interface LayoutShellProps {
   onConversationScroll?: () => void
   artifactDrawer: ArtifactDrawerState
   onCloseArtifactDrawer: () => void
+  modelSelector?: React.ReactNode
+  contextPanel?: React.ReactNode
+  onExportChat?: () => void
+  onCompactChat?: () => void
   composer: React.ReactNode
   children: React.ReactNode
 }
@@ -99,8 +106,29 @@ export function LayoutShell({
   artifactDrawer,
   onCloseArtifactDrawer,
   composer,
+  modelSelector, contextPanel, onExportChat, onCompactChat,
   children,
 }: LayoutShellProps) {
+  const [contextOpen, setContextOpen] = useState(false)
+  const [drawerPinned, setDrawerPinned] = useState(false)
+  const [drawerWidth, setDrawerWidth] = useState(460)
+  const drawerRef = useRef<HTMLElement>(null)
+  const showDrawer = artifactDrawer.open || drawerPinned
+  useEffect(() => { if (artifactDrawer.open) setContextOpen(false) }, [artifactDrawer.open, artifactDrawer.title])
+  useEffect(() => {
+    if (!showDrawer) return
+    const previous = document.activeElement as HTMLElement | null
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || document.querySelector('dialog[open], [aria-modal="true"]')) return
+      event.preventDefault(); event.stopImmediatePropagation(); setContextOpen(false); setDrawerPinned(false); onCloseArtifactDrawer()
+    }
+    const close = () => { setContextOpen(false); setDrawerPinned(false); onCloseArtifactDrawer() }
+    window.addEventListener('chat-close-inspector', close)
+    document.addEventListener('keydown', key)
+    drawerRef.current?.focus({preventScroll:true})
+    return () => { window.removeEventListener('chat-close-inspector', close); document.removeEventListener('keydown', key); previous?.isConnected && previous.focus({preventScroll:true}) }
+  }, [showDrawer])
+  const railOnly = sidebarCollapsed && !mobileDrawerOpen
   const filterNorm = sessionFilter.trim().toLocaleLowerCase()
   const filteredSessions = sessions.filter(item =>
     !filterNorm ||
@@ -123,7 +151,7 @@ export function LayoutShell({
       <aside
         className={clsx(
           css.sidebar,
-          sidebarCollapsed && css.sidebarCollapsed,
+          railOnly && css.sidebarCollapsed,
           mobileDrawerOpen && css.sidebarMobileOpen,
         )}
         aria-label="会话导航"
@@ -131,7 +159,7 @@ export function LayoutShell({
         <div className={css.brandRow}>
           <a className={css.brandLink} href="/" aria-label="chat-agent 首页">
             <img src="/icon-192.png" alt="" width={28} height={28} />
-            {!sidebarCollapsed && <span>chat-agent</span>}
+            {!railOnly && <span>chat-agent</span>}
           </a>
         </div>
 
@@ -143,10 +171,10 @@ export function LayoutShell({
           title="开始新会话"
         >
           <span aria-hidden="true">＋</span>
-          {!sidebarCollapsed && <span>开始新会话</span>}
+          {!railOnly && <span>开始新会话</span>}
         </button>
 
-        {!sidebarCollapsed && (
+        {!railOnly && (
           <>
             <label className="sr-only" htmlFor="spa-session-filter">筛选会话标题</label>
             <input
@@ -191,16 +219,9 @@ export function LayoutShell({
                         >
                           {item.title || '新会话'}
                         </button>
-                        <button
-                          type="button"
-                          className={css.sessionDelete}
-                          disabled={navigationLocked}
-                          aria-label={`删除会话 ${item.title || '新会话'}`}
-                          title="删除会话"
-                          onClick={() => onDeleteSession(item)}
-                        >
-                          ×
-                        </button>
+                        <AdaptiveMenu label={`会话操作：${item.title || '新会话'}`} trigger="⋯" disabled={navigationLocked}>
+                          <ConfirmActionItem onConfirm={() => onDeleteSession(item)}>删除会话</ConfirmActionItem>
+                        </AdaptiveMenu>
                       </div>
                     </div>
                   )
@@ -218,7 +239,7 @@ export function LayoutShell({
                   onOpenAgentPanels()
                 }}
               >
-                <span>记忆、日程与工作台</span>
+                <span>资料与活动</span>
                 {pendingBadgeCount > 0 && <span className={css.badgeCount}>{pendingBadgeCount}</span>}
               </button>
               <button
@@ -229,11 +250,12 @@ export function LayoutShell({
                   onOpenSettings()
                 }}
               >
-                <span>设置与连接</span>
+                <span>设置</span>
               </button>
             </div>
           </>
         )}
+        {railOnly && <button type="button" className={css.footerBtn} title="设置" aria-label="设置" onClick={onOpenSettings}>⚙</button>}
       </aside>
 
       <main className={css.mainPanel}>
@@ -264,37 +286,21 @@ export function LayoutShell({
               </svg>
             </button>
             <div className={css.titleWrap}>
-              <span className={css.chatTitle}>{chatTitle}</span>
+              <div className={css.chatTitle}>{modelSelector || chatTitle}</div>
               {connectionLabel && <span className={css.connStatus}>{connectionLabel}</span>}
             </div>
           </div>
 
           <div className={css.topbarRight}>
             {isDemo && <span className={css.demoPill}>本地演示</span>}
-            <button
-              type="button"
-              className={css.iconBtn}
-              disabled={navigationLocked || !currentSessionId}
-              aria-label="重置当前会话"
-              title="重置当前会话"
-              onClick={onResetChat}
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M4 10a8 8 0 1 1 1 7M4 4v6h6" />
-              </svg>
-            </button>
-            <button
-              type="button"
-              className={css.iconBtn}
-              aria-label="设置"
-              title="设置"
-              onClick={onOpenSettings}
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <circle cx="12" cy="12" r="3" />
-                <path d="M12 2v3M12 19v3M4.93 4.93l2.12 2.12M16.95 16.95l2.12 2.12M2 12h3M19 12h3M4.93 19.07l2.12-2.12M16.95 7.05l2.12-2.12" />
-              </svg>
-            </button>
+            <button type="button" className={css.iconBtn} aria-label="上下文与产物" aria-expanded={showDrawer}
+              onClick={() => { if (showDrawer) { setContextOpen(false); setDrawerPinned(false); onCloseArtifactDrawer() } else { setDrawerPinned(true); setContextOpen(true) } }}>▤</button>
+            <AdaptiveMenu label="会话更多" trigger="⋯">
+              <button type="button" data-close-menu="true" onClick={onExportChat} disabled={!currentSessionId}>导出 Markdown</button>
+              <button type="button" data-close-menu="true" onClick={onCompactChat} disabled={navigationLocked || !currentSessionId}>整理上下文</button>
+              <button type="button" data-close-menu="true" onClick={onOpenSettings}>设置</button>
+              <ConfirmActionItem disabled={navigationLocked || !currentSessionId} onConfirm={onResetChat}>重置对话上下文</ConfirmActionItem>
+            </AdaptiveMenu>
           </div>
         </header>
 
@@ -324,25 +330,34 @@ export function LayoutShell({
         </div>
       </main>
 
-      {artifactDrawer.open && (
-        <aside className={css.artifactDrawer} aria-label={artifactDrawer.title || '预览抽屉'}>
+      {showDrawer && (
+        <aside data-inspector="true" ref={drawerRef} tabIndex={-1} style={{width: drawerWidth}} className={css.artifactDrawer} aria-label={artifactDrawer.title || '预览抽屉'}>
+          <div className={css.resizeHandle} role="separator" aria-label="调整详情宽度" aria-orientation="vertical" tabIndex={0}
+            aria-valuemin={360} aria-valuemax={640} aria-valuenow={drawerWidth}
+            onKeyDown={event => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); setDrawerWidth(w => Math.max(360, Math.min(640, w + (event.key === 'ArrowLeft' ? 20 : -20)))) } }}
+            onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId) }}
+            onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) setDrawerWidth(Math.max(360, Math.min(640, innerWidth - event.clientX))) }} />
+          <nav className={css.drawerTabs} aria-label="详情分类">
+            <button type="button" aria-pressed={!contextOpen} onClick={() => setContextOpen(false)}>产物与终端</button>
+            <button type="button" aria-pressed={contextOpen} onClick={() => setContextOpen(true)}>上下文与权限</button>
+          </nav>
           <header className={css.drawerHeader}>
             <div className={css.drawerTitleWrap}>
               <span className={css.drawerEyebrow}>{artifactDrawer.eyebrow || '详情与产物'}</span>
-              <h2 className={css.drawerTitle} title={artifactDrawer.title}>{artifactDrawer.title}</h2>
+              <h2 className={css.drawerTitle} title={artifactDrawer.title}>{contextOpen ? '上下文与权限' : artifactDrawer.title || '暂无打开的产物'}</h2>
             </div>
             <button
               type="button"
               className={css.iconBtn}
               aria-label="关闭预览抽屉"
-              onClick={onCloseArtifactDrawer}
+              onClick={() => { setContextOpen(false); setDrawerPinned(false); onCloseArtifactDrawer() }}
             >
               ×
             </button>
           </header>
 
           <div className={css.drawerBody}>
-            {artifactDrawer.loading ? (
+            {contextOpen ? contextPanel : artifactDrawer.loading ? (
               <p className={css.drawerMeta}>正在读取…</p>
             ) : artifactDrawer.error ? (
               <p className={css.drawerMeta}>{artifactDrawer.error}</p>
@@ -365,7 +380,7 @@ export function LayoutShell({
             )}
           </div>
 
-          <footer className={css.drawerFooter}>
+          <footer hidden={contextOpen} className={css.drawerFooter}>
             {artifactDrawer.text !== undefined && !artifactDrawer.imageUrl && (
               <button
                 type="button"

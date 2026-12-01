@@ -828,9 +828,6 @@ export class ChatStore {
 
   async resetCurrentSession(): Promise<void> {
     if (!this.currentSessionId) return
-    if (typeof confirm === 'function' && !confirm('重置会清空当前对话上下文，原始聊天记录和长期记忆仍保留。是否继续？')) {
-      return
-    }
     try {
       await this.client.json(`/api/sessions/${encodeURIComponent(this.currentSessionId)}/reset`, {
         method: 'POST',
@@ -1334,9 +1331,6 @@ export class ChatStore {
 
   async purgeTurn(turnId: string): Promise<void> {
     if (!this.currentSessionId) return
-    if (typeof confirm === 'function' && !confirm('删除这一轮的对话记录？它会从服务器上的聊天记录中移除，无法撤销。')) {
-      return
-    }
     try {
       await this.client.json(
         `/api/sessions/${encodeURIComponent(this.currentSessionId)}/turns/${encodeURIComponent(turnId)}?purge=1`,
