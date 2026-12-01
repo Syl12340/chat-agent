@@ -357,13 +357,6 @@
 }
 
 .reasoning-log summary {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 24px;
-  padding: 0;
-  font-size: 13px;
-  line-height: 24px;
   color: inherit;
   overflow: hidden;
 }
@@ -400,23 +393,21 @@
 }
 
 .tool-log .tool-chevron { margin-left: auto; }
-/* DSH 在思考行前画一枚 14px 图标；这里用几何符号代替，避免加载图标字体。 */
+/* Reasoning uses the same trailing disclosure direction as tool rows. */
 .reasoning-log summary::before {
-  content: '\25CB';
-  flex: none;
-  width: 14px;
-  text-align: center;
-  font-size: 10px;
-  color: var(--dsw-alias-label-caption, var(--outline));
+  content: '';
+  box-sizing: border-box;
+  height: 7px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  justify-self: center;
 }
 
-.reasoning-log[open] > summary::before { content: '\25CF'; }
+.reasoning-log[open] > summary::before { transform: rotate(45deg); }
 
 .reasoning-body {
-  margin: 4px 0 0 22px;
   padding: 0 0 6px;
-  font-size: 13px;
-  line-height: 22px;
   color: var(--dsw-alias-label-secondary, var(--on-surface-variant));
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -431,7 +422,6 @@
 
 .tool-log[open] > summary { color: var(--on-surface); }
 
-.tool-log .tool-body { margin: 4px 0 0 22px; }
 
 .tool-log pre,
 .tool-log .tool-args {
@@ -939,7 +929,7 @@ body[data-native-insets] .topbar { padding-top: 0; }
 .message.assistant .message-flow > :is(.reasoning-log,.tool-log) { padding-inline: 0; }
 .message.assistant :is(.tool-log,.reasoning-log) > summary {
   display: grid; align-items: center; column-gap: 8px;
-  min-height: 40px; padding: 4px 0; margin: 0;
+  min-height: 44px; padding: 4px 0; margin: 0;
 }
 .message.assistant .tool-log > summary { grid-template-columns: minmax(0,1fr) auto 14px; }
 .message.assistant .tool-log > summary::before { display: none; }
@@ -947,7 +937,7 @@ body[data-native-insets] .topbar { padding-top: 0; }
 .message.assistant .tool-state { grid-column: 2; white-space: nowrap; }
 .message.assistant .tool-chevron { grid-column: 3; margin: 0; }
 .message.assistant .reasoning-log > summary { grid-template-columns: minmax(0,1fr) 14px; }
-.message.assistant .reasoning-log > summary::before { grid-column: 2; grid-row: 1; width: 14px; }
+.message.assistant .reasoning-log > summary::before { grid-column: 2; grid-row: 1; width: 7px; }
 .message.assistant .reasoning-label { grid-column: 1; grid-row: 1; }
 .message.assistant :is(.reasoning-body,.tool-body) { margin: 4px 0 8px; }
 .message.assistant .tool-body { padding: 0; border: 0; }
@@ -963,3 +953,6 @@ body[data-native-insets] .topbar { padding-top: 0; }
 .qq-receipts summary { min-height: 40px; align-content: center; cursor: pointer; }
 .qq-receipts :is(p,pre) { margin: var(--space-1) 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .surface-source { margin: 0 var(--space-3) var(--space-2); min-height: 44px; }
+.permission-description { margin: 8px 0 16px; color: var(--on-surface-variant); font: 400 var(--text-base)/1.6 var(--font-ui); overflow-wrap: anywhere; }
+.message .turn-details[open] { flex-basis: 100%; }
+.message :is(.tool-log,.reasoning-log) > summary:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 4px; }

@@ -14,6 +14,7 @@ import { createChannelSettings } from '/channels.js';
 import { createHostTools } from '/host-tools.js';
 import { createChatInput } from '/chat-input.js';
 import { collectSources, sourceURL, sourceLocation } from '/sources.js';
+import { createReadingPosition } from '/reading-position.js';
 import { mountTurn, mountTool, mountReasoning } from '/dist/model-thinking.js';
 import { mountModelThinking } from '/model-thinking-host.js';
 import { createShellBridge, installedAndroidVersion } from '/shell-bridge.js';
@@ -1371,16 +1372,20 @@ async function openArtifact(artifact, trigger, action, label) {
 }
 
 function captureReadingAnchor() {
-  const top = ui.conversation.scrollTop;
-  const edge = ui.conversation.getBoundingClientRect().top;
-  const node = [...ui.messages.children].find(message => message.dataset.messageId && message.getBoundingClientRect().bottom > edge);
-  return {top, key: node?.dataset.messageId, offset: node ? node.getBoundingClientRect().top - edge : 0};
+  return readingPosition.capture();
 }
 function restoreReadingAnchor(anchor) {
-  const node = anchor.key && ui.messages.querySelector(`[data-message-id="${CSS.escape(anchor.key)}"]`);
-  ui.conversation.scrollTop = node
-    ? ui.conversation.scrollTop + node.getBoundingClientRect().top - ui.conversation.getBoundingClientRect().top - anchor.offset
-    : anchor.top;
+  readingPosition.restore(anchor);
+}
+const readingPosition = createReadingPosition({
+  container: ui.conversation, messages: ui.messages, scope: () => state.current,
+  following: () => state.follow,
+  suspended: () => artifactDialog.open || touchingHistory || performance.now() < historyHoldUntil || hasReadingSelection(),
+  followBottom: () => scrollBottom(),
+});
+function hasReadingSelection() {
+  const selection = window.getSelection();
+  return selection && !selection.isCollapsed && ui.conversation.contains(selection.anchorNode);
 }
 
 function renderHistory(messages, turns = [], hashes = new Map()) {
@@ -1568,7 +1573,8 @@ function renderHistory(messages, turns = [], hashes = new Map()) {
   }
   if (!messages.length && !relevant.length) ui.conversation.scrollTop = 0;
   else if (readingAnchor) restoreReadingAnchor(readingAnchor);
-  else if (state.follow) scrollBottom(true);
+  else if (state.follow) scrollBottom();
+  readingPosition.remember();
   updateLatest(!state.follow);
   lastRenderedTurns = turns;
 }
@@ -1780,7 +1786,7 @@ function updateLatest(changed = false) {
   button.classList.toggle('has-new',unreadBelow);
   $('scroll-latest-label').textContent=unreadBelow?'查看新回复':'回到最新消息';
 }
-function scrollBottom(force = false) { if (!artifactDialog.open && (force || state.follow)) { ui.conversation.scrollTop = ui.conversation.scrollHeight; if(force)state.follow=true; updateLatest(); } }
+function scrollBottom(force = false) { if (!artifactDialog.open && (force || state.follow) && (force || !hasReadingSelection())) { ui.conversation.scrollTop = ui.conversation.scrollHeight; if(force)state.follow=true; updateLatest(); } }
 async function applyTurnHistory(history) {
   if (!state.token || history.id !== state.current) return;
   const revision=++historyRevision, epoch=authEpoch, session=state.current;
@@ -1974,7 +1980,7 @@ ui.conversation.addEventListener('wheel', event => {
 }, { passive: true });
 ui.conversation.addEventListener('scroll', () => {
   if (artifactDialog.open) return;
-  state.follow = ui.conversation.scrollHeight - ui.conversation.scrollTop - ui.conversation.clientHeight < 100;
+  state.follow = !hasReadingSelection() && ui.conversation.scrollHeight - ui.conversation.scrollTop - ui.conversation.clientHeight < 100;
   if (touchingHistory || performance.now() < historyHoldUntil) holdHistoryWhileReading();
   updateLatest();
 }, { passive: true });
@@ -1982,6 +1988,9 @@ ui.conversation.addEventListener('scroll', event => {
   if (event.target !== ui.conversation && (touchingHistory || performance.now() < historyHoldUntil)) holdHistoryWhileReading();
 }, { capture: true, passive: true });
 document.addEventListener('focusin',event=>{ if(event.target.closest?.('.chat-ui-card')) {state.follow=false;updateLatest();} });
+document.addEventListener('selectionchange', () => {
+  if (hasReadingSelection()) { state.follow=false; readingPosition.remember(); updateLatest(); }
+});
 $('scroll-latest').addEventListener('click',()=>scrollBottom(true));
 document.querySelectorAll('[data-prompt]').forEach(button => button.addEventListener('click', () => { if (!state.streaming && !state.external && !state.loading) { ui.prompt.value = button.dataset.prompt; sendMessage(); } }));
 document.addEventListener('keydown', event => { if (event.key === 'Escape') drawer(false); if (event.key.toLowerCase() === 'n' && !event.ctrlKey && !event.metaKey && !event.altKey && !['INPUT', 'TEXTAREA', 'BUTTON'].includes(document.activeElement.tagName) && ui['login-overlay'].hidden && !document.querySelector('dialog[open]')) newChat(); });

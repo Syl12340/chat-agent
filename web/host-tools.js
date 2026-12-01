@@ -1,16 +1,16 @@
 const $ = id => document.getElementById(id);
 
-// 会话级权限档位。DeepSeek Harness 把它画在输入框左边（PermissionSelect），
-// 而不是收在设置对话框里：改档位和发消息是同一个动作的上下文。
-//
-// 这里只有两档，因为服务端就是按这个粒度授权的——"运维关闭"和"允许服务器运维"。
-// 档位本身不等于执行许可：任何一次维护动作仍然要单独批准，模型也不能给自己
-// 授权（/api/host-tools/sessions 只接受设备管理员）。
+// This switch controls host diagnostics/fixed operations, not the app's ordinary
+// workspace shell. Keep the help visible for auto-granted instances as well.
 const CONVERSATION = 'conversation';
 const OPERATIONS = 'operations';
 
 export function createHostTools({state,json,onError}) {
   const control=$('permission-control'), picker=$('permission-picker');
+  const help=document.createElement('p');
+  help.id='permission-description'; help.className='permission-description'; help.hidden=true;
+  control?.after(help);
+  picker?.setAttribute('aria-describedby',help.id);
   let value=null, pending=false, pendingChoice=null, failure='';
 
   const options=()=>{
@@ -23,15 +23,22 @@ export function createHostTools({state,json,onError}) {
   };
   const describe=(granted,fromEnv)=>{
     const scope=value?.scope_label||'服务器';
-    if(fromEnv) return `这个会话的${scope}运维权限由服务器配置给出，不能在这里改。`;
+    if(fromEnv) return `${scope}运维由部署配置开放，不能在这里关闭。维护动作仍按实际工具策略授权。`;
     return granted
-      ? `当前会话可以查看${scope}状态、日志和版本${value?.shell_available?'，也能在沙箱里读写文件':''}。每次维护动作仍需单独批准。`
-      : `当前会话只能用对话和普通工具，不能读写${scope}。`;
+      ? `当前会话已开放${scope}巡检和已配置的运维动作。需要批准的动作会另行询问。`
+      : `${scope}运维访问关闭；此开关不控制应用内的工作区工具。`;
   };
 
   const render=()=>{
     if(!control||!picker) return;
     const admin=Boolean(state.config?.device_admin);
+    help.hidden=!admin||!value;
+    if (!help.hidden) {
+      const workspace=value.workspace_available
+        ? (value.shell_available ? '应用内普通会话可使用受限 shell。只读与工作区写入是单次命令的范围；沙箱不能修改范围外的服务器文件。' : '已配置工作区文件工具；当前执行端没有可用的受限 shell。')
+        : '当前执行端未配置工作区。';
+      help.textContent=workspace+' '+describe(Boolean(value.auto_grant)||grantedNow(),Boolean(value.auto_grant)||(value.env_sessions||[]).includes(state.current));
+    }
     const available=Boolean(value?.configured)&&!value?.auto_grant;
     const session=Boolean(state.current);
     if(failure&&!value) { control.hidden=true; return; }
@@ -51,7 +58,7 @@ export function createHostTools({state,json,onError}) {
   async function refresh(){
     if(!control||!picker) return;
     options();
-    if(!state.config?.device_admin){control.hidden=true;value=null;return;}
+    if(!state.config?.device_admin){control.hidden=true;help.hidden=true;value=null;return;}
     try{
       value=await json('/api/host-tools');
       failure='';
@@ -69,7 +76,7 @@ export function createHostTools({state,json,onError}) {
     const want=picker.value===OPERATIONS;
     if(want&&!grantedNow()){
       const scope=value.scope_label||'服务器';
-      const granted=window.confirm(`开启后，这个会话可以查看${scope}状态、日志和版本${value.shell_available?'，也能在沙箱里读写文件':''}。\n\n每次维护动作仍然需要你单独批准。要为当前会话开启吗？`);
+      const granted=window.confirm(`为当前会话开放${scope}巡检和已配置的运维动作？\n\n需要批准的动作仍会单独询问。这个开关不改变沙箱 shell 的文件和网络边界。`);
       if(!granted){picker.value=CONVERSATION;return;}
     }
     pending=true; pendingChoice=picker.value; render();
@@ -82,5 +89,5 @@ export function createHostTools({state,json,onError}) {
     }finally{pending=false; pendingChoice=null; render();}
   });
 
-  return {refresh,clear(){if(control)control.hidden=true;value=null;failure='';pending=false;pendingChoice=null;}};
+  return {refresh,clear(){if(control)control.hidden=true;help.hidden=true;value=null;failure='';pending=false;pendingChoice=null;}};
 }
