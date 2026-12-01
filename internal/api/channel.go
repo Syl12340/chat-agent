@@ -63,19 +63,20 @@ func combineCompletionObservers(configured TurnCompletionObserver, integrations 
 	return observers
 }
 
-// textSender is the part of the OneBot action client a reply actually needs.
+// bubbleSender is the part of the OneBot action client a reply actually needs.
 // Keeping it an interface lets the pacing behaviour — including stopping a reply
 // halfway because the person wrote again — be tested without an HTTP provider
 // standing in for QQ.
-type textSender interface {
+type bubbleSender interface {
 	SendText(ctx context.Context, conversation, targetID, text string) error
+	SendPoke(ctx context.Context, conversation, chatID, targetID string) error
 }
 
 type oneBotIntegration struct {
 	server *Server
 	config OneBotConfig
 	store  *channelstore.Store
-	client textSender
+	client bubbleSender
 	ctx    context.Context
 	cancel context.CancelFunc
 	wake   chan struct{}
@@ -301,14 +302,32 @@ func (o *oneBotIntegration) deliver(record channelstore.OutboxRecord) string {
 	return "sent"
 }
 
-// sendBubble sends one bubble's text. Actions (stickers, pokes, voice lines) are
-// recognised but have no transport yet; skipping them still delivers the words.
+// sendBubble sends one bubble: its words, then the actions attached to it. An
+// action with nothing to say is skipped rather than guessed at — poking whoever
+// the runtime happened to think of is worse than not poking.
 func (o *oneBotIntegration) sendBubble(record channelstore.OutboxRecord, bubble channelstore.Bubble) error {
-	text := bubble.Text()
-	if text == "" {
-		return nil
+	if text := bubble.Text(); text != "" {
+		if err := o.client.SendText(o.ctx, record.Conversation, record.TargetID, text); err != nil {
+			return err
+		}
 	}
-	return o.client.SendText(o.ctx, record.Conversation, record.TargetID, text)
+	for _, action := range bubble.Actions() {
+		switch action.Type {
+		case channelstore.SegPoke:
+			target := action.TargetID
+			if target == "" && record.Conversation != "group" {
+				// In a direct message there is exactly one other person.
+				target = record.TargetID
+			}
+			if target == "" {
+				continue
+			}
+			if err := o.client.SendPoke(o.ctx, record.Conversation, record.TargetID, target); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // wait pauses between bubbles, reporting false when the reply should stop.

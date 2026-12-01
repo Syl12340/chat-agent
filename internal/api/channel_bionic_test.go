@@ -15,6 +15,7 @@ import (
 type recordingSender struct {
 	mu           sync.Mutex
 	messages     []string
+	pokes        []string
 	conversation string
 	failAt       int
 	sent         int
@@ -32,13 +33,20 @@ func (r *recordingSender) SendText(_ context.Context, conversation, _, text stri
 	return nil
 }
 
+func (r *recordingSender) SendPoke(_ context.Context, conversation, chatID, targetID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.pokes = append(r.pokes, conversation+":"+chatID+"->"+targetID)
+	return nil
+}
+
 func (r *recordingSender) snapshot() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]string{}, r.messages...)
 }
 
-func newPacingTestIntegration(sender textSender) *oneBotIntegration {
+func newPacingTestIntegration(sender bubbleSender) *oneBotIntegration {
 	return &oneBotIntegration{
 		client:      sender,
 		ctx:         context.Background(),
@@ -197,5 +205,37 @@ func TestSupersededComparesArrivalWithDeliveryCreation(t *testing.T) {
 	integration.markArrival("")
 	if len(integration.lastArrival) != 1 {
 		t.Fatalf("empty session id must not be recorded: %v", integration.lastArrival)
+	}
+}
+
+// A poke action travels beside the words instead of being dropped.
+func TestDeliverSendsPokeAction(t *testing.T) {
+	sender := &recordingSender{}
+	integration := newPacingTestIntegration(sender)
+	record := outboxRecord("戳你一下[poke]")
+	if state := integration.deliver(record); state != "sent" {
+		t.Fatalf("state = %q", state)
+	}
+	if len(sender.pokes) != 1 {
+		t.Fatalf("pokes = %v, want exactly one", sender.pokes)
+	}
+	// In a direct message the only person available to poke is the other side.
+	if sender.pokes[0] != "private:20002->20002" {
+		t.Fatalf("poke = %q", sender.pokes[0])
+	}
+}
+
+// In a group the runtime cannot know who the character meant, so it does not poke.
+func TestDeliverSkipsPokeWithoutTargetInGroup(t *testing.T) {
+	sender := &recordingSender{}
+	integration := newPacingTestIntegration(sender)
+	record := outboxRecord("戳你一下[poke]")
+	record.Conversation = "group"
+	record.TargetID = "50005"
+	if state := integration.deliver(record); state != "sent" {
+		t.Fatalf("state = %q", state)
+	}
+	if len(sender.pokes) != 0 {
+		t.Fatalf("group poke without a target must be skipped, got %v", sender.pokes)
 	}
 }
