@@ -10,6 +10,7 @@ import (
 	mathrand "math/rand/v2"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 
 	channelstore "chat-agent/internal/channel"
 	"chat-agent/internal/channel/onebot"
+	"chat-agent/internal/companion"
 	"chat-agent/internal/probe"
 	"chat-agent/internal/turns"
 )
@@ -70,6 +72,7 @@ func combineCompletionObservers(configured TurnCompletionObserver, integrations 
 type bubbleSender interface {
 	SendText(ctx context.Context, conversation, targetID, text string) error
 	SendPoke(ctx context.Context, conversation, chatID, targetID string) error
+	SendImageFile(ctx context.Context, conversation, targetID, path string) error
 }
 
 type oneBotIntegration struct {
@@ -86,6 +89,8 @@ type oneBotIntegration struct {
 	// bionic holds the per-chat habits. Nil means every chat runs on defaults,
 	// which is what a test wants and what a store that failed to open degrades to.
 	bionic *channelstore.BionicSettings
+	// stickers is the character's own reaction images. Nil sends no stickers.
+	stickers *companion.StickerVault
 
 	// Typing rhythm. jitter is nil where a test wants fixed delays; lastArrival
 	// records when a person last spoke in a session, so a half-sent reply can stop
@@ -135,10 +140,17 @@ func newOneBotIntegration(server *Server, cfg OneBotConfig, dir string) (_ *oneB
 		log.Printf("OneBot bionic settings unavailable, using defaults")
 		bionic = nil
 	}
+	// A vault that fails to load means no stickers, not a broken channel.
+	stickers, stickerErr := companion.OpenStickerVault(filepath.Join(dir, "stickers"))
+	if stickerErr != nil {
+		log.Printf("OneBot sticker vault unavailable, sending text only")
+		stickers = nil
+	}
 	integration := &oneBotIntegration{
 		server: server, config: cfg, store: store, client: client, ctx: ctx, cancel: cancel,
 		wake: make(chan struct{}, 1), done: make(chan struct{}),
 		bionic:      bionic,
+		stickers:    stickers,
 		jitter:      func() float64 { return mathrand.Float64()*2 - 1 },
 		lastArrival: map[string]time.Time{},
 	}
@@ -335,6 +347,19 @@ func (o *oneBotIntegration) sendBubble(record channelstore.OutboxRecord, bubble 
 				continue
 			}
 			if err := o.client.SendPoke(o.ctx, record.Conversation, record.TargetID, target); err != nil {
+				return err
+			}
+		case channelstore.SegSticker:
+			if !o.features(record).Stickers {
+				continue
+			}
+			sticker, ok := o.stickers.Find(action.Caption)
+			if !ok {
+				// The character asked for a feeling its vault has no picture for.
+				// Sending a different one would say something it did not mean.
+				continue
+			}
+			if err := o.client.SendImageFile(o.ctx, record.Conversation, record.TargetID, o.stickers.Path(sticker)); err != nil {
 				return err
 			}
 		}

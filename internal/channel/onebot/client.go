@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -142,6 +143,27 @@ func (c *ActionClient) SendImage(ctx context.Context, conversation, targetID, im
 		idField: target,
 		"message": []map[string]any{
 			{"type": "image", "data": map[string]string{"file": parsed.String()}},
+		},
+	})
+}
+
+// SendImageFile delivers an image that already exists on this machine. The path must
+// be absolute and must have been resolved from a validated store: this method only
+// refuses relative paths, because a relative one would be resolved against whatever
+// the provider's working directory happens to be.
+func (c *ActionClient) SendImageFile(ctx context.Context, conversation, targetID, path string) error {
+	if !filepath.IsAbs(path) {
+		return ErrInvalidEvent
+	}
+	endpoint, idField, target, err := messageTarget(conversation, targetID)
+	if err != nil {
+		return err
+	}
+	file := (&url.URL{Scheme: "file", Path: filepath.ToSlash(path)}).String()
+	return c.call(ctx, endpoint, map[string]any{
+		idField: target,
+		"message": []map[string]any{
+			{"type": "image", "data": map[string]string{"file": file}},
 		},
 	})
 }

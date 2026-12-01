@@ -2,12 +2,15 @@ package api
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	channelstore "chat-agent/internal/channel"
 	"chat-agent/internal/channel/onebot"
+	"chat-agent/internal/companion"
 )
 
 // recordingSender stands in for the OneBot HTTP provider so pacing can be checked
@@ -16,6 +19,7 @@ type recordingSender struct {
 	mu           sync.Mutex
 	messages     []string
 	pokes        []string
+	images       []string
 	conversation string
 	failAt       int
 	sent         int
@@ -37,6 +41,13 @@ func (r *recordingSender) SendPoke(_ context.Context, conversation, chatID, targ
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.pokes = append(r.pokes, conversation+":"+chatID+"->"+targetID)
+	return nil
+}
+
+func (r *recordingSender) SendImageFile(_ context.Context, _, _, path string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.images = append(r.images, path)
 	return nil
 }
 
@@ -223,6 +234,47 @@ func TestDeliverSendsPokeAction(t *testing.T) {
 	// In a direct message the only person available to poke is the other side.
 	if sender.pokes[0] != "private:20002->20002" {
 		t.Fatalf("poke = %q", sender.pokes[0])
+	}
+}
+
+// A sticker action resolves through the vault and goes out as an image.
+func TestDeliverSendsStickerFromVault(t *testing.T) {
+	dir := t.TempDir()
+	stickerDir := filepath.Join(dir, "stickers")
+	if err := os.MkdirAll(stickerDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stickerDir, "happy.png"), []byte("PNG"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	index := `{"version":1,"stickers":[{"id":"happy","file":"happy.png","tags":["开心"]}]}`
+	if err := os.WriteFile(filepath.Join(stickerDir, "index.json"), []byte(index), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	vault, err := companion.OpenStickerVault(stickerDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender := &recordingSender{}
+	integration := newPacingTestIntegration(sender)
+	integration.stickers = vault
+	if state := integration.deliver(outboxRecord("抱抱[sticker:开心]")); state != "sent" {
+		t.Fatalf("state = %q", state)
+	}
+	if len(sender.images) != 1 || filepath.Base(sender.images[0]) != "happy.png" {
+		t.Fatalf("images = %v", sender.images)
+	}
+}
+
+// A tag with no picture behind it sends nothing rather than a wrong sticker.
+func TestDeliverSkipsStickerWithoutTag(t *testing.T) {
+	sender := &recordingSender{}
+	integration := newPacingTestIntegration(sender)
+	if state := integration.deliver(outboxRecord("抱抱[sticker:不存在的表情]")); state != "sent" {
+		t.Fatalf("state = %q", state)
+	}
+	if len(sender.images) != 0 {
+		t.Fatalf("images = %v, want none", sender.images)
 	}
 }
 
