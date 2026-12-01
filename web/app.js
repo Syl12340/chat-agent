@@ -106,7 +106,7 @@ const lifeUI = createLifeUI({ state, json, drawer, onError: handleError, onOpenS
 const turnUI = createTurnsUI({ state, json, storage, onError: handleError, onHistory: applyTurnHistory, onState: updateUI, onSettled: refreshAfterTurn, createSession: createRemoteSession, onDraftRestore: restoreTurnDraft, onAccepted: payload=>chatInput?.accepted(payload) });
 const activitiesUI = createActivitiesUI({ state, json, drawer, onError: handleError, onContinue: openActivityChat, onChanged: () => turnUI.refresh() });
 const localAgentUI = createLocalAgentUI({state,json,drawer,onError:handleError});
-const coursewareUI = createCoursewareUI({state,json,drawer,fetchBytes,onDraft:restoreDraft,onError:handleError,roleName});
+const coursewareUI = createCoursewareUI({state,json,drawer,fetchBytes,openArtifact,openSource,onDraft:restoreDraft,onError:handleError,roleName});
 chatInput = createChatInput({state,request,json,createSession:createRemoteSession,notice,onChange:updateUI,onImageLoad:()=>scrollBottom()});
 // The React panel replaces what the person sees and clicks, not who owns the
 // choice: chat-input.js keeps the selects authoritative and the panel talks to
@@ -1175,10 +1175,63 @@ function releaseArtifactView() {
   if (artifactViewURL) URL.revokeObjectURL(artifactViewURL);
   artifactViewURL = '';
   $('artifact-preview').replaceChildren();
+  $('artifact-navigation').replaceChildren();
   $('artifact-save').removeAttribute('href');
   $('artifact-save').hidden = true;
 }
-artifactDialog.addEventListener('close', releaseArtifactView);
+artifactDialog.addEventListener('close', () => {
+  // A queued close event can arrive after a different document has opened.
+  if (!artifactDialog.open) releaseArtifactView();
+});
+
+// Shared, read-only detail surface. Keep the underlying list and chat mounted.
+async function openSource({title, load, offset = 0}, trigger) {
+  releaseArtifactView();
+  const epoch = artifactViewEpoch;
+  $('artifact-title').textContent = title;
+  $('artifact-title').title = title;
+  if (!artifactDialog.open) artifactDialog.showModal();
+  async function page(next) {
+    const body = $('artifact-preview'), nav = $('artifact-navigation');
+    body.textContent = '正在读取…';
+    nav.replaceChildren();
+    try {
+      const data = await load(next);
+      if (epoch !== artifactViewEpoch || !artifactDialog.open) return;
+      const meta = document.createElement('p');
+      meta.className = 'life-meta';
+      meta.textContent = data.location;
+      const pre = document.createElement('pre');
+      pre.textContent = data.text;
+      body.replaceChildren(meta, pre);
+      body.scrollTop = 0;
+      if (data.export) {
+        const button = document.createElement('button');
+        button.type = 'button'; button.className = 'text-button'; button.textContent = '导出引用';
+        button.addEventListener('click', async () => {
+          button.disabled = true;
+          try { await data.export(); } catch (error) { button.textContent = error?.message || '导出失败，重试'; }
+          finally { button.disabled = false; }
+        });
+        nav.append(button);
+      }
+      for (const [label, target] of [['上一段', data.previous], ['下一段', data.next]]) {
+        const button = document.createElement('button');
+        button.type = 'button'; button.className = 'text-button'; button.textContent = label;
+        button.disabled = target == null;
+        button.addEventListener('click', () => void page(target));
+        nav.append(button);
+      }
+    } catch (error) {
+      if (epoch !== artifactViewEpoch || !artifactDialog.open) return;
+      body.textContent = error?.message || '读取失败';
+      const retry = document.createElement('button');
+      retry.type = 'button'; retry.className = 'text-button'; retry.textContent = '重试';
+      retry.addEventListener('click', () => void page(next)); nav.append(retry);
+    }
+  }
+  await page(offset);
+}
 
 async function openArtifact(artifact, trigger, action, label) {
   releaseArtifactView();
