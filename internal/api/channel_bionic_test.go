@@ -1,0 +1,201 @@
+package api
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	channelstore "chat-agent/internal/channel"
+	"chat-agent/internal/channel/onebot"
+)
+
+// recordingSender stands in for the OneBot HTTP provider so pacing can be checked
+// without a QQ implementation running behind a loopback port.
+type recordingSender struct {
+	mu           sync.Mutex
+	messages     []string
+	conversation string
+	failAt       int
+	sent         int
+}
+
+func (r *recordingSender) SendText(_ context.Context, conversation, _, text string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sent++
+	if r.failAt > 0 && r.sent == r.failAt {
+		return onebot.ErrActionRejected
+	}
+	r.messages = append(r.messages, text)
+	r.conversation = conversation
+	return nil
+}
+
+func (r *recordingSender) snapshot() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string{}, r.messages...)
+}
+
+func newPacingTestIntegration(sender textSender) *oneBotIntegration {
+	return &oneBotIntegration{
+		client:      sender,
+		ctx:         context.Background(),
+		jitter:      nil,
+		waitFor:     func(context.Context, time.Duration) bool { return true },
+		lastArrival: map[string]time.Time{},
+	}
+}
+
+func outboxRecord(text string) channelstore.OutboxRecord {
+	return channelstore.OutboxRecord{
+		DeliveryID:   "delivery-1",
+		SessionID:    "session-1",
+		Conversation: "private",
+		TargetID:     "20002",
+		Text:         text,
+		State:        "pending",
+		CreatedAt:    time.Now().Add(-time.Minute),
+	}
+}
+
+// Three bubbles worth of reply, split explicitly so the test does not depend on
+// where the sentence splitter happens to cut.
+const threeBubbleReply = "第一句在这里说完[split]第二句也在这里说完[split]第三句还是在这里说完"
+
+// A long answer is meant to reach the chat as several short bubbles, not one wall.
+func TestDeliverSendsEachBubbleInOrder(t *testing.T) {
+	sender := &recordingSender{}
+	integration := newPacingTestIntegration(sender)
+	reply := "我今天下午去图书馆借了两本书，一本讲分布式系统，另一本讲编译原理，还有一本顺手拿的散文集。回来路上买了杯奶茶，结果忘了拿吸管，只好又折回去要了一根。晚上打算先把分布式那本翻一翻，看能不能想明白之前那个一致性问题。"
+
+	if state := integration.deliver(outboxRecord(reply)); state != "sent" {
+		t.Fatalf("state = %q, want sent", state)
+	}
+	messages := sender.snapshot()
+	if len(messages) < 2 {
+		t.Fatalf("sent %d bubble(s), want a split reply: %v", len(messages), messages)
+	}
+	if len(messages) > 3 {
+		t.Fatalf("sent %d bubbles, more than the limit: %v", len(messages), messages)
+	}
+	for _, message := range messages {
+		if len([]rune(message)) > 70 {
+			t.Errorf("bubble of %d runes is too long to read as typing: %q", len([]rune(message)), message)
+		}
+	}
+}
+
+// Short replies must not be split into stutter.
+func TestDeliverKeepsShortReplyInOneBubble(t *testing.T) {
+	sender := &recordingSender{}
+	integration := newPacingTestIntegration(sender)
+	if state := integration.deliver(outboxRecord("在的，怎么了？")); state != "sent" {
+		t.Fatalf("state = %q", state)
+	}
+	if messages := sender.snapshot(); len(messages) != 1 {
+		t.Fatalf("sent %v, want exactly one bubble", messages)
+	}
+}
+
+// The person writing again mid-reply ends the reply: the remaining bubbles are
+// dropped instead of talking over them.
+func TestDeliverStopsWhenPersonWritesAgain(t *testing.T) {
+	sender := &recordingSender{}
+	integration := newPacingTestIntegration(sender)
+	record := outboxRecord(threeBubbleReply)
+	// The person spoke after this reply was created, but before it finished.
+	integration.markArrival(record.SessionID)
+
+	if state := integration.deliver(record); state != "unknown" {
+		t.Fatalf("state = %q, want unknown for a partly sent reply", state)
+	}
+	if messages := sender.snapshot(); len(messages) != 1 {
+		t.Fatalf("sent %d bubble(s), want the reply to stop after the first: %v", len(messages), messages)
+	}
+}
+
+// A reply that was already finished before the person spoke is not interrupted.
+func TestDeliverIgnoresEarlierArrivals(t *testing.T) {
+	sender := &recordingSender{}
+	integration := newPacingTestIntegration(sender)
+	record := outboxRecord(threeBubbleReply)
+	// The arrival happened before the outbox record was created, so it belongs to
+	// an earlier exchange.
+	integration.arrivalMu.Lock()
+	integration.lastArrival[record.SessionID] = record.CreatedAt.Add(-time.Second)
+	integration.arrivalMu.Unlock()
+
+	if state := integration.deliver(record); state != "sent" {
+		t.Fatalf("state = %q, want sent", state)
+	}
+	if messages := sender.snapshot(); len(messages) != 3 {
+		t.Fatalf("sent %d bubble(s), want all three: %v", len(messages), messages)
+	}
+}
+
+// A rejected later bubble means the reply is partly delivered, which only
+// "unknown" describes honestly.
+func TestDeliverSettlesPartialFailureAsUnknown(t *testing.T) {
+	sender := &recordingSender{failAt: 2}
+	integration := newPacingTestIntegration(sender)
+	if state := integration.deliver(outboxRecord(threeBubbleReply)); state != "unknown" {
+		t.Fatalf("state = %q, want unknown", state)
+	}
+}
+
+func TestDeliverSettlesFirstBubbleFailureAsFailed(t *testing.T) {
+	sender := &recordingSender{failAt: 1}
+	integration := newPacingTestIntegration(sender)
+	if state := integration.deliver(outboxRecord("在的，怎么了？")); state != "failed" {
+		t.Fatalf("state = %q, want failed", state)
+	}
+}
+
+// The group endpoint is a different OneBot action; sending a group reply through
+// the private call used to reach the wrong conversation and report success.
+func TestDeliverPassesConversationKind(t *testing.T) {
+	sender := &recordingSender{}
+	integration := newPacingTestIntegration(sender)
+	record := outboxRecord("在的，怎么了？")
+	record.Conversation = "group"
+	if state := integration.deliver(record); state != "sent" {
+		t.Fatalf("state = %q", state)
+	}
+	if sender.conversation != "group" {
+		t.Fatalf("conversation = %q, want group", sender.conversation)
+	}
+}
+
+func TestDeliverStopsWhenContextCanceled(t *testing.T) {
+	sender := &recordingSender{}
+	integration := newPacingTestIntegration(sender)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	integration.ctx = ctx
+	integration.waitFor = nil // real timer path, so cancellation is what stops it
+	start := time.Now()
+	if state := integration.deliver(outboxRecord(threeBubbleReply)); state != "unknown" {
+		t.Fatalf("state = %q, want unknown", state)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("cancelled reply waited %v", elapsed)
+	}
+}
+
+func TestSupersededComparesArrivalWithDeliveryCreation(t *testing.T) {
+	integration := newPacingTestIntegration(&recordingSender{})
+	record := outboxRecord("x")
+	if integration.superseded(record) {
+		t.Fatal("no arrival recorded, so nothing superseded the reply")
+	}
+	integration.markArrival(record.SessionID)
+	if !integration.superseded(record) {
+		t.Fatal("an arrival after the record was created should supersede it")
+	}
+	integration.markArrival("")
+	if len(integration.lastArrival) != 1 {
+		t.Fatalf("empty session id must not be recorded: %v", integration.lastArrival)
+	}
+}

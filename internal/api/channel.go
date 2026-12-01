@@ -60,11 +60,19 @@ func combineCompletionObservers(configured TurnCompletionObserver, integrations 
 	return observers
 }
 
+// textSender is the part of the OneBot action client a reply actually needs.
+// Keeping it an interface lets the pacing behaviour — including stopping a reply
+// halfway because the person wrote again — be tested without an HTTP provider
+// standing in for QQ.
+type textSender interface {
+	SendText(ctx context.Context, conversation, targetID, text string) error
+}
+
 type oneBotIntegration struct {
 	server *Server
 	config OneBotConfig
 	store  *channelstore.Store
-	client *onebot.ActionClient
+	client textSender
 	ctx    context.Context
 	cancel context.CancelFunc
 	wake   chan struct{}
@@ -73,8 +81,10 @@ type oneBotIntegration struct {
 
 	// Typing rhythm. jitter is nil where a test wants fixed delays; lastArrival
 	// records when a person last spoke in a session, so a half-sent reply can stop
-	// instead of talking over them.
+	// instead of talking over them. waitFor is how the pause between bubbles is
+	// spent; nil means real time, and a test substitutes an instant one.
 	jitter      func() float64
+	waitFor     func(context.Context, time.Duration) bool
 	arrivalMu   sync.Mutex
 	lastArrival map[string]time.Time
 }
@@ -271,12 +281,8 @@ func (o *oneBotIntegration) deliver(record channelstore.OutboxRecord) string {
 				log.Printf("OneBot reply stopped after %d bubble(s): the person wrote again", sent)
 				return "unknown"
 			}
-			timer := time.NewTimer(pace.Delays[i])
-			select {
-			case <-o.ctx.Done():
-				timer.Stop()
+			if !o.wait(o.ctx, pace.Delays[i]) {
 				return "unknown"
-			case <-timer.C:
 			}
 		}
 		if err := o.sendBubble(record, bubble); err != nil {
@@ -300,6 +306,21 @@ func (o *oneBotIntegration) sendBubble(record channelstore.OutboxRecord, bubble 
 		return nil
 	}
 	return o.client.SendText(o.ctx, record.Conversation, record.TargetID, text)
+}
+
+// wait pauses between bubbles, reporting false when the reply should stop.
+func (o *oneBotIntegration) wait(ctx context.Context, delay time.Duration) bool {
+	if o.waitFor != nil {
+		return o.waitFor(ctx, delay)
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
 }
 
 // superseded reports whether the person wrote again after this reply was created.
