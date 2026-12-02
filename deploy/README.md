@@ -132,11 +132,11 @@ CHAT_MODEL=<真实模型 ID>
 
 ## 构建与安装
 
-本机 PowerShell 构建静态 Linux 包：
+安装前端锁定依赖后，从仓库根目录构建 Linux amd64 发布包。脚本先检查前端产物，发现缺失或过期时会退出。
 
-```powershell
-$env:GOOS='linux'; $env:GOARCH='amd64'; $env:CGO_ENABLED='0'
-go build -trimpath -buildvcs=false -ldflags '-s -w' -o bin/chat-agent-linux-amd64 ./cmd/server
+```sh
+npm --prefix frontend ci
+node deploy/build-server-release.mjs bin/chat-agent-linux-amd64
 ```
 
 将二进制命名为 `chat-agent`，与 `install.sh`、`start.sh`、`chat-agent.service`、`chat-agent.env.example` 一起上传到独立暂存目录。由 root 执行 `sh install.sh <新版本ID> <二进制SHA256>`。安装保留已有配置和数据，只更新应用版本及本项目的 unit；升级前应备份数据，并检查新版本格式兼容性。安装失败时需检查当前版本链接、服务状态和日志，不自动反复重试。

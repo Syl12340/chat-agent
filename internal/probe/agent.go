@@ -617,6 +617,9 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 		repeated := batchKey == lastBatch && len(lastResults) == len(response.ToolCalls)
 		loopKey, onlyPolls := loopBatchKey(signatures, pollKeys)
 		looping := repetition.repeats(loopKey)
+		if looping {
+			forceFinal = true
+		}
 		waiting := false
 		reused := false
 		progressed := false
@@ -628,15 +631,19 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 			result := ToolResult{}
 			if ctx.Err() != nil {
 				result = normalizeToolResult(toolFailure("TOOL_CANCELED", "tool canceled before dispatch"))
+			} else if looping {
+				if i == 0 {
+					result = normalizeToolResult(toolFailure("TOOL_LOOP", "the same sequence of tool requests and results has repeated without progress; summarize the work so far"))
+				} else {
+					result = normalizeToolResult(toolFailure("TOOL_SKIPPED", "not dispatched because the loop guard stopped this batch"))
+				}
+				result.CallID = call.ID
 			} else if externalInput && !admissibleWithExternalContent(call.Function.Name) {
 				result = normalizeToolResult(toolFailure("EXTERNAL_CONTENT", "protected action unavailable after receiving external material"))
 			} else if _, admitted := assembly.Tools.byName[call.Function.Name]; !admitted {
 				result = normalizeToolResult(toolFailure("UNKNOWN_TOOL", "tool is not explicitly allowed for this step"))
-			} else if looping && (onlyPolls || pollKeys[i] == "") {
-				result = normalizeToolResult(toolFailure("TOOL_LOOP", "the same sequence of tool requests and results has repeated without progress; summarize the work so far"))
-				forceFinal = true
-			} else if pollKeys[i] == "" && repetition.blocked[call.Function.Name] {
-				result = normalizeToolResult(toolFailure("REPEATED_FAILURE", "this tool returned the same failure in four consecutive steps; use another approach or summarize the blocker"))
+			} else if pollKeys[i] == "" && repetition.blockedTool(call.Function.Name) {
+				result = normalizeToolResult(toolFailure("REPEATED_FAILURE", "this tool returned the same failure repeatedly; use another approach or summarize the blocker"))
 			} else if repeated && pollKeys[i] == "" {
 				result = lastResults[i]
 				result.CallID = call.ID

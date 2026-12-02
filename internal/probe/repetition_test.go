@@ -123,17 +123,53 @@ func TestMixedBatchesDoNotHideStalledTools(t *testing.T) {
 						return ToolResult{Output: string(raw)}, nil
 					}},
 			}
-			agent, err := New(cfg, NewSession())
+			session := NewSession()
+			agent, err := New(cfg, session)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if err := Run(t.Context(), agent, 5*time.Second, "Inspect the fixture", nil); err != nil {
 				t.Fatal(err)
 			}
-			if stalled != 4 || companion != 5 || provider.finalOnly != (mode == "live poll") {
+			wantCompanion := 5
+			if mode == "live poll" {
+				wantCompanion = 4
+				messages := session.Messages()
+				receipt := messages[len(messages)-2]
+				if receipt.ToolCallID != "companion-5" || !strings.Contains(receipt.Content, "TOOL_SKIPPED") {
+					t.Fatalf("missing skip receipt: %+v", receipt)
+				}
+			}
+			if stalled != 4 || companion != wantCompanion || provider.finalOnly != (mode == "live poll") {
 				t.Fatalf("stalled executions=%d companion executions=%d final-only=%v", stalled, companion, provider.finalOnly)
 			}
 		})
+	}
+}
+
+func TestLivePollingPreservesFailureStreakAndWorkExpiresBlock(t *testing.T) {
+	var history repetitionHistory
+	fail := []ToolResult{toolFailure("TOOL_FAILED", "dependency unavailable")}
+	pending := []ToolResult{{Value: json.RawMessage(`{"status":"running"}`)}}
+	calls := []ToolCall{{Function: FunctionCall{Name: "failing_tool"}}}
+	for i := range 4 {
+		key := batchDigest([]string{fmt.Sprintf("attempt-%d", i)})
+		if stopped := history.add(key, false, calls, fail, []string{""}); stopped != (i == 3) {
+			t.Fatalf("unexpected stop after attempt %d: %v", i+1, stopped)
+		}
+		if stopped := history.add(key, true, calls, pending, []string{"status-job"}); stopped {
+			t.Fatal("polling triggered fallback")
+		}
+	}
+	if !history.blockedTool("failing_tool") {
+		t.Fatal("polls cleared the failure streak")
+	}
+	for i := range loopWindow {
+		key := batchDigest([]string{fmt.Sprintf("progress-%d", i)})
+		history.add(key, false, []ToolCall{{Function: FunctionCall{Name: "another_tool"}}}, []ToolResult{{Output: "ok"}}, []string{""})
+	}
+	if history.blockedTool("failing_tool") {
+		t.Fatal("old tool block survived the work window")
 	}
 }
 

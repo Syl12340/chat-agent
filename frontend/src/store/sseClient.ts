@@ -166,6 +166,10 @@ export interface SSEClientOptions {
   onUnauthorized?: (error: ApiError) => void
 }
 
+function checkRequestAbort(signal?: AbortSignal | null) {
+  if (signal?.aborted) throw new DOMException('Request canceled', 'AbortError')
+}
+
 export class SSEClient {
   private opts: SSEClientOptions
 
@@ -174,6 +178,7 @@ export class SSEClient {
   }
 
   async request(path: string, init: RequestInit & { deviceRetried?: boolean } = {}): Promise<Response> {
+    checkRequestAbort(init.signal)
     const token = this.opts.getToken()
     const transport = this.opts.getTransport()
     const { deviceRetried = false, headers: customHeaders, body, ...rest } = init
@@ -191,6 +196,7 @@ export class SSEClient {
         },
       })
     } catch (error) {
+      checkRequestAbort(init.signal)
       if ((error as Error)?.name !== 'AbortError') {
         transport.phase = typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'reconnecting'
         this.opts.onTransportUpdate?.(false)
@@ -198,20 +204,23 @@ export class SSEClient {
       throw error
     }
 
+    checkRequestAbort(init.signal)
     const obs = observeTransport(transport, response)
     this.opts.onTransportUpdate?.(obs.changed)
 
     if (response.status === 401 && !deviceRetried && this.opts.onRenewToken) {
       try {
         await this.opts.onRenewToken()
-        return this.request(path, { ...init, deviceRetried: true })
       } catch (renewError) {
+        checkRequestAbort(init.signal)
         const apiErr = renewError instanceof ApiError
           ? renewError
           : new ApiError((renewError as Error)?.message || '会话已过期', 401)
         this.opts.onUnauthorized?.(apiErr)
         throw apiErr
       }
+      checkRequestAbort(init.signal)
+      return this.request(path, { ...init, deviceRetried: true })
     }
 
     if (!response.ok) {

@@ -1,7 +1,8 @@
 # frontend
 
-React components for the chat-agent web client. `web/` stays hand-written
-JavaScript; only components that are genuinely declarative live here.
+The default Chat Agent web client is built from React and TypeScript in this
+directory. `web/` hosts the compiled entry and shared assets, alongside older
+JavaScript and CSS that are still served during the migration.
 
 ## Build
 
@@ -15,8 +16,8 @@ npm run check      # compare web/dist with a fresh build in memory
 Node is a build-time dependency only. The bundles in `../web/dist/` are
 committed and `web/embed.go` embeds them, so a Go build can consume the checked-in
 bundles without Node. Release validation needs Node and the locked frontend
-dependencies: the formal Android build script already runs `npm run check`;
-automating the same check in the server release entry point is still planned.
+dependencies. Both the formal Android build and
+`deploy/build-server-release.mjs` verify generated assets before building.
 Run `npm run build` and commit `web/dist/` whenever component sources or build
 inputs change. `npm run typecheck` is separate; `npm run check` compares output
 bytes with a fresh in-memory build and catches a forgotten bundle update.

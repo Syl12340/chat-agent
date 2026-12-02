@@ -19,10 +19,11 @@ type failureStreak struct {
 }
 
 type repetitionHistory struct {
-	batches  []batchObservation
-	polls    []string
-	failures map[string]failureStreak
-	blocked  map[string]bool
+	batches   []batchObservation
+	polls     []string
+	failures  map[string]failureStreak
+	blocked   map[string]int
+	workSteps int
 }
 
 func batchDigest(values []string) [32]byte {
@@ -95,18 +96,27 @@ func (h *repetitionHistory) add(request [32]byte, onlyPolls bool, calls []ToolCa
 		}
 	}
 
-	// Status queries for live work do not participate in period detection.
-	// Terminal status-only batches still participate so stale polling can end.
-	if !onlyPolls || !waiting {
-		if len(h.batches) == loopWindow {
-			h.batches = h.batches[1:]
+	// Waiting for an existing job is neutral. It must not break the streak
+	// of another tool's failures or consume a slot in the cycle window.
+	if onlyPolls && waiting {
+		return false
+	}
+	if len(h.batches) == loopWindow {
+		h.batches = h.batches[1:]
+	}
+	h.batches = append(h.batches, batchObservation{request: request, outcome: batchDigest(outcomes)})
+	if !onlyPolls {
+		h.workSteps++
+		for name, expiry := range h.blocked {
+			if expiry <= h.workSteps {
+				delete(h.blocked, name)
+			}
 		}
-		h.batches = append(h.batches, batchObservation{request: request, outcome: batchDigest(outcomes)})
 	}
 
 	next := make(map[string]failureStreak, len(failures))
 	for name, failures := range failures {
-		if successes[name] || h.blocked[name] {
+		if successes[name] || h.blockedTool(name) {
 			continue
 		}
 		signature := batchDigest(failures)
@@ -118,19 +128,23 @@ func (h *repetitionHistory) add(request [32]byte, onlyPolls bool, calls []ToolCa
 		next[name] = streak
 		if streak.count == 4 {
 			if h.blocked == nil {
-				h.blocked = make(map[string]bool)
+				h.blocked = make(map[string]int)
 			}
-			h.blocked[name] = true
+			h.blocked[name] = h.workSteps + loopWindow
 		}
 	}
 	h.failures = next
 	for i, call := range calls {
-		if results[i].Error == "" || !h.blocked[call.Function.Name] {
+		if results[i].Error == "" || !h.blockedTool(call.Function.Name) {
 			allBlocked = false
 			break
 		}
 	}
 	return allBlocked
+}
+
+func (h *repetitionHistory) blockedTool(name string) bool {
+	return h.blocked[name] > h.workSteps
 }
 
 // These tools observe an existing job. Offsets change the page being viewed

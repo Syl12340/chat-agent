@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { collectSources, sourceURL } from '../src/store/sources.ts'
-import { createSSEParser } from '../src/store/sseClient.ts'
+import { SSEClient, createSSEParser, createTransportState } from '../src/store/sseClient.ts'
 import { extractApprovalTarget, TOOL_LABELS } from '../src/components/toolMeta.ts'
 
 test('source observations preserve revisions and distinguish snippets from fetched text', () => {
@@ -42,6 +42,28 @@ test('SSE parser decodes probe.Agent events across arbitrary chunk boundaries', 
   assert.equal(events[1].type, 'tool_start')
   assert.equal(events[1].data.name, 'server_status')
   assert.equal(events[2].type, 'done')
+})
+
+test('role read signal reaches fetch and cancellation during renewal has no auth side effect', async t => {
+  const controller = new AbortController()
+  let unauthorized = 0
+  const transport = createTransportState()
+  const fetch = t.mock.method(globalThis, 'fetch', async (_path, init) => {
+    assert.equal(init.signal, controller.signal)
+    return new Response('{}', { status: 401 })
+  })
+  const client = new SSEClient({
+    getToken: () => 'fixture',
+    getTransport: () => transport,
+    onRenewToken: async () => {
+      controller.abort()
+      throw new Error('renewal failed after the view closed')
+    },
+    onUnauthorized: () => unauthorized++,
+  })
+  await assert.rejects(client.json('/api/roles/fixture', { signal: controller.signal }), { name: 'AbortError' })
+  assert.equal(fetch.mock.calls.length, 1)
+  assert.equal(unauthorized, 0)
 })
 
 test('tool metadata preserves Chinese labels and extracts approval targets', () => {
