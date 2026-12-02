@@ -4,6 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log"
+	"runtime"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -33,14 +37,22 @@ func (e *ToolExecutor) execute(ctx context.Context, set *ToolSet, call ToolCall,
 	started := time.Now()
 	operationID := ""
 	dispatched := false
+	phase := "admission"
 	defer func() {
-		if recover() != nil {
+		if value := recover(); value != nil {
+			logToolPanic(call.Function.Name, operationID, step, phase, value)
 			result = toolFailure("TOOL_INTERNAL", "tool execution failed; inspect saved state before retrying")
 		}
 		result = normalizeToolResult(result)
 		result.CallID = call.ID
 		result.DurationMS = time.Since(started).Milliseconds()
 		if dispatched && recorder != nil {
+			defer func() {
+				if value := recover(); value != nil {
+					logToolPanic(call.Function.Name, operationID, step, "settlement", value)
+					recordErr = recordingError("tool finish", errors.New("tool settlement panicked"))
+				}
+			}()
 			if err := recorder.ToolFinished(context.WithoutCancel(ctx), step, call, operationID, result); err != nil {
 				recordErr = recordingError("tool finish", err)
 			} else if len(result.Output) > 4096 && spoolToolOutput(call.Function.Name) {
@@ -125,12 +137,18 @@ func (e *ToolExecutor) execute(ctx context.Context, set *ToolSet, call ToolCall,
 		}
 	}
 	dispatched = true
+	phase = "execution"
 	execCtx := ToolContext(ctx, set.step.SessionID, set.step.RoleID, call.ID, operationID)
 	cancel := func() {}
 	if tool.definition.Timeout > 0 {
 		execCtx, cancel = context.WithTimeout(execCtx, tool.definition.Timeout)
 	}
 	defer cancel()
+	stopWatch := context.AfterFunc(execCtx, func() {
+		log.Printf("tool execution context ended tool=%q operation=%q step=%d elapsed_ms=%d reason=%v",
+			boundToolText(call.Function.Name, 128), operationID, step, time.Since(started).Milliseconds(), execCtx.Err())
+	})
+	defer stopWatch()
 	result, err = tool.definition.Execute(execCtx, canonical)
 	attachDecision(&result, decision)
 	if err != nil {
@@ -145,6 +163,25 @@ func (e *ToolExecutor) execute(ctx context.Context, set *ToolSet, call ToolCall,
 	// A committed successful write stays successful even if cancellation raced
 	// its return. Do not pretend it was rolled back or invite an automatic retry.
 	return result, nil
+}
+
+// Keep the type and symbolic call stack in the operator log. Panic payloads
+// and arguments can contain credentials, request bodies or user files.
+func logToolPanic(tool, operation string, step int, phase string, value any) {
+	var pcs [16]uintptr
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs[:])])
+	var stack []string
+	for {
+		frame, more := frames.Next()
+		if frame.Function != "" {
+			stack = append(stack, fmt.Sprintf("%s:%d", frame.Function, frame.Line))
+		}
+		if !more {
+			break
+		}
+	}
+	log.Printf("tool panic tool=%q operation=%q step=%d phase=%s type=%T stack=%q",
+		boundToolText(tool, 128), operation, step, phase, value, strings.Join(stack, " <- "))
 }
 
 func (e *ToolExecutor) checkGuards(ctx context.Context, tool Tool, invocation ToolExecution) error {

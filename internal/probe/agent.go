@@ -560,9 +560,10 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 		}
 	}
 	calls := 0
-	lastBatch := ""
+	var lastBatch [32]byte
 	lastResults := []ToolResult{}
 	lastFailures := map[string]bool{}
+	var repetition repetitionHistory
 	forceFinal := false
 	for turn := 0; ; turn++ {
 		if err := ctx.Err(); err != nil {
@@ -602,16 +603,21 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 		// Commit complete assistant/tool batches. Incomplete streams execute nothing.
 		batch := []Message{response}
 		signatures := []string{}
-		for _, call := range response.ToolCalls {
+		pollKeys := make([]string, len(response.ToolCalls))
+		for i, call := range response.ToolCalls {
 			args, decodeErr := decodeArguments([]byte(call.Function.Arguments))
 			canonical := []byte(call.Function.Arguments)
 			if decodeErr == nil {
 				canonical, _ = json.Marshal(args)
+				pollKeys[i] = pollKey(call.Function.Name, args)
 			}
 			signatures = append(signatures, call.Function.Name+"\x00"+string(canonical))
 		}
-		encodedBatch, _ := json.Marshal(signatures)
-		repeated := string(encodedBatch) == lastBatch && len(lastResults) == len(response.ToolCalls)
+		batchKey := batchDigest(signatures)
+		repeated := batchKey == lastBatch && len(lastResults) == len(response.ToolCalls)
+		looping := repetition.repeats(batchKey)
+		waiting := false
+		reused := false
 		results := []ToolResult{}
 		for i := range response.ToolCalls {
 			call := response.ToolCalls[i]
@@ -624,15 +630,20 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 				result = normalizeToolResult(toolFailure("EXTERNAL_CONTENT", "protected action unavailable after receiving external material"))
 			} else if _, admitted := assembly.Tools.byName[call.Function.Name]; !admitted {
 				result = normalizeToolResult(toolFailure("UNKNOWN_TOOL", "tool is not explicitly allowed for this step"))
-			} else if repeated {
+			} else if looping {
+				result = normalizeToolResult(toolFailure("TOOL_LOOP", "the same sequence of tool requests and results has repeated without progress; summarize the work so far"))
+				forceFinal = true
+			} else if repeated && pollKeys[i] == "" {
 				result = lastResults[i]
 				result.CallID = call.ID
-				forceFinal = true
+				reused = true
 			} else if lastFailures[signatures[i]] {
 				result = normalizeToolResult(toolFailure("REPEATED_FAILURE", "the previous step already failed for these exact arguments; inspect its result before continuing"))
 				forceFinal = true
 			} else if a.config.MaxToolCalls > 0 && calls >= a.config.MaxToolCalls {
 				result = normalizeToolResult(toolFailure("TOOL_LIMIT", "tool invocation limit reached"))
+			} else if pollKeys[i] != "" && repetition.pacePoll(ctx, pollKeys[i]) != nil {
+				result = normalizeToolResult(toolFailure("TOOL_CANCELED", "status query canceled before dispatch"))
 			} else {
 				calls++
 				// Remembered for the next step's availability conditions: a tool this
@@ -665,6 +676,7 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 				}
 			}
 			results = append(results, result)
+			waiting = waiting || pollKeys[i] != "" && pollPending(result)
 			if result.Error == "" && result.Output != "" && externalToolResult(call.Function.Name) {
 				externalInput = true
 			}
@@ -686,7 +698,13 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 		if ctx.Err() != nil {
 			return context.Cause(ctx)
 		}
-		lastBatch, lastResults = string(encodedBatch), results
+		if reused && !waiting {
+			forceFinal = true
+		}
+		if repetition.add(batchKey, response.ToolCalls, results, pollKeys) {
+			forceFinal = true
+		}
+		lastBatch, lastResults = batchKey, results
 		clear(lastFailures)
 		for i, result := range results {
 			if result.Error != "" {
