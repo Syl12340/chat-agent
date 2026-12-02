@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import clsx from 'clsx'
 import { useModalFocus } from '../hooks/useModalFocus.ts'
 import { chatStore, useChatStore } from '../store/chatStore.ts'
@@ -139,28 +139,57 @@ const TABS: ReadonlyArray<readonly [AgentPanelTab, string]> = [
   ['local-agent', '本机代理'],
 ]
 
-export function AgentPanelsModal({
-  open,
-  initialTab = 'memory',
-  onClose,
-  embedded = false,
-  allowedTabs,
-}: {
+type PanelProps = {
   open: boolean
   initialTab?: AgentPanelTab
   onClose: () => void
   embedded?: boolean
   allowedTabs?: AgentPanelTab[]
+}
+
+export function AgentPanelsModal(props: PanelProps) {
+  const snap = useChatStore()
+  const roleId = snap.roleID || 'companion'
+  if (!snap.authenticated) return null
+  return <AgentPanelDrafts {...props} roleId={roleId} />
+}
+
+function AgentPanelDrafts({ roleId, initialTab = 'memory', ...props }: PanelProps & { roleId: string }) {
+  const [tab, setTab] = useState<AgentPanelTab>(initialTab)
+  const [roleDrafts, setRoleDrafts] = useState<Record<string, string>>({})
+  useEffect(() => {
+    if (props.open) setTab(initialTab)
+  }, [props.open, initialTab])
+  return <RolePanels key={roleId} {...props} roleId={roleId} tab={tab} setTab={setTab}
+    roleDrafts={roleDrafts} setRoleDrafts={setRoleDrafts} />
+}
+
+function RolePanels({
+  open,
+  onClose,
+  embedded = false,
+  allowedTabs,
+  roleId,
+  roleDrafts,
+  setRoleDrafts,
+  tab,
+  setTab,
+}: PanelProps & {
+  roleId: string
+  tab: AgentPanelTab
+  setTab: (tab: AgentPanelTab) => void
+  roleDrafts: Record<string, string>
+  setRoleDrafts: React.Dispatch<React.SetStateAction<Record<string, string>>>
 }) {
   const modalRef = useModalFocus(open && !embedded, onClose)
   const snap = useChatStore()
-  const [tab, setTab] = useState<AgentPanelTab>(initialTab)
   const [memories, setMemories] = useState<MemoryItem[]>([])
   const [memInput, setMemInput] = useState('')
   const [roleDoc, setRoleDoc] = useState<{ identity: string; rules: string; profile: string } | null>(null)
   const [roleFile, setRoleFile] = useState<'IDENTITY.md' | 'RULES.md' | 'PROFILE.md'>('IDENTITY.md')
-  const [roleText, setRoleText] = useState('')
-  const roleDrafts = useRef<Record<string, string>>({})
+  const [savingRole, setSavingRole] = useState(false)
+  const draftKey = `${roleId}:${roleFile}`
+  const roleText = roleDrafts[draftKey] ?? (roleFile === 'IDENTITY.md' ? roleDoc?.identity : roleFile === 'RULES.md' ? roleDoc?.rules : roleDoc?.profile) ?? ''
   const [proposals, setProposals] = useState<RoleProposalItem[]>([])
   const [companionSnap, setCompanionSnap] = useState<CompanionSnapshot | null>(null)
   const [companionForm, setCompanionForm] = useState<CompanionPrefs>({
@@ -188,73 +217,82 @@ export function AgentPanelsModal({
   const [localOperations, setLocalOperations] = useState<LocalAgentOperation[]>([])
   const [msg, setMsg] = useState('')
 
-  const roleId = snap.roleID || 'companion'
+  const [tabRevisions, setTabRevisions] = useState<Partial<Record<AgentPanelTab, number>>>({})
+  const revision = tabRevisions[tab] ?? 0
+  const reloadTab = (target: AgentPanelTab) =>
+    setTabRevisions(previous => ({ ...previous, [target]: (previous[target] ?? 0) + 1 }))
 
-  useEffect(() => {
-    if (open) setTab(initialTab)
-  }, [open, initialTab])
-
-  const loadTab = async (target: AgentPanelTab) => {
-    setMsg('')
+  const loadTab = useCallback(async (target: AgentPanelTab, signal: AbortSignal) => {
+    const read = <T,>(url: string) => chatStore.client.json<T>(url, { signal })
     try {
       if (target === 'memory') {
-        const list = await chatStore.client.json<MemoryItem[]>(`/api/memory?role_id=${encodeURIComponent(roleId)}`)
+        const list = await read<MemoryItem[]>(`/api/memory?role_id=${encodeURIComponent(roleId)}`)
+        if (signal.aborted) return
         setMemories(Array.isArray(list) ? list : [])
       } else if (target === 'role') {
-        const doc = await chatStore.client.json<{ identity: string; rules: string; profile: string }>(
+        const doc = await read<{ identity: string; rules: string; profile: string }>(
           `/api/roles/${encodeURIComponent(roleId)}`,
         )
+        if (signal.aborted) return
         setRoleDoc(doc)
-        setRoleText(roleDrafts.current[`${roleId}:${roleFile}`] ?? (roleFile === 'IDENTITY.md' ? doc.identity : roleFile === 'RULES.md' ? doc.rules : doc.profile))
       } else if (target === 'proposals') {
-        const list = await chatStore.client.json<RoleProposalItem[]>(`/api/roles/${encodeURIComponent(roleId)}/proposals`)
+        const list = await read<RoleProposalItem[]>(`/api/roles/${encodeURIComponent(roleId)}/proposals`)
+        if (signal.aborted) return
         setProposals(Array.isArray(list) ? list : [])
       } else if (target === 'companion') {
-        const data = await chatStore.client.json<CompanionSnapshot>(`/api/roles/${encodeURIComponent(roleId)}/companion`)
+        const data = await read<CompanionSnapshot>(`/api/roles/${encodeURIComponent(roleId)}/companion`)
+        if (signal.aborted) return
         setCompanionSnap(data)
         setCompanionForm(data.preferences)
       } else if (target === 'tasks') {
-        const list = await chatStore.client.json<TaskItem[]>(`/api/todos?role_id=${encodeURIComponent(roleId)}`)
+        const list = await read<TaskItem[]>(`/api/todos?role_id=${encodeURIComponent(roleId)}`)
+        if (signal.aborted) return
         setTodos(Array.isArray(list) ? list : [])
       } else if (target === 'activities') {
-        const list = await chatStore.client.json<ActivityItem[]>(`/api/activities?role_id=${encodeURIComponent(roleId)}`)
+        const list = await read<ActivityItem[]>(`/api/activities?role_id=${encodeURIComponent(roleId)}`)
+        if (signal.aborted) return
         setActivities(Array.isArray(list) ? list : [])
       } else if (target === 'courseware') {
-        const list = await chatStore.client.json<CoursewareItem[]>(`/api/courseware?role_id=${encodeURIComponent(roleId)}`)
+        const list = await read<CoursewareItem[]>(`/api/courseware?role_id=${encodeURIComponent(roleId)}`)
+        if (signal.aborted) return
         setCourseware(Array.isArray(list) ? list : [])
       } else if (target === 'topics') {
         const [settings, records] = await Promise.all([
-          chatStore.client.json<TopicSettings>(`/api/topics/settings?role_id=${encodeURIComponent(roleId)}`),
-          chatStore.client.json<TopicRecord[]>(`/api/topics?role_id=${encodeURIComponent(roleId)}`),
+          read<TopicSettings>(`/api/topics/settings?role_id=${encodeURIComponent(roleId)}`),
+          read<TopicRecord[]>(`/api/topics?role_id=${encodeURIComponent(roleId)}`),
         ])
+        if (signal.aborted) return
         setTopicSettings(settings)
         setTopicQueriesText((settings.queries || []).join('\n'))
         setTopicRecords(Array.isArray(records) ? records : [])
       } else if (target === 'life') {
-        const list = await chatStore.client.json<EpisodeItem[]>(`/api/episodes?role_id=${encodeURIComponent(roleId)}`)
+        const list = await read<EpisodeItem[]>(`/api/episodes?role_id=${encodeURIComponent(roleId)}`)
+        if (signal.aborted) return
         setEpisodes(Array.isArray(list) ? list : [])
       } else if (target === 'care') {
-        const list = await chatStore.client.json<CareItem[]>(`/api/care?role_id=${encodeURIComponent(roleId)}`)
+        const list = await read<CareItem[]>(`/api/care?role_id=${encodeURIComponent(roleId)}`)
+        if (signal.aborted) return
         setCareItems(Array.isArray(list) ? list : [])
       } else if (target === 'local-agent') {
-        const status = await chatStore.client.json<{
+        const status = await read<{
           devices?: LocalAgentDevice[]
           operations?: LocalAgentOperation[]
         }>('/api/local-agent/status')
+        if (signal.aborted) return
         setLocalDevices(Array.isArray(status?.devices) ? status.devices : [])
         setLocalOperations(Array.isArray(status?.operations) ? status.operations : [])
       }
     } catch (err) {
-      setMsg((err as Error).message || '读取失败')
+      if (!signal.aborted) setMsg((err as Error).message || '读取失败')
     }
-  }
+  }, [roleId])
 
   useEffect(() => {
-    if (open && snap.authenticated) {
-      void loadTab(tab)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, tab, snap.authenticated])
+    if (!open || !snap.authenticated) return
+    const controller = new AbortController()
+    void loadTab(tab, controller.signal)
+    return () => controller.abort()
+  }, [open, tab, snap.authenticated, revision, loadTab])
 
   if (!open) return null
 
@@ -268,7 +306,7 @@ export function AgentPanelsModal({
       })
       setMemInput('')
       setMsg('记忆已保存。')
-      await loadTab('memory')
+      reloadTab('memory')
       await chatStore.refreshMemoryCount()
     } catch (err) {
       setMsg((err as Error).message || '保存失败')
@@ -281,7 +319,7 @@ export function AgentPanelsModal({
         method: 'PATCH',
         body: JSON.stringify({ status: 'approved', revision: item.revision }),
       })
-      await loadTab('memory')
+      reloadTab('memory')
       await chatStore.refreshMemoryCount()
     } catch (err) {
       setMsg((err as Error).message || '审核失败')
@@ -294,7 +332,7 @@ export function AgentPanelsModal({
         `/api/memory/${encodeURIComponent(item.id)}?role_id=${encodeURIComponent(roleId)}&revision=${item.revision}`,
         { method: 'DELETE' },
       )
-      await loadTab('memory')
+      reloadTab('memory')
       await chatStore.refreshMemoryCount()
     } catch (err) {
       setMsg((err as Error).message || '删除失败')
@@ -303,6 +341,8 @@ export function AgentPanelsModal({
 
   const saveRoleDoc = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (!roleDoc || savingRole) return
+    setSavingRole(true)
     try {
       const updated = await chatStore.client.json<{ identity: string; rules: string; profile: string }>(
         `/api/roles/${encodeURIComponent(roleId)}`,
@@ -312,10 +352,18 @@ export function AgentPanelsModal({
         },
       )
       setRoleDoc(updated)
-      delete roleDrafts.current[`${roleId}:${roleFile}`]
+      setRoleDrafts(current => {
+        if (current[draftKey] !== roleText) return current
+        const next = { ...current }
+        delete next[draftKey]
+        return next
+      })
+      reloadTab('role')
       setMsg('角色文档已保存，新请求将使用更新后的设定。')
     } catch (err) {
       setMsg((err as Error).message || '保存失败')
+    } finally {
+      setSavingRole(false)
     }
   }
 
@@ -329,7 +377,7 @@ export function AgentPanelsModal({
         },
       )
       setMsg(action === 'approve' ? '提案已应用到角色设定。' : '已拒绝该设定提案。')
-      await loadTab('proposals')
+      reloadTab('proposals')
     } catch (err) {
       setMsg((err as Error).message || '处理提案失败')
     }
@@ -363,7 +411,7 @@ export function AgentPanelsModal({
         body: JSON.stringify({ title: todoInput.trim() }),
       })
       setTodoInput('')
-      await loadTab('tasks')
+      reloadTab('tasks')
     } catch (err) {
       setMsg((err as Error).message || '添加待办失败')
     }
@@ -385,7 +433,7 @@ export function AgentPanelsModal({
       })
       setActivityTitle('')
       setMsg('共同活动已保存。')
-      await loadTab('activities')
+      reloadTab('activities')
     } catch (err) {
       setMsg((err as Error).message || '保存共同活动失败')
     }
@@ -442,7 +490,7 @@ export function AgentPanelsModal({
       setEpisodeTitle('')
       setEpisodeContent('')
       setMsg('生活事件已记录。')
-      await loadTab('life')
+      reloadTab('life')
     } catch (err) {
       setMsg((err as Error).message || '保存事件失败')
     }
@@ -453,7 +501,7 @@ export function AgentPanelsModal({
       await chatStore.client.json(`/api/local-agent/operations/${encodeURIComponent(operationId)}/cancel`, {
         method: 'POST',
       })
-      await loadTab('local-agent')
+      reloadTab('local-agent')
     } catch (err) {
       setMsg((err as Error).message || '取消任务失败')
     }
@@ -470,7 +518,7 @@ export function AgentPanelsModal({
         body: formData,
       })
       setMsg('课件已上传并完成提取。')
-      await loadTab('courseware')
+      reloadTab('courseware')
     } catch (err) {
       setMsg((err as Error).message || '上传失败')
     }
@@ -478,7 +526,7 @@ export function AgentPanelsModal({
 
   return (
     <div ref={modalRef} tabIndex={-1} className={embedded ? css.embeddedPanel : css.backdrop} role={embedded ? undefined : 'dialog'} aria-modal={embedded ? undefined : true} aria-labelledby={embedded ? undefined : 'spa-agent-panels-title'} onClick={e => { if (!embedded && e.target === e.currentTarget) onClose() }}>
-      <div data-unsaved={Object.keys(roleDrafts.current).length > 0 ? "true" : undefined} className={embedded ? css.embeddedPanel : css.modal}>
+      <div data-unsaved={Object.keys(roleDrafts).length > 0 ? "true" : undefined} className={embedded ? css.embeddedPanel : css.modal}>
         {!embedded && <header className={css.modalHeader}>
           <h2 id="spa-agent-panels-title">资料与活动</h2>
           <button type="button" className={css.closeBtn} aria-label="关闭工作台" onClick={onClose}>×</button>
@@ -536,13 +584,7 @@ export function AgentPanelsModal({
                 <span>编辑文档</span>
                 <select
                   value={roleFile}
-                  onChange={e => {
-                    const next = e.target.value as 'IDENTITY.md' | 'RULES.md' | 'PROFILE.md'
-                    setRoleFile(next)
-                    if (roleDoc) {
-                      setRoleText(roleDrafts.current[`${roleId}:${next}`] ?? (next === 'IDENTITY.md' ? roleDoc.identity : next === 'RULES.md' ? roleDoc.rules : roleDoc.profile))
-                    }
-                  }}
+                  onChange={e => setRoleFile(e.target.value as typeof roleFile)}
                 >
                   <option value="IDENTITY.md">人格 · IDENTITY.md</option>
                   <option value="RULES.md">规则 · RULES.md</option>
@@ -551,10 +593,13 @@ export function AgentPanelsModal({
               </label>
               <label className={css.field}>
                 <span>文档内容</span>
-                <textarea rows={9} value={roleText} onChange={e => { roleDrafts.current[`${roleId}:${roleFile}`] = e.target.value; setRoleText(e.target.value) }} />
+                <textarea rows={9} value={roleText} disabled={!roleDoc} onChange={e => {
+                  const value = e.target.value
+                  setRoleDrafts(current => ({ ...current, [draftKey]: value }))
+                }} />
               </label>
-              <button type="submit" className={clsx(css.btn, css.btnPrimary)}>保存当前文档</button>
-              {roleDrafts.current[`${roleId}:${roleFile}`] !== undefined && <p data-unsaved="true" className={css.hint} role="status">有未保存的修改，切换页面会保留草稿；关闭设置前请保存。</p>}
+              <button type="submit" disabled={!roleDoc || savingRole} className={clsx(css.btn, css.btnPrimary)}>保存当前文档</button>
+              {roleDrafts[draftKey] !== undefined && <p data-unsaved="true" className={css.hint} role="status">有未保存的修改，切换页面会保留草稿；关闭设置前请保存。</p>}
             </form>
           )}
 

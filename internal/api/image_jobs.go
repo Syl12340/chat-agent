@@ -352,9 +352,14 @@ func (s *Server) imageControlTools(session string) []probe.Tool {
 		{"image_status", "Get a previously submitted image job and its result in this conversation.", false},
 		{"image_cancel", "Request cancellation of image delivery. The renderer may still finish; only call when the user asks to cancel.", true},
 	} {
+		pollField := "job_id"
+		if operation.cancel {
+			pollField = ""
+		}
 		tools = append(tools, probe.Tool{
 			Name: operation.name, Description: operation.description, Order: 661 + i,
-			Parameters: json.RawMessage(`{"type":"object","properties":{"job_id":{"type":"string","minLength":32,"maxLength":32}},"required":["job_id"],"additionalProperties":false}`),
+			PollIDField: pollField,
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"job_id":{"type":"string","minLength":32,"maxLength":32}},"required":["job_id"],"additionalProperties":false}`),
 			Execute: func(ctx context.Context, raw json.RawMessage) (probe.ToolResult, error) {
 				if ctx.Err() != nil {
 					return probe.ToolResult{}, ctx.Err()

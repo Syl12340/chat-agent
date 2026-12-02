@@ -79,20 +79,22 @@ func (s *Server) pluginTools(enable pluginapi.Enablement, sessionID, roleID stri
 		}
 		tool := loaded.Tool
 		definition := probe.Tool{
-			Name:             tool.Name,
-			Description:      tool.Description,
-			Usage:            tool.Usage,
-			Prompt:           tool.Prompt,
-			Kind:             tool.Kind,
-			Present:          tool.Present,
-			Order:            tool.Order,
-			Timeout:          tool.Timeout,
-			Decision:         probe.DecisionRequirement(tool.Decision),
-			Risk:             probe.RiskLevel(tool.Risk),
-			ApprovalRequired: tool.ApprovalRequired,
-			ApprovalWhen:     tool.ApprovalWhen,
-			Receipt:          probe.ReceiptCapability(tool.Receipt),
-			Parameters:       tool.Parameters,
+			Name:                tool.Name,
+			Description:         tool.Description,
+			Usage:               tool.Usage,
+			Prompt:              tool.Prompt,
+			Kind:                tool.Kind,
+			Present:             tool.Present,
+			Order:               tool.Order,
+			Timeout:             tool.Timeout,
+			PollIDField:         tool.PollIDField,
+			RequireStatusAction: tool.RequireStatusAction,
+			Decision:            probe.DecisionRequirement(tool.Decision),
+			Risk:                probe.RiskLevel(tool.Risk),
+			ApprovalRequired:    tool.ApprovalRequired,
+			ApprovalWhen:        tool.ApprovalWhen,
+			Receipt:             probe.ReceiptCapability(tool.Receipt),
+			Parameters:          tool.Parameters,
 			// A plugin decides per step whether its tool is worth offering. The
 			// conversion is the only place the host's step context becomes something a
 			// plugin may read, so a condition cannot reach the session or the model.

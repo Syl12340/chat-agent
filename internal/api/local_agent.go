@@ -709,6 +709,7 @@ func (s *Server) localAgentTools(scope localTaskScope) []probe.Tool {
 			return s.runLocalJobStart(ctx, raw, scope)
 		}}
 	jobStatus := probe.Tool{Name: "local_job_status", Kind: "read", Order: 785, Timeout: 3 * time.Second,
+		PollIDField: "operation_id",
 		Description: "Query a previously started local job by operation_id. Only jobs from the current conversation and role are visible.",
 		Usage:       "query before retrying an uncertain or long-running local job; queued and running are not success.",
 		Parameters:  json.RawMessage(`{"type":"object","properties":{"operation_id":{"type":"string"}},"required":["operation_id"],"additionalProperties":false}`),

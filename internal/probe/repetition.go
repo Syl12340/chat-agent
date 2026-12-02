@@ -11,13 +11,18 @@ const loopWindow = 12
 
 type batchObservation struct {
 	request, outcome [32]byte
-	failure          [32]byte
-	waiting          bool
+}
+
+type failureStreak struct {
+	signature [32]byte
+	count     int
 }
 
 type repetitionHistory struct {
-	batches []batchObservation
-	polls   []string
+	batches  []batchObservation
+	polls    []string
+	failures map[string]failureStreak
+	blocked  map[string]bool
 }
 
 func batchDigest(values []string) [32]byte {
@@ -37,7 +42,7 @@ func (h *repetitionHistory) repeats(next [32]byte) bool {
 		}
 		matched := true
 		for i, item := range recent {
-			if item.waiting || item != h.batches[end-2*period+i] {
+			if item != h.batches[end-2*period+i] {
 				matched = false
 				break
 			}
@@ -49,60 +54,98 @@ func (h *repetitionHistory) repeats(next [32]byte) bool {
 	return false
 }
 
-func (h *repetitionHistory) add(request [32]byte, calls []ToolCall, results []ToolResult, polls []string) bool {
-	outcomes := make([]string, len(results))
-	failures := make([]string, 0, len(results))
+func loopBatchKey(signatures, polls []string) (key [32]byte, onlyPolls bool) {
+	var ordinary []string
+	for i, signature := range signatures {
+		if polls[i] == "" {
+			ordinary = append(ordinary, signature)
+		}
+	}
+	if len(ordinary) == 0 {
+		return batchDigest(signatures), true
+	}
+	return batchDigest(ordinary), false
+}
+
+func (h *repetitionHistory) add(request [32]byte, onlyPolls bool, calls []ToolCall, results []ToolResult, polls []string) bool {
+	outcomes := make([]string, 0, len(results))
+	failures := make(map[string][]string)
+	successes := make(map[string]bool)
 	waiting := false
+	allBlocked := true
 	for i, result := range results {
-		outcomes[i] = result.Output
+		outcome := result.Output
 		if result.Error != "" {
-			outcomes[i] = result.Code + "\x00" + result.Error
-			failures = append(failures, calls[i].Function.Name+"\x00"+outcomes[i])
+			outcome = result.Code + "\x00" + result.Error
 		}
-		waiting = waiting || polls[i] != "" && pollPending(result)
-	}
-	if len(h.batches) == loopWindow {
-		h.batches = h.batches[1:]
-	}
-	item := batchObservation{request: request, outcome: batchDigest(outcomes), waiting: waiting}
-	if len(failures) == len(results) {
-		item.failure = batchDigest(failures)
-	}
-	h.batches = append(h.batches, item)
-	// Varying the arguments is useful when it changes a failure. Stop only
-	// when the entire batch has produced identical failures four steps in a row.
-	const repeatedFailureLimit = 4
-	if len(failures) != len(results) || len(h.batches) < repeatedFailureLimit {
-		return false
-	}
-	for _, earlier := range h.batches[len(h.batches)-repeatedFailureLimit:] {
-		if earlier.failure != item.failure {
-			return false
+		if polls[i] != "" {
+			waiting = waiting || pollPending(result)
+			if onlyPolls {
+				outcomes = append(outcomes, outcome)
+			}
+			allBlocked = false
+			continue
+		}
+		outcomes = append(outcomes, outcome)
+		name := calls[i].Function.Name
+		if result.Error == "" {
+			successes[name] = true
+		} else {
+			failures[name] = append(failures[name], outcome)
 		}
 	}
-	return true
+
+	// Status queries for live work do not participate in period detection.
+	// Terminal status-only batches still participate so stale polling can end.
+	if !onlyPolls || !waiting {
+		if len(h.batches) == loopWindow {
+			h.batches = h.batches[1:]
+		}
+		h.batches = append(h.batches, batchObservation{request: request, outcome: batchDigest(outcomes)})
+	}
+
+	next := make(map[string]failureStreak, len(failures))
+	for name, failures := range failures {
+		if successes[name] || h.blocked[name] {
+			continue
+		}
+		signature := batchDigest(failures)
+		streak := h.failures[name]
+		if streak.signature != signature {
+			streak = failureStreak{signature: signature}
+		}
+		streak.count++
+		next[name] = streak
+		if streak.count == 4 {
+			if h.blocked == nil {
+				h.blocked = make(map[string]bool)
+			}
+			h.blocked[name] = true
+		}
+	}
+	h.failures = next
+	for i, call := range calls {
+		if results[i].Error == "" || !h.blocked[call.Function.Name] {
+			allBlocked = false
+			break
+		}
+	}
+	return allBlocked
 }
 
 // These tools observe an existing job. Offsets change the page being viewed
 // but still count towards a single job's polling rate.
-func pollKey(name string, args any) string {
+func pollKey(tool Tool, args any) string {
 	fields, _ := args.(map[string]any)
-	id, _ := fields["operation_id"].(string)
-	switch name {
-	case "workspace_shell", "web_script":
-		if fields["action"] != "status" {
-			return ""
-		}
-	case "local_job_status":
-	case "image_status":
-		id, _ = fields["job_id"].(string)
-	default:
+	action, _ := fields["action"].(string)
+	if tool.PollIDField == "" || tool.RequireStatusAction && action != "status" {
 		return ""
 	}
+	id, _ := fields[tool.PollIDField].(string)
 	if id == "" {
 		return ""
 	}
-	return name + "\x00" + id
+	return tool.Name + "\x00" + id
 }
 
 func pollPending(result ToolResult) bool {

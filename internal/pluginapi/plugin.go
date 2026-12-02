@@ -109,9 +109,11 @@ type Tool struct {
 	Kind    string
 	Present func(json.RawMessage) (title, summary string)
 	// Order controls catalog position: lower first.
-	Order      int
-	Parameters json.RawMessage
-	Timeout    time.Duration
+	Order               int
+	Parameters          json.RawMessage
+	Timeout             time.Duration
+	PollIDField         string
+	RequireStatusAction bool
 	// Decision and Risk are enforced by the host executor before the plugin is
 	// entered. A plugin cannot downgrade them at run time or treat a model choice
 	// as authorization.

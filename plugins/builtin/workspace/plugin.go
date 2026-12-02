@@ -261,7 +261,8 @@ func (p *Plugin) Register(registry *pluginapi.Registry) error {
 			"stderr_offset":{"type":"integer","minimum":0,"maximum":262144}
 		},"required":["workspace"],"additionalProperties":false}`
 		tools = append(tools, pluginapi.Tool{
-			Name: "workspace_shell",
+			Name:        "workspace_shell",
+			PollIDField: "operation_id", RequireStatusAction: true,
 			Description: "Run a confined shell command in the approved workspace. Choose read-only or workspace-write. Check workspace_env for the active network and terminal capabilities. Optional web_access uses the approved public web broker. " +
 				"Use status with operation_id to read an existing job, input for its interactive terminal, and cancel to request cancellation.",
 			Usage:      "Use workspace_env to inspect the executor. With a task cgroup, longer commands return an operation ID. Query it with workspace, action=status and operation_id; output offsets are optional. Omit run parameters such as timeout_seconds. Use action=cancel with the same ID to stop a detached job.",
@@ -975,7 +976,8 @@ func cappedWebExecOutput(output string) string {
 // produced it.
 func (p *Plugin) webScriptTool() pluginapi.Tool {
 	return pluginapi.Tool{
-		Name:      "web_script",
+		Name:        "web_script",
+		PollIDField: "operation_id", RequireStatusAction: true,
 		Kind:      "edit",
 		Order:     206,
 		Timeout:   45 * time.Second,

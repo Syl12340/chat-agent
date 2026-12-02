@@ -609,15 +609,17 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 			canonical := []byte(call.Function.Arguments)
 			if decodeErr == nil {
 				canonical, _ = json.Marshal(args)
-				pollKeys[i] = pollKey(call.Function.Name, args)
+				pollKeys[i] = pollKey(assembly.Tools.byName[call.Function.Name].definition, args)
 			}
 			signatures = append(signatures, call.Function.Name+"\x00"+string(canonical))
 		}
 		batchKey := batchDigest(signatures)
 		repeated := batchKey == lastBatch && len(lastResults) == len(response.ToolCalls)
-		looping := repetition.repeats(batchKey)
+		loopKey, onlyPolls := loopBatchKey(signatures, pollKeys)
+		looping := repetition.repeats(loopKey)
 		waiting := false
 		reused := false
+		progressed := false
 		results := []ToolResult{}
 		for i := range response.ToolCalls {
 			call := response.ToolCalls[i]
@@ -630,16 +632,18 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 				result = normalizeToolResult(toolFailure("EXTERNAL_CONTENT", "protected action unavailable after receiving external material"))
 			} else if _, admitted := assembly.Tools.byName[call.Function.Name]; !admitted {
 				result = normalizeToolResult(toolFailure("UNKNOWN_TOOL", "tool is not explicitly allowed for this step"))
-			} else if looping {
+			} else if looping && (onlyPolls || pollKeys[i] == "") {
 				result = normalizeToolResult(toolFailure("TOOL_LOOP", "the same sequence of tool requests and results has repeated without progress; summarize the work so far"))
 				forceFinal = true
+			} else if pollKeys[i] == "" && repetition.blocked[call.Function.Name] {
+				result = normalizeToolResult(toolFailure("REPEATED_FAILURE", "this tool returned the same failure in four consecutive steps; use another approach or summarize the blocker"))
 			} else if repeated && pollKeys[i] == "" {
 				result = lastResults[i]
 				result.CallID = call.ID
 				reused = true
 			} else if lastFailures[signatures[i]] {
 				result = normalizeToolResult(toolFailure("REPEATED_FAILURE", "the previous step already failed for these exact arguments; inspect its result before continuing"))
-				forceFinal = true
+				reused = true
 			} else if a.config.MaxToolCalls > 0 && calls >= a.config.MaxToolCalls {
 				result = normalizeToolResult(toolFailure("TOOL_LIMIT", "tool invocation limit reached"))
 			} else if pollKeys[i] != "" && repetition.pacePoll(ctx, pollKeys[i]) != nil {
@@ -674,6 +678,7 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 					send(Event{Type: EventToolResult, ToolCall: &call, Result: &result})
 					return recordErr
 				}
+				progressed = progressed || result.Error == "" && pollKeys[i] == ""
 			}
 			results = append(results, result)
 			waiting = waiting || pollKeys[i] != "" && pollPending(result)
@@ -698,10 +703,10 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 		if ctx.Err() != nil {
 			return context.Cause(ctx)
 		}
-		if reused && !waiting {
+		if reused && !waiting && !progressed {
 			forceFinal = true
 		}
-		if repetition.add(batchKey, response.ToolCalls, results, pollKeys) {
+		if repetition.add(loopKey, onlyPolls, response.ToolCalls, results, pollKeys) {
 			forceFinal = true
 		}
 		lastBatch, lastResults = batchKey, results

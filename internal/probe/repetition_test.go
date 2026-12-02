@@ -56,9 +56,10 @@ func TestRepeatedToolBatchFinalizes(t *testing.T) {
 }
 
 type sequenceProvider struct {
-	calls     []ToolCall
-	next      int
-	finalOnly bool
+	calls      []ToolCall
+	companions []ToolCall
+	next       int
+	finalOnly  bool
 }
 
 func (p *sequenceProvider) Stream(_ context.Context, req ModelRequest, _ func(Event)) (Message, error) {
@@ -72,7 +73,68 @@ func (p *sequenceProvider) Stream(_ context.Context, req ModelRequest, _ func(Ev
 	call := p.calls[p.next]
 	p.next++
 	call.ID = fmt.Sprintf("test-%d", p.next)
-	return Message{Role: "assistant", ToolCalls: []ToolCall{call}}, nil
+	batch := []ToolCall{call}
+	if p.next <= len(p.companions) {
+		other := p.companions[p.next-1]
+		other.ID = fmt.Sprintf("companion-%d", p.next)
+		batch = append(batch, other)
+	}
+	return Message{Role: "assistant", ToolCalls: batch}, nil
+}
+
+func TestMixedBatchesDoNotHideStalledTools(t *testing.T) {
+	for _, mode := range []string{"live poll", "partial failure"} {
+		t.Run(mode, func(t *testing.T) {
+			provider := &sequenceProvider{}
+			for i := range 5 {
+				value := i % 2
+				if mode == "partial failure" {
+					value = i
+				}
+				provider.calls = append(provider.calls, ToolCall{Type: "function", Function: FunctionCall{
+					Name: "stalled_tool", Arguments: fmt.Sprintf(`{"value":%d}`, value),
+				}})
+				provider.companions = append(provider.companions, ToolCall{Type: "function", Function: FunctionCall{
+					Name: "companion_tool", Arguments: fmt.Sprintf(`{"operation_id":"job-%d"}`, i),
+				}})
+			}
+			cfg := DefaultConfig()
+			cfg.Model, cfg.Provider, cfg.DisableBuiltinClock = "fixture", provider, true
+			stalled, companion := 0, 0
+			pollID := ""
+			if mode == "live poll" {
+				pollID = "operation_id"
+			}
+			cfg.Tools = []Tool{
+				{Name: "stalled_tool", Parameters: json.RawMessage(`{"type":"object","properties":{"value":{"type":"integer"}},"required":["value"],"additionalProperties":false}`),
+					Execute: func(_ context.Context, raw json.RawMessage) (ToolResult, error) {
+						stalled++
+						if mode == "partial failure" {
+							return ToolResult{}, fmt.Errorf("dependency unavailable")
+						}
+						return ToolResult{Output: string(raw)}, nil
+					}},
+				{Name: "companion_tool", PollIDField: pollID, Parameters: json.RawMessage(`{"type":"object","properties":{"operation_id":{"type":"string"}},"required":["operation_id"],"additionalProperties":false}`),
+					Execute: func(_ context.Context, raw json.RawMessage) (ToolResult, error) {
+						companion++
+						if mode == "live poll" {
+							return ToolResult{Output: `{"status":"running"}`}, nil
+						}
+						return ToolResult{Output: string(raw)}, nil
+					}},
+			}
+			agent, err := New(cfg, NewSession())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := Run(t.Context(), agent, 5*time.Second, "Inspect the fixture", nil); err != nil {
+				t.Fatal(err)
+			}
+			if stalled != 4 || companion != 5 || provider.finalOnly != (mode == "live poll") {
+				t.Fatalf("stalled executions=%d companion executions=%d final-only=%v", stalled, companion, provider.finalOnly)
+			}
+		})
+	}
 }
 
 func TestLoopGuardKeepsProgressAndStopsRepeatedWork(t *testing.T) {
@@ -123,10 +185,12 @@ func TestLoopGuardKeepsProgressAndStopsRepeatedWork(t *testing.T) {
 			cfg.DisableBuiltinClock = true
 			executions := 0
 			schema := json.RawMessage(`{"type":"object","properties":{"value":{"type":"string"}},"required":["value"],"additionalProperties":false}`)
+			pollField := ""
 			if tc.tool == "workspace_shell" {
 				schema = json.RawMessage(`{"type":"object","properties":{"action":{"type":"string"},"operation_id":{"type":"string"},"workspace":{"type":"string"}},"required":["action","operation_id","workspace"],"additionalProperties":false}`)
+				pollField = "operation_id"
 			}
-			cfg.Tools = []Tool{{Name: tc.tool, Parameters: schema, Execute: func(_ context.Context, raw json.RawMessage) (ToolResult, error) {
+			cfg.Tools = []Tool{{Name: tc.tool, Parameters: schema, PollIDField: pollField, RequireStatusAction: pollField != "", Execute: func(_ context.Context, raw json.RawMessage) (ToolResult, error) {
 				executions++
 				return tc.handler(executions, raw)
 			}}}

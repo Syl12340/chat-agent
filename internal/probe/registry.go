@@ -20,19 +20,23 @@ type ToolSchema struct {
 }
 
 type Tool struct {
-	Name        string                                           `json:"name"`
-	Description string                                           `json:"description"`
-	Parameters  json.RawMessage                                  `json:"parameters"`
-	Usage       string                                           `json:"-"`
-	Prompt      string                                           `json:"-"`
-	Kind        string                                           `json:"-"`
-	Present     func(json.RawMessage) (title, summary string)    `json:"-"`
-	Order       int                                              `json:"-"`
-	Timeout     time.Duration                                    `json:"-"`
-	Available   func(context.Context, StepContext) (bool, error) `json:"-"`
-	Validate    func(json.RawMessage) error                      `json:"-"`
-	Guard       ToolGuard                                        `json:"-"`
-	Receipt     ReceiptCapability                                `json:"-"`
+	Name        string                                        `json:"name"`
+	Description string                                        `json:"description"`
+	Parameters  json.RawMessage                               `json:"parameters"`
+	Usage       string                                        `json:"-"`
+	Prompt      string                                        `json:"-"`
+	Kind        string                                        `json:"-"`
+	Present     func(json.RawMessage) (title, summary string) `json:"-"`
+	Order       int                                           `json:"-"`
+	Timeout     time.Duration                                 `json:"-"`
+	// PollIDField identifies a read-only status lookup. RequireStatusAction
+	// limits it to action=status in tools that also dispatch work.
+	PollIDField         string                                           `json:"-"`
+	RequireStatusAction bool                                             `json:"-"`
+	Available           func(context.Context, StepContext) (bool, error) `json:"-"`
+	Validate            func(json.RawMessage) error                      `json:"-"`
+	Guard               ToolGuard                                        `json:"-"`
+	Receipt             ReceiptCapability                                `json:"-"`
 	// ApprovalRequired forces a host-issued, single-use ticket even when an
 	// independent decision service considers the call safe.
 	ApprovalRequired bool `json:"-"`
