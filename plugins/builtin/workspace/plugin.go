@@ -243,7 +243,7 @@ func (p *Plugin) Register(registry *pluginapi.Registry) error {
 		shell := `{"type":"object","properties":{
 			"workspace":{"type":"string","enum":["server"]},
 			"action":{"type":"string","enum":["run","status","input","cancel"]},
-			"command":{"type":"string","minLength":1,"maxLength":4096},
+			"command":{"type":"string","minLength":1,"maxLength":32768},
 			"cwd":{"type":"string","maxLength":256},
 			"mode":{"type":"string","enum":["read-only","workspace-write"]},
 			"sandbox_permissions":{"type":"string","enum":["workspace-write"]},
@@ -1142,7 +1142,7 @@ func (p *Plugin) shell(ctx context.Context, raw json.RawMessage) (pluginapi.Resu
 		limit = workerMaxJobTime
 	}
 	if !storage.ValidID(probe.ToolOperationID(ctx)) || args.OperationID != "" || args.Offset != 0 || args.StdoutOffset != nil || args.StderrOffset != nil || args.Input != "" ||
-		strings.TrimSpace(args.Command) == "" || len(args.Command) > 4096 || args.TimeoutSeconds < 0 || args.TimeoutSeconds > int(limit/time.Second) {
+		strings.TrimSpace(args.Command) == "" || len(args.Command) > 32<<10 || strings.ContainsRune(args.Command, 0) || args.TimeoutSeconds < 0 || args.TimeoutSeconds > int(limit/time.Second) {
 		return pluginapi.Result{}, errors.New("run requires a recorded operation and one command within its timeout and size limits")
 	}
 	justification := strings.TrimSpace(args.Justification)

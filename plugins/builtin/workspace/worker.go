@@ -49,16 +49,19 @@ func (p *Plugin) workerScope() string {
 }
 
 type workerInfo struct {
-	Backend        string            `json:"backend"`
-	Shell          string            `json:"shell"`
-	FileMode       string            `json:"file_mode"`
-	PersistentHome bool              `json:"persistent_home"`
-	Loopback       bool              `json:"loopback"`
-	PTY            bool              `json:"pty"`
-	PackageProxy   bool              `json:"package_proxy"`
-	Workdir        string            `json:"workdir,omitempty"`
-	Programs       map[string]string `json:"programs,omitempty"`
-	Missing        []string          `json:"missing_programs,omitempty"`
+	Backend         string            `json:"backend"`
+	Shell           string            `json:"shell"`
+	FileMode        string            `json:"file_mode"`
+	PersistentHome  bool              `json:"persistent_home"`
+	Loopback        bool              `json:"loopback"`
+	PTY             bool              `json:"pty"`
+	PackageProxy    bool              `json:"package_proxy"`
+	PackageHosts    []string          `json:"package_hosts,omitempty"`
+	TaskMemoryBytes uint64            `json:"task_memory_bytes,omitempty"`
+	TaskPIDs        uint64            `json:"task_pids,omitempty"`
+	Workdir         string            `json:"workdir,omitempty"`
+	Programs        map[string]string `json:"programs,omitempty"`
+	Missing         []string          `json:"missing_programs,omitempty"`
 }
 
 func (w *shellWorker) info(ctx context.Context, session string) (workerInfo, error) {

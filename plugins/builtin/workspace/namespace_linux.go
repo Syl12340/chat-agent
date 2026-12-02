@@ -26,10 +26,7 @@ func (s *isolatedShell) run(ctx context.Context, root, cwd, command, mode string
 		return unavailableShell(), err
 	}
 	defer os.RemoveAll(tmp)
-	home := filepath.Join(tmp, "home")
-	if mode == "workspace-write" {
-		home = filepath.Join(s.state, "homes", session)
-	}
+	home := filepath.Join(s.state, "homes", session)
 	if err := os.MkdirAll(home, 0700); err != nil {
 		return unavailableShell(), err
 	}
@@ -62,7 +59,7 @@ func (s *isolatedShell) run(ctx context.Context, root, cwd, command, mode string
 	args := []string{"--unshare-user", "--unshare-pid", "--unshare-net", "--unshare-ipc", "--unshare-uts",
 		"--disable-userns", "--cap-drop", "ALL", "--die-with-parent", "--clearenv",
 		"--hostname", "ca-workspace", "--proc", "/proc", "--dev", "/dev",
-		"--tmpfs", "/run", "--tmpfs", "/tmp", "--bind", scratch, "/scratch", "--bind", home, "/home/agent",
+		"--tmpfs", "/run", "--tmpfs", "/tmp", "--bind", scratch, "/scratch",
 		"--ro-bind", self, "/ca-namespace-entry",
 		"--ro-bind", passwd, "/etc/passwd", "--ro-bind", groupFile, "/etc/group",
 		"--ro-bind-try", "/etc/ssl/certs", "/etc/ssl/certs", "--ro-bind-try", "/etc/ld.so.cache", "/etc/ld.so.cache"}
@@ -73,10 +70,12 @@ func (s *isolatedShell) run(ctx context.Context, root, cwd, command, mode string
 	if mode == "workspace-write" {
 		bind = "--bind"
 	}
-	args = append(args, bind, root, "/workspace", "--chdir", filepath.Join("/workspace", filepath.FromSlash(cwd)))
-	env := []string{"PATH", shellPATH, "HOME", "/home/agent", "TMPDIR", "/tmp", "LANG", "C.UTF-8",
+	args = append(args, bind, root, "/workspace", bind, home, "/home/agent", "--chdir", filepath.Join("/workspace", filepath.FromSlash(cwd)))
+	env := []string{"PATH", "/home/agent/.local/bin:" + shellPATH, "HOME", "/home/agent", "TMPDIR", "/tmp", "LANG", "C.UTF-8",
 		"GOMAXPROCS", "2", "GOTOOLCHAIN", "local", "GOCACHE", "/home/agent/.cache/go-build",
-		"GOMODCACHE", "/home/agent/.cache/go-mod", "PIP_DISABLE_PIP_VERSION_CHECK", "1", "GIT_TERMINAL_PROMPT", "0"}
+		"GOMODCACHE", "/home/agent/.cache/go-mod", "PIP_DISABLE_PIP_VERSION_CHECK", "1", "GIT_TERMINAL_PROMPT", "0",
+		"npm_config_prefix", "/home/agent/.local", "npm_config_cache", "/home/agent/.cache/npm",
+		"XDG_CACHE_HOME", "/home/agent/.cache", "XDG_CONFIG_HOME", "/home/agent/.config"}
 	if tty {
 		env = append(env, "TERM", "xterm")
 	} else {
@@ -101,9 +100,16 @@ func (s *isolatedShell) run(ctx context.Context, root, cwd, command, mode string
 		args = append(args, "--setenv", env[i], env[i+1])
 	}
 	args = append(args, "--", "/ca-namespace-entry", NamespaceEntryMarker)
-	command = "trap 'pwd -P > /scratch/.ca-cwd' EXIT\n" + command
+	command = "if [ -r \"$HOME/.config/chat-agent/env.sh\" ]; then . \"$HOME/.config/chat-agent/env.sh\"; fi\ntrap 'pwd -P > /scratch/.ca-cwd' EXIT\n" + command
 	args = append(args, s.info.Shell, "-c", command)
-	cmd := exec.CommandContext(ctx, "/usr/bin/bwrap", args...)
+	bwrap := os.Getenv("CHAT_SHELL_BWRAP")
+	if bwrap == "" {
+		bwrap = "/usr/bin/bwrap"
+	}
+	if !filepath.IsAbs(bwrap) {
+		return unavailableShell(), errors.New("bubblewrap path must be absolute")
+	}
+	cmd := exec.CommandContext(ctx, bwrap, args...)
 	cmd.Dir, cmd.Env = "/", []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8"}
 	cmd.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: int(groupDir.Fd()), Pdeathsig: syscall.SIGKILL}
 	cmd.Cancel = group.kill
@@ -141,7 +147,8 @@ func (s *isolatedShell) run(ctx context.Context, root, cwd, command, mode string
 	case runErr != nil:
 		out.Status = "failed"
 		out.PolicyDenied = classifyShellDenial(out.Stderr, false)
-	default:
+	}
+	if out.Status == "succeeded" || out.Status == "failed" {
 		out.NextCwd = nextShellCwd(scratch, "/workspace")
 	}
 	if cmd.ProcessState != nil {

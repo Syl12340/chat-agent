@@ -221,6 +221,22 @@ type ociInstance struct {
 
 func (i *ociInstance) Scope() hypercall.Scope { return i.scope }
 
+func (i *ociInstance) Inspect(ctx context.Context) error {
+	i.mu.Lock()
+	unavailable := i.closing || i.closed
+	i.mu.Unlock()
+	if unavailable {
+		return ErrDisconnected
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := ociCommand(probeCtx, i.graphRoot, "inspect", "--type=container", "--format={{.State.Running}}", i.name).Output()
+	if err != nil || strings.TrimSpace(string(out)) != "true" {
+		return errors.Join(ErrDisconnected, err)
+	}
+	return nil
+}
+
 func (i *ociInstance) Shell(ctx context.Context, script string, stdout, stderr io.Writer) (Result, error) {
 	if strings.TrimSpace(script) == "" || len(script) > 32<<10 || strings.ContainsRune(script, 0) {
 		return Result{}, errors.New("invalid guest shell script")

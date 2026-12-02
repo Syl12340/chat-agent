@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -71,7 +72,7 @@ func RunShellWorker() error {
 			return errors.New("invalid exact HTTPS package hosts")
 		}
 		info = workerInfo{Backend: "bubblewrap", FileMode: p.fileMode(), Shell: developmentShell(),
-			PersistentHome: true, Loopback: true, PTY: true, PackageProxy: len(hosts) != 0}
+			PersistentHome: true, Loopback: true, PTY: true, PackageProxy: len(hosts) != 0, PackageHosts: hosts}
 		p.isolated = &isolatedShell{info: info, state: state, hosts: hosts}
 		probeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		out, err := p.isolated.run(probeCtx, p.path, ".", "test -t 0 && test -d /workspace && test -r /proc/self/status && test ! -e /var/lib/chat-agent", "read-only", true, "probe", &liveShellJob{})
@@ -81,6 +82,14 @@ func RunShellWorker() error {
 		}
 	default:
 		return errors.New("unsupported configured shell worker backend")
+	}
+	info.TaskMemoryBytes = 384 << 20
+	info.TaskPIDs = 96
+	if n, err := strconv.ParseUint(os.Getenv("CHAT_SHELL_TASK_MEMORY_BYTES"), 10, 32); err == nil {
+		info.TaskMemoryBytes = n
+	}
+	if n, err := strconv.ParseUint(os.Getenv("CHAT_SHELL_TASKS_MAX"), 10, 16); err == nil {
+		info.TaskPIDs = n
 	}
 
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
@@ -109,7 +118,7 @@ func RunShellWorker() error {
 	})
 	mux.HandleFunc("POST /v1/shell", func(w http.ResponseWriter, r *http.Request) {
 		var call workerCall
-		r.Body = http.MaxBytesReader(w, r.Body, 40<<10)
+		r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
 		if decoder.Decode(&call) != nil || call.Scope != p.workerScope() || !storage.ValidID(call.Session) || (call.ID != "" && !storage.ValidID(call.ID)) {

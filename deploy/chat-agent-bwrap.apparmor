@@ -1,0 +1,7 @@
+# Only the operator-owned CA launcher receives Ubuntu's user namespace grant.
+# bwrap still creates its own mount/PID/network/IPC/UTS namespaces and drops caps.
+abi <abi/4.0>,
+include <tunables/global>
+profile chat-agent-bwrap /opt/chat-agent/bin/ca-bwrap flags=(unconfined) {
+  userns,
+}

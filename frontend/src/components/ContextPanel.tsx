@@ -8,7 +8,7 @@ interface SandboxStatus {
   execution_target?: 'desktop-local' | 'server'
   file_mode?: string
   workdir?: string
-  worker?: { backend: string; loopback: boolean; pty: boolean; package_proxy: boolean }
+  worker?: { backend: string; loopback: boolean; pty: boolean; package_proxy: boolean; persistent_home?: boolean; task_memory_bytes?: number }
 }
 
 export function ContextPanel() {
@@ -48,6 +48,8 @@ export function ContextPanel() {
         <dt>隔离后端</dt><dd>{status.worker.backend}</dd>
         <dt>网络</dt><dd>{status.worker.package_proxy ? '获准依赖站点代理' : status.worker.loopback ? '任务内回环' : '无直接网络'}</dd>
         <dt>交互终端</dt><dd>{status.worker.pty ? '可用' : '未启用'}</dd>
+        <dt>工作环境</dt><dd>{status.worker.persistent_home ? '工作区、用户目录与依赖缓存持续保留' : '工作区保留，每次启动新环境'}</dd>
+        {!!status.worker.task_memory_bytes && <><dt>任务内存</dt><dd>{Math.round(status.worker.task_memory_bytes / 1024 / 1024)} MiB</dd></>}
       </>}
       <dt>宿主运维</dt><dd>{host?.configured ? granted ? fixed ? '由实例策略授权' : '当前会话已授权' : '未授权' : '未配置'}</dd>
     </dl>

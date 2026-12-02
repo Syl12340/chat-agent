@@ -175,14 +175,30 @@ func (p *Plugin) describeWorker(ctx context.Context, session string, description
 	}
 	if info.PackageProxy {
 		description.Network += "; standard HTTPS proxy for configured dependency hosts"
+		description.Limits["package_hosts"] = strings.Join(info.PackageHosts, ", ")
 	}
 	if info.PersistentHome {
-		description.Home = "persistent per conversation for workspace-write"
+		description.Home = "/home/agent; persistent per conversation, read-only in read-only mode"
 	}
 	description.Limits["wait_seconds"] = strconv.Itoa(int(shellWait/time.Second)) + " before returning the operation"
 	description.Limits["execution_seconds"] = strconv.Itoa(int(workerDefaultJobTime/time.Second)) + " by default, maximum " + strconv.Itoa(int(workerMaxJobTime/time.Second))
+	if info.TaskMemoryBytes != 0 {
+		description.Limits["task_memory_bytes"] = strconv.FormatUint(info.TaskMemoryBytes, 10)
+	}
+	if info.TaskPIDs != 0 {
+		description.Limits["task_pids"] = strconv.FormatUint(info.TaskPIDs, 10)
+	}
 	if p.shellWebEnabled() {
 		description.WebBroker = "For approved public HTTPS use workspace_download or web_access; brokered shell jobs run separately from the worker."
 	}
 	description.Notes = []string{"programs were found on the worker PATH; runtime dependencies and sandbox policy still apply", "each run has a fresh shell; the successful working directory is saved per conversation"}
+	if info.PersistentHome {
+		description.Notes = []string{
+			"Use workspace_shell for arbitrary multi-step scripts (up to 32 KiB). Workspace and /home/agent persist; /tmp and processes are private to each operation. Working directory under /workspace survives normal exit, including command failure.",
+			"Install Python dependencies in a workspace venv (python3 -m venv .venv; .venv/bin/pip install ...); npm install works in the project and npm -g uses ~/.local. Go caches and user caches persist in HOME.",
+			"For environment variables or activation across operations, write ~/.config/chat-agent/env.sh; it is sourced by each shell. A shell export alone does not persist.",
+			"Use background=true for long jobs, then status/input/cancel with the original operation_id. Local servers and clients must run within the same active operation. Never resubmit an operation merely because its response was interrupted.",
+			"Save deliverables under /workspace and call workspace_share with their relative paths to return authenticated downloads. Host root and production credentials are not mounted; system packages require the operator, not sudo.",
+		}
+	}
 }

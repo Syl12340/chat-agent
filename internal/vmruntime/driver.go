@@ -24,6 +24,12 @@ type Instance interface {
 	Close(context.Context) error
 }
 
+// Inspector verifies that an existing guest is still running without executing
+// a user command. Inspection never creates or restarts an instance.
+type Inspector interface {
+	Inspect(context.Context) error
+}
+
 type Result struct {
 	ExitCode  int  `json:"exit_code"`
 	Truncated bool `json:"truncated"`
