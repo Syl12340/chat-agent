@@ -28,6 +28,8 @@ LLM → workspace_env / workspace_shell → 独立 Worker → bubblewrap → 原
 
 本次目标机器实测为约 1.6 GiB RAM、两核、无 KVM，使用单任务 512 MiB、128 pids，Worker 总额 640 MiB、160 tasks。不同宿主应重新测量余量。配置预算不是磁盘配额，当前仍需监控工作区与缓存磁盘用量。
 
+命名空间 Worker 需要 `ProtectKernelTunables=no`：systemd 为该选项创建的受锁定 `/proc` 子挂载会阻止非特权 bwrap 挂载私有 proc。保留 `User=chat-agent`、空 `CapabilityBoundingSet`、`NoNewPrivileges`、只读系统和生产目录隔离；命令中的 proc 属于私有 PID 命名空间，未获得宿主 sysctl 写权限。这项调整仅应用于命名空间 Worker，不应用于 Core。
+
 ## 验证与后续边界
 
 `deploy/verify-shell-worker.py` 只允许对独立测试 Worker/工作区运行：验证宿主隔离、实际 pip 安装、跨调用 cwd/env、只读依赖复用、回环与取消。另使用空历史的隔离 Core 发起了一轮真实模型任务，走通环境发现、安装依赖、文件生成、分享及认证下载，并核对内容哈希。

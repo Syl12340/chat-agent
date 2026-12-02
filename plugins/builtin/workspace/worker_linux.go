@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -78,7 +79,11 @@ func RunShellWorker() error {
 		out, err := p.isolated.run(probeCtx, p.path, ".", "test -t 0 && test -d /workspace && test -r /proc/self/status && test ! -e /var/lib/chat-agent", "read-only", true, "probe", &liveShellJob{})
 		cancel()
 		if err != nil || out.Status != "succeeded" {
-			return errors.New("bubblewrap worker functional probe failed; verify namespace policy, PTY and cgroup permissions")
+			diagnostic := strings.TrimSpace(out.Stderr + "\n" + out.Stdout)
+			if len(diagnostic) > 2048 {
+				diagnostic = diagnostic[:2048]
+			}
+			return fmt.Errorf("bubblewrap worker functional probe failed (status=%s): %s; cause=%v", out.Status, diagnostic, err)
 		}
 	default:
 		return errors.New("unsupported configured shell worker backend")

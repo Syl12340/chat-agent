@@ -10,7 +10,7 @@ import uuid
 
 sock, workspace = sys.argv[1:3]
 scope = hashlib.sha256(str(pathlib.Path(workspace).resolve()).encode()).hexdigest()
-session = "shell-acceptance"
+session = "shell-acceptance-" + uuid.uuid4().hex[:12]
 
 
 class Connection(http.client.HTTPConnection):
@@ -52,6 +52,7 @@ run("""set -eu
 test ! -e /etc/chat-agent
 test ! -e /var/lib/chat-agent
 test ! -e /proc/1/root/etc/chat-agent
+test ! -w /proc/sys/kernel/core_pattern
 mkdir -p project "$HOME/.config/chat-agent"
 printf 'export CA_ACCEPTANCE=persisted\n' > "$HOME/.config/chat-agent/env.sh"
 cd project
