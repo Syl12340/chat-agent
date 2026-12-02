@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 )
 
@@ -26,8 +30,39 @@ func main() {
 		err = syscall.Exec("/bin/bash", []string{"bash", "--noprofile", "--norc", "-c", string(script)}, os.Environ())
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(126)
+	case len(os.Args) == 3 && os.Args[1] == "reap":
+		reapToken(os.Args[2])
 	default:
-		fmt.Fprintln(os.Stderr, "usage: ca-guestd idle | shell")
+		fmt.Fprintln(os.Stderr, "usage: ca-guestd idle | shell | reap <token>")
 		os.Exit(2)
+	}
+}
+
+func reapToken(token string) {
+	if strings.TrimSpace(token) == "" {
+		os.Exit(2)
+	}
+	needle := []byte("CA_EXEC_TOKEN=" + token + "\x00")
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	self := os.Getpid()
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil || pid <= 2 || pid == self {
+			continue
+		}
+		env, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "environ"))
+		if err != nil {
+			continue
+		}
+		if bytes.Contains(env, needle) || bytes.HasPrefix(env, needle[:len(needle)-1]) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
 	}
 }

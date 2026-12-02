@@ -17,7 +17,7 @@ func TestOCILimitsFailClosed(t *testing.T) {
 	}
 	args := driver.launchArgs("fixture", "/run/guest/one")
 	for _, want := range []string{
-		"--pull=never", "--network=none", "--memory=384m", "--memory-swap=384m",
+		"--label=ca.managed=true", "--pull=never", "--network=none", "--memory=384m", "--memory-swap=384m",
 		"--pids-limit=96", "--volume=/run/guest/one:/run/ca:ro,nosuid,nodev,noexec", config.ImageID,
 	} {
 		if !slices.Contains(args, want) {

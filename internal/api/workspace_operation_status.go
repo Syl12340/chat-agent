@@ -1,26 +1,69 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 
 	"chat-agent/plugins/builtin/workspace"
 )
 
+func (s *Server) sandboxPayload(r *http.Request, session, roleID string) (map[string]any, error) {
+	payload := map[string]any{"executor_state": "not_offered", "shell_available": false}
+	if s.workspaceOperations != nil && s.hostToolAllowed(workspace.ID, "workspace_env", session, true) {
+		raw, err := s.workspaceOperations.ExecutionStatus(r.Context(), session)
+		if err != nil {
+			return nil, err
+		}
+		var parsed map[string]any
+		if json.Unmarshal(raw, &parsed) == nil && parsed != nil {
+			payload = parsed
+		}
+	}
+	if s.vmManager != nil {
+		payload["vm_runtime"] = s.vmManager.Status(session, roleID)
+	}
+	return payload, nil
+}
+
 func (s *Server) workspaceSandboxStatus(w http.ResponseWriter, r *http.Request) {
 	session := r.PathValue("id")
-	if _, ok := s.get(w, r); !ok {
+	sess, ok := s.get(w, r)
+	if !ok {
 		return
 	}
-	if s.workspaceOperations == nil || !s.hostToolAllowed(workspace.ID, "workspace_env", session, true) {
-		writeJSON(w, http.StatusOK, map[string]any{"executor_state": "not_offered", "shell_available": false})
-		return
-	}
-	result, err := s.workspaceOperations.ExecutionStatus(r.Context(), session)
+	payload, err := s.sandboxPayload(r, session, sess.RoleID())
 	if err != nil {
 		fail(w, http.StatusServiceUnavailable, "暂时无法读取沙箱状态")
 		return
 	}
-	writeJSON(w, http.StatusOK, result)
+	writeJSON(w, http.StatusOK, payload)
+}
+
+func (s *Server) resetWorkspaceSandbox(w http.ResponseWriter, r *http.Request) {
+	session := r.PathValue("id")
+	sess, ok := s.get(w, r)
+	if !ok {
+		return
+	}
+	if s.vmManager != nil {
+		if err := s.vmManager.Destroy(r.Context(), session, sess.RoleID()); err != nil {
+			fail(w, http.StatusServiceUnavailable, "沙箱实例清理失败，请重试")
+			return
+		}
+	}
+	if s.workspaceOperations != nil {
+		if err := s.workspaceOperations.ResetSessionShell(session); err != nil {
+			fail(w, http.StatusServiceUnavailable, "重置工作区 Shell 状态失败，请重试")
+			return
+		}
+	}
+	payload, err := s.sandboxPayload(r, session, sess.RoleID())
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
+	payload["ok"] = true
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *Server) workspaceOperationStatus(w http.ResponseWriter, r *http.Request) {

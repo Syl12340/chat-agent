@@ -103,3 +103,62 @@ func TestScopedHypercallApprovalAndProjection(t *testing.T) {
 		t.Fatalf("unexpected execution/audit counts: %d / %d", calls, len(audit))
 	}
 }
+
+func TestScrubTextAdditionalPatterns(t *testing.T) {
+	in := "Authorization: Basic dXNlcjpwYXNz\n" +
+		"jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk\n" +
+		"aws=AKIAIOSFODNN7EXAMPLE\n" +
+		"dsn=postgres://alice:supersecret@db.internal:5432/app\n"
+	out := ScrubText(in)
+	for _, leaked := range []string{"dXNlcjpwYXNz", "eyJhbGci", "AKIAIOSFODNN7EXAMPLE", "supersecret"} {
+		if strings.Contains(out, leaked) {
+			t.Fatalf("ScrubText leaked %q in %q", leaked, out)
+		}
+	}
+}
+
+func TestBrokerApprovePanicRecoversState(t *testing.T) {
+	scope := Scope{InstanceID: "guest-1", SessionID: "session-1", RoleID: "assistant"}
+	panicVerify := true
+	panicAction := false
+	broker, err := New(scope, Options{
+		Permit: func(context.Context, Scope, Opcode) bool { return true },
+		Audit:  func(AuditRecord) error { return nil },
+		VerifyApproval: func(context.Context, Approval) error {
+			if panicVerify {
+				panic("verify boom")
+			}
+			return nil
+		},
+		Actions: map[string]func(context.Context, Scope, string) (any, error){
+			"act": func(context.Context, Scope, string) (any, error) {
+				if panicAction {
+					panic("action boom")
+				}
+				return map[string]bool{"ok": true}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req1 := Request{ID: "panic-1", Opcode: HostAction, Action: "act", Reason: "test"}
+	pending1 := wireCall(t, broker, req1)
+	if _, err := broker.Approve(t.Context(), Approval{Scope: scope, RequestID: req1.ID, Digest: pending1.Digest, Action: req1.Action}); err == nil {
+		t.Fatal("expected error from panicked VerifyApproval")
+	}
+	panicVerify = false
+	res1, err := broker.Approve(t.Context(), Approval{Scope: scope, RequestID: req1.ID, Digest: pending1.Digest, Action: req1.Action})
+	if err != nil || res1.Status != "ok" {
+		t.Fatalf("expected retry after VerifyApproval panic to succeed, got %+v, err=%v", res1, err)
+	}
+
+	panicAction = true
+	req2 := Request{ID: "panic-2", Opcode: HostAction, Action: "act", Reason: "test"}
+	pending2 := wireCall(t, broker, req2)
+	res2, err := broker.Approve(t.Context(), Approval{Scope: scope, RequestID: req2.ID, Digest: pending2.Digest, Action: req2.Action})
+	if err != nil || res2.Status != "error" || res2.Code != "OUTCOME_UNKNOWN" {
+		t.Fatalf("expected OUTCOME_UNKNOWN after Action panic, got %+v, err=%v", res2, err)
+	}
+}

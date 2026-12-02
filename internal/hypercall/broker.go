@@ -54,9 +54,10 @@ type Options struct {
 }
 
 type entry struct {
-	request Request
-	reply   Response
-	expires time.Time
+	request   Request
+	reply     Response
+	expires   time.Time
+	settledAt time.Time
 }
 
 // Broker is bound to an instance by the trusted launcher. Guest data does not
@@ -161,6 +162,14 @@ func (b *Broker) handle(ctx context.Context, request Request) Response {
 			return b.audited(request, reply)
 		}
 		if len(b.records) >= 256 {
+			for id, rec := range b.records {
+				if (rec.reply.Status == "awaiting_approval" && !now.Before(rec.expires)) ||
+					(!rec.settledAt.IsZero() && now.Sub(rec.settledAt) >= 15*time.Minute) {
+					delete(b.records, id)
+				}
+			}
+		}
+		if len(b.records) >= 256 {
 			b.mu.Unlock()
 			reply.Code = "RECEIPT_LIMIT"
 			return b.audited(request, reply)
@@ -235,7 +244,7 @@ func finish(reply Response, value any, err error) Response {
 }
 
 // Approve is a host-only API. A guest cannot send approval over the wire.
-func (b *Broker) Approve(ctx context.Context, approval Approval) (Response, error) {
+func (b *Broker) Approve(ctx context.Context, approval Approval) (res Response, err error) {
 	b.mu.Lock()
 	item := b.records[approval.RequestID]
 	if ctx.Err() != nil || b.lifetime.Err() != nil || approval.Scope != b.scope || item == nil ||
@@ -244,22 +253,55 @@ func (b *Broker) Approve(ctx context.Context, approval Approval) (Response, erro
 		b.mu.Unlock()
 		return Response{}, errors.New("approval does not match an awaiting operation")
 	}
-	if !b.options.Permit(ctx, b.scope, HostAction) {
-		b.mu.Unlock()
-		return Response{}, errors.New("host action permission was revoked")
-	}
-	if err := b.options.VerifyApproval(ctx, approval); err != nil {
-		b.mu.Unlock()
-		return Response{}, err
-	}
+	// CAS into "verifying" while releasing the mutex before external I/O.
+	item.reply.Status = "verifying"
+	request := item.request
 	next := item.reply
 	next.Status = "executing"
-	if err := b.audit(item.request, next); err != nil {
-		b.mu.Unlock()
-		return Response{}, err
+	b.mu.Unlock()
+
+	defer func() {
+		if r := recover(); r != nil {
+			b.mu.Lock()
+			if item.reply.Status == "verifying" {
+				item.reply.Status = "awaiting_approval"
+				b.mu.Unlock()
+				res = Response{}
+				err = fmt.Errorf("approval callback panicked: %v", r)
+				return
+			}
+			item.reply = Response{
+				ID:     approval.RequestID,
+				Status: "error",
+				Code:   "OUTCOME_UNKNOWN",
+				Digest: approval.Digest,
+			}
+			item.settledAt = time.Now()
+			res = item.reply
+			b.mu.Unlock()
+			err = nil
+		}
+	}()
+
+	var preErr error
+	if !b.options.Permit(ctx, b.scope, HostAction) {
+		preErr = errors.New("host action permission was revoked")
+	} else if verifyErr := b.options.VerifyApproval(ctx, approval); verifyErr != nil {
+		preErr = verifyErr
+	} else if auditErr := b.audit(request, next); auditErr != nil {
+		preErr = auditErr
 	}
+	if preErr != nil {
+		b.mu.Lock()
+		if item.reply.Status == "verifying" {
+			item.reply.Status = "awaiting_approval"
+		}
+		b.mu.Unlock()
+		return Response{}, preErr
+	}
+
+	b.mu.Lock()
 	item.reply = next
-	request := item.request
 	b.mu.Unlock()
 
 	actionCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -278,11 +320,12 @@ func (b *Broker) Approve(ctx context.Context, approval Approval) (Response, erro
 			next.Code = "OUTCOME_UNKNOWN"
 		}
 	}
-	if err := b.audit(request, next); err != nil {
+	if auditErr := b.audit(request, next); auditErr != nil {
 		next.Status, next.Code, next.Data = "error", "OUTCOME_UNKNOWN", nil
 	}
 	b.mu.Lock()
 	item.reply = next
+	item.settledAt = time.Now()
 	b.mu.Unlock()
 	return next, nil
 }

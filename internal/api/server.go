@@ -39,6 +39,7 @@ import (
 	"chat-agent/internal/tasks"
 	"chat-agent/internal/topics"
 	"chat-agent/internal/turns"
+	"chat-agent/internal/vmruntime"
 	"chat-agent/internal/webtools"
 	activityplugin "chat-agent/plugins/builtin/activity"
 	careplugin "chat-agent/plugins/builtin/care"
@@ -104,7 +105,8 @@ type Config struct {
 	// Plugins is the host's decision about installed plugins: which load, and
 	// which declared permissions are really granted. The zero value enables
 	// everything and grants nothing.
-	Plugins pluginapi.Policy
+	Plugins   pluginapi.Policy
+	VMManager *vmruntime.Manager
 }
 
 type runState struct {
@@ -167,6 +169,7 @@ type Server struct {
 
 	plugins             *pluginapi.Catalog
 	workspaceOperations *workspace.Plugin
+	vmManager           *vmruntime.Manager
 	// pluginPolicy is the host's grant for the loaded catalog. Capability
 	// admission and host permissions both read it, so "declared" never silently
 	// becomes "authorized".
@@ -383,6 +386,7 @@ func New(c Config) (*Server, error) {
 	}
 	s := &Server{decision: decision.New(c.Decision), imagegen: imageGen, embedder: embedder, localQueue: newLocalQueue(filepath.Join(path, "local-agent", "operations.json")), approvals: probe.NewApprovalStore(), devices: deviceStore, activities: activityStore, courseware: coursewareStore, life: lifeStore, turns: turnStore, runtime: runtimeStore, workCtx: workCtx, workCancel: workCancel, careSlots: make(chan struct{}, 1), hostGrants: hostGrants, config: c, tokenHash: sha256.Sum256([]byte(c.AccessToken)), sessions: map[string]*probe.Session{}, runs: map[string]*runState{}, roles: roleManager, memory: mem, companion: companionStore, tasks: taskStore, web: webClient, location: location, transportGeneration: hex.EncodeToString(transportBytes[:]), transportStartedAt: time.Now().UTC()}
 	s.modelConfigs = modelConfigs
+	s.vmManager = c.VMManager
 	// Built-in plugins: each one is a Go value registered statically. A plugin
 	// whose dependencies are missing lands in Catalog.Unavailable instead of
 	// failing the process, so one missing capability never blacks out the rest.
@@ -621,6 +625,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/sessions/{id}/operations/{kind}/{operation}/cancel", s.workspaceOperationStatus)
 	mux.HandleFunc("GET /api/sessions/{id}/operations", s.workspaceOperationsList)
 	mux.HandleFunc("GET /api/sessions/{id}/sandbox", s.workspaceSandboxStatus)
+	mux.HandleFunc("POST /api/sessions/{id}/sandbox/reset", s.resetWorkspaceSandbox)
 	mux.HandleFunc("GET /api/sessions/{id}/tasks/{turn}", s.taskContract)
 	mux.HandleFunc("GET /api/episodes", s.listEpisodes)
 	mux.HandleFunc("POST /api/episodes", s.createEpisode)
@@ -1169,6 +1174,9 @@ func (s *Server) Close(ctx context.Context) error {
 	var err error
 	if s.plugins != nil {
 		s.plugins.StopAll(ctx)
+	}
+	if s.vmManager != nil {
+		err = errors.Join(err, s.vmManager.Close(ctx))
 	}
 	if s.onebot != nil {
 		err = errors.Join(err, s.onebot.Close(ctx))

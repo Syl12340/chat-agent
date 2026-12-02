@@ -86,6 +86,14 @@ func TestHostToolsAreGrantedPerSessionAtRuntime(t *testing.T) {
 	if sandboxStatus.Target != "server" || sandboxStatus.Workdir != "." || sandboxStatus.ExecutorState == "not_offered" {
 		t.Fatalf("workspace status should be visible before granting host maintenance: %+v", sandboxStatus)
 	}
+	var resetResp struct {
+		OK      bool   `json:"ok"`
+		Workdir string `json:"workdir"`
+	}
+	request("POST", "/api/sessions/"+session.ID+"/sandbox/reset", map[string]any{}, &resetResp, 200)
+	if !resetResp.OK || resetResp.Workdir != "." {
+		t.Fatalf("sandbox reset failed: %+v", resetResp)
+	}
 	granted := func() bool {
 		return slices.Contains(hostToolNamesFor(app, session.ID), "workspace_list")
 	}

@@ -11,6 +11,16 @@ interface SandboxStatus {
   file_mode?: string
   workdir?: string
   worker?: { backend: string; loopback: boolean; pty: boolean; package_proxy: boolean; persistent_home?: boolean; task_memory_bytes?: number; disk?: { total_bytes: number; free_bytes: number; free_inodes: number } }
+  vm_runtime?: { active_backend?: string; instance_id?: string; instance_state?: string }
+}
+
+const INSTANCE_STATE_LABELS: Record<string, string> = {
+  ready: '空闲就绪',
+  busy: '正在执行',
+  starting: '正在启动',
+  stopping: '正在清理',
+  degraded: '异常断开（需重置实例）',
+  stopped: '未启动',
 }
 
 export function ContextPanel() {
@@ -19,7 +29,9 @@ export function ContextPanel() {
   const sid = snap.currentSessionId || ''
   const [state, setState] = useState<{ session: string; status: SandboxStatus | null }>()
   const [refresh, setRefresh] = useState(0)
+  const [resetMsg, setResetMsg] = useState('')
   useEffect(() => {
+    setResetMsg('')
     if (!sid || !snap.authenticated) return
     const controller = new AbortController()
     setState(undefined)
@@ -37,6 +49,22 @@ export function ContextPanel() {
   }
   const fixed = Boolean(host?.auto_grant || host?.env_sessions.includes(sid))
   const granted = fixed || Boolean(host?.sessions.includes(sid))
+
+  const handleResetSandbox = async () => {
+    setResetMsg('')
+    try {
+      const next = await chatStore.resetSandbox(sid)
+      if (next && typeof next.executor_state === 'string') {
+        setState({ session: sid, status: next as unknown as SandboxStatus })
+      } else {
+        setRefresh(i => i + 1)
+      }
+      setResetMsg('沙箱实例与工作目录已重置。')
+    } catch (error) {
+      setResetMsg((error as Error).message || '重置沙箱失败，请重试。')
+    }
+  }
+
   return <div className={css.section}>
     <h3>当前会话</h3>
     <dl className={css.kvGrid}>
@@ -46,6 +74,12 @@ export function ContextPanel() {
       {status?.execution_target && <><dt>执行位置</dt><dd>{status.execution_target === 'desktop-local' ? '桌面本机' : '服务器'}</dd></>}
       {status?.file_mode && <><dt>工作区权限</dt><dd>{status.file_mode === 'read-only' ? '只读' : '允许工作区写入'}</dd></>}
       {status?.workdir && <><dt>工作目录</dt><dd><code>{status.workdir}</code></dd></>}
+      {status?.vm_runtime?.instance_state && (
+        <>
+          <dt>容器实例</dt>
+          <dd>{INSTANCE_STATE_LABELS[status.vm_runtime.instance_state] || status.vm_runtime.instance_state}</dd>
+        </>
+      )}
       {status?.worker && <>
         <dt>隔离后端</dt><dd>{status.worker.backend}</dd>
         <dt>网络</dt><dd>{status.worker.package_proxy ? '获准依赖站点代理' : status.worker.loopback ? '任务内回环' : '无直接网络'}</dd>
@@ -56,7 +90,13 @@ export function ContextPanel() {
       </>}
       <dt>宿主运维</dt><dd>{host?.configured ? granted ? fixed ? '由实例策略授权' : '当前会话已授权' : '未授权' : '未配置'}</dd>
     </dl>
-    {sid && <button type="button" className={css.btn} onClick={() => setRefresh(i => i + 1)}>刷新执行端状态</button>}
+    {sid && (
+      <div className={css.row}>
+        <button type="button" className={css.btn} onClick={() => setRefresh(i => i + 1)}>刷新执行端状态</button>
+        <ConfirmActionItem {...(css.btn ? { className: css.btn } : {})} onConfirm={handleResetSandbox}>重置沙箱实例</ConfirmActionItem>
+      </div>
+    )}
+    {resetMsg && <p className={css.status}>{resetMsg}</p>}
     {sid && status?.shell_available && <WorkspaceJobs key={sid} session={sid} />}
     {granted && !fixed && snap.config?.device_admin && <ConfirmActionItem onConfirm={() => chatStore.toggleHostTools()}>撤销本会话运维授权</ConfirmActionItem>}
     {host?.tools.length ? <><h3>运维工具范围</h3><p className={css.hint}>{host.tools.join('、')}</p></> : null}

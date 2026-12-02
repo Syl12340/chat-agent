@@ -9,6 +9,10 @@ import (
 var (
 	pemSecret      = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)`)
 	bearerSecret   = regexp.MustCompile(`(?i)\bbearer[ \t]+[A-Za-z0-9._~+/=-]+`)
+	basicSecret    = regexp.MustCompile(`(?i)\bbasic[ \t]+[A-Za-z0-9+/=]{6,}`)
+	jwtSecret      = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
+	awsKeySecret   = regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)
+	urlCredSecret  = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^\s/:@]+:)[^\s@]+(@)`)
 	prefixedSecret = regexp.MustCompile(`(?i)\b(?:sk-|ghp_|github_pat_)[A-Za-z0-9_-]+`)
 	configSecret   = regexp.MustCompile(`(?im)\b(?:[A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|API_KEY|ACCESS_TOKEN|APP_TOKEN))\s*[:=][^\r\n]*`)
 )
@@ -18,6 +22,10 @@ var (
 func ScrubText(text string) string {
 	text = pemSecret.ReplaceAllString(text, "[REDACTED PRIVATE KEY]")
 	text = bearerSecret.ReplaceAllString(text, "Bearer [REDACTED]")
+	text = basicSecret.ReplaceAllString(text, "Basic [REDACTED]")
+	text = jwtSecret.ReplaceAllString(text, "[REDACTED JWT]")
+	text = awsKeySecret.ReplaceAllString(text, "[REDACTED AWS KEY]")
+	text = urlCredSecret.ReplaceAllString(text, "${1}[REDACTED]${2}")
 	text = prefixedSecret.ReplaceAllString(text, "[REDACTED]")
 	return configSecret.ReplaceAllString(text, "[REDACTED CONFIG]")
 }

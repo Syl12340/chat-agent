@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -21,7 +22,10 @@ import (
 
 const podman = "/usr/bin/podman"
 
-var imageID = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+var (
+	imageID      = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	execTokenSeq atomic.Uint64
+)
 
 // OCIConfig is trusted launcher configuration. Every driver holds at most one
 // live instance. SocketRoot must be private and outside all guest workspaces.
@@ -91,6 +95,16 @@ func (d *RootlessOCI) Start(ctx context.Context, broker *hypercall.Broker) (Inst
 	out, err := check.Output()
 	if err != nil || strings.TrimSpace(string(out)) != "true v2 systemd overlay" {
 		return nil, fmt.Errorf("%w: Podman must use rootless OverlayFS and delegated systemd cgroup v2", ErrUnavailable)
+	}
+	managedOut, err := ociCommand(ctx, config.GraphRoot, "ps", "--all", "--filter", "label=ca.managed=true", "--quiet").Output()
+	if err != nil {
+		return nil, fmt.Errorf("%w: could not inspect guest store", ErrUnavailable)
+	}
+	if orphans := strings.Fields(string(managedOut)); len(orphans) > 0 {
+		rmArgs := append([]string{"rm", "--force", "--ignore", "--time=2"}, orphans...)
+		if err := ociCommand(ctx, config.GraphRoot, rmArgs...).Run(); err != nil {
+			return nil, fmt.Errorf("%w: failed to clean orphaned guest containers: %v", ErrUnavailable, err)
+		}
 	}
 	list := ociCommand(ctx, config.GraphRoot, "ps", "--all", "--quiet")
 	if out, err := list.Output(); err != nil || len(bytes.TrimSpace(out)) != 0 {
@@ -175,7 +189,7 @@ func (d *RootlessOCI) launchArgs(name, socketDir string) []string {
 	config := d.config
 	memory := strconv.Itoa(config.MemoryMiB) + "m"
 	return []string{
-		"run", "--detach", "--name=" + name, "--pull=never", "--http-proxy=false",
+		"run", "--detach", "--name=" + name, "--label=ca.managed=true", "--pull=never", "--http-proxy=false",
 		"--userns=host", "--user=0:0", "--network=none", "--pid=private", "--ipc=private",
 		"--uts=private", "--cgroupns=private", "--init", "--security-opt=no-new-privileges",
 		"--image-volume=ignore", "--no-healthcheck", "--systemd=false",
@@ -254,15 +268,23 @@ func (i *ociInstance) Shell(ctx context.Context, script string, stdout, stderr i
 		i.mu.Unlock()
 	}()
 	output := &outputLimit{remaining: 1 << 20}
-	cmd := ociCommand(ctx, i.graphRoot, "exec", "--interactive", "--workdir=/workspace", i.name, "/usr/local/bin/ca-guestd", "shell")
+	execToken := fmt.Sprintf("%d-%d", time.Now().UnixNano(), execTokenSeq.Add(1))
+	cmd := ociCommand(ctx, i.graphRoot, "exec", "--interactive", "--env=CA_EXEC_TOKEN="+execToken, "--workdir=/workspace", i.name, "/usr/local/bin/ca-guestd", "shell")
 	cmd.Stdin = strings.NewReader(script)
 	cmd.Stdout, cmd.Stderr = output.writer(stdout), output.writer(stderr)
 	err := cmd.Run()
 	result := Result{Truncated: output.remaining == 0}
 	if ctx.Err() != nil {
+		reapCtx, cancelReap := context.WithTimeout(context.Background(), 5*time.Second)
+		reapErr := ociCommand(reapCtx, i.graphRoot, "exec", i.name, "/usr/local/bin/ca-guestd", "reap", execToken).Run()
+		inspectErr := i.Inspect(reapCtx)
+		cancelReap()
+		if reapErr == nil && inspectErr == nil {
+			return result, ctx.Err()
+		}
 		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return result, errors.Join(ctx.Err(), i.Close(cleanup))
+		return result, errors.Join(ctx.Err(), ErrDisconnected, reapErr, inspectErr, i.Close(cleanup))
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && exit.ExitCode() > 0 && (exit.ExitCode() < 125 || exit.ExitCode() > 127) {

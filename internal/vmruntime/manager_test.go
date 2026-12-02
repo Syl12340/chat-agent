@@ -149,3 +149,72 @@ func TestManagerDisconnectedGuestIsNotRecreated(t *testing.T) {
 		t.Fatal("admitted work after shutdown")
 	}
 }
+
+type failingStartDriver struct {
+	failFirst bool
+	starts    int
+}
+
+func (d *failingStartDriver) Start(_ context.Context, broker *hypercall.Broker) (Instance, error) {
+	d.starts++
+	if d.failFirst && d.starts == 1 {
+		return nil, errors.New("podman start failed")
+	}
+	return &fixtureInstance{scope: broker.Scope()}, nil
+}
+
+func TestManagerStartFailureDoesNotLeakCapacity(t *testing.T) {
+	d := &failingStartDriver{failFirst: true}
+	m, err := NewManager(ManagerConfig{
+		Backend:          "rootless_oci",
+		MaxInstances:     2,
+		MemoryQuotaBytes: 384 << 20,
+		Factory: func(scope hypercall.Scope) (Driver, *hypercall.Broker, error) {
+			b, err := hypercall.New(scope, hypercall.Options{
+				Permit: func(context.Context, hypercall.Scope, hypercall.Opcode) bool { return false },
+				Audit:  func(hypercall.AuditRecord) error { return nil },
+			})
+			return d, b, err
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Acquire(t.Context(), "session", "role"); err == nil {
+		t.Fatal("expected start failure")
+	}
+	if m.Status("session", "role").InstanceState != "stopped" {
+		t.Fatalf("failed start left entry state %q", m.Status("session", "role").InstanceState)
+	}
+	lease, err := m.Acquire(t.Context(), "session", "role")
+	if err != nil {
+		t.Fatalf("subsequent acquire blocked after start failure: %v", err)
+	}
+	if _, err := m.Acquire(t.Context(), "other", "role"); !errors.Is(err, ErrQuota) {
+		t.Fatalf("expected rootless_oci MaxInstances clamped to 1, got: %v", err)
+	}
+	lease.Release(nil)
+}
+
+func TestManagerCleanTimeoutKeepsInstanceReady(t *testing.T) {
+	m, d := fixtureManager(t)
+	lease, err := m.Acquire(t.Context(), "session", "role")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.Release(context.DeadlineExceeded)
+	if m.Status("session", "role").InstanceState != "ready" {
+		t.Fatalf("clean timeout degraded instance: %s", m.Status("session", "role").InstanceState)
+	}
+	lease, err = m.Acquire(t.Context(), "session", "role")
+	if err != nil {
+		t.Fatalf("expected healthy instance reuse after clean timeout, got %v", err)
+	}
+	if d.starts != 1 {
+		t.Fatalf("expected 1 start, got %d", d.starts)
+	}
+	lease.Release(errors.Join(context.DeadlineExceeded, ErrDisconnected))
+	if m.Status("session", "role").InstanceState != "degraded" {
+		t.Fatalf("disconnected timeout should degrade instance, got %s", m.Status("session", "role").InstanceState)
+	}
+}

@@ -1343,6 +1343,14 @@ export class ChatStore {
     }
   }
 
+  async resetSandbox(sessionId = this.currentSessionId || ''): Promise<Record<string, unknown> | null> {
+    if (!sessionId || !this.token) return null
+    return await this.client.json<Record<string, unknown>>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/sandbox/reset`,
+      { method: 'POST' },
+    )
+  }
+
   getApprovalBinding = (_tool: ToolEvent, request: ApprovalRequest): ApprovalBinding => {
     const session = this.currentSessionId || ''
     const key = `${session}:${request.id || ''}:${request.digest}:${request.tool}`
@@ -1366,7 +1374,18 @@ export class ChatStore {
           })
           update({ resolution: 'approved_once', submitting: false })
         } catch (error) {
-          update({ submitting: false, error: (error as Error).message || '授权失败，请重试。' })
+          const rawMsg = (error as Error).message || ''
+          const status = (error as { status?: number }).status
+          const expired =
+            status === 404 ||
+            status === 409 ||
+            /APPROVAL_EXPIRED|does not match|不存在|已过期|expired/i.test(rawMsg)
+          update({
+            submitting: false,
+            error: expired
+              ? '审批票据已过期或服务已重启，请重新触发操作。'
+              : (rawMsg || '授权失败，请重试。'),
+          })
         }
       },
       onDeny: () => {

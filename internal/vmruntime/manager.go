@@ -71,6 +71,10 @@ func NewManager(config ManagerConfig) (*Manager, error) {
 	if config.Factory == nil || config.MaxInstances < 1 || config.MemoryQuotaBytes <= 0 || config.Backend != "rootless_oci" {
 		return nil, ErrUnavailable
 	}
+	// RootlessOCI currently owns a single dedicated GraphRoot lock and active slot.
+	if config.MaxInstances > 1 {
+		config.MaxInstances = 1
+	}
 	return &Manager{config: config, entries: make(map[scopeKey]*managedInstance)}, nil
 }
 
@@ -154,6 +158,15 @@ func (m *Manager) Acquire(ctx context.Context, session, role string) (*Lease, er
 				broker.Revoke()
 			}
 			lease.Release(err)
+			// If Start never produced an instance handle, no container cleanup is
+			// pending; remove the entry immediately so the session and quota are not wedged.
+			if instance == nil {
+				m.mu.Lock()
+				if m.entries[key] == e {
+					delete(m.entries, key)
+				}
+				m.mu.Unlock()
+			}
 			return nil, err
 		}
 	}
@@ -168,8 +181,9 @@ func (m *Manager) Acquire(ctx context.Context, session, role string) (*Lease, er
 	return lease, nil
 }
 
-// Release must be called even on command failure. A nonzero shell exit code is
-// a normal Result; only transport/cancellation errors degrade the instance.
+// Release must be called even on command failure. A nonzero shell exit code or
+// a clean single-command timeout (where the guest stays alive) leaves the
+// instance ready; transport/guest disconnection marks it degraded.
 func (l *Lease) Release(err error) {
 	l.once.Do(func() {
 		m, e := l.manager, l.entry
@@ -177,7 +191,10 @@ func (l *Lease) Release(err error) {
 		defer m.mu.Unlock()
 		if e.state != "stopping" {
 			e.state = "ready"
-			if err != nil || l.Context.Err() != nil || e.stopRequested {
+			cleanTimeout := err != nil &&
+				(errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) &&
+				!errors.Is(err, ErrDisconnected)
+			if (err != nil && !cleanTimeout) || (err == nil && l.Context.Err() != nil) || e.stopRequested {
 				e.state = "degraded"
 			}
 		}

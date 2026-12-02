@@ -60,6 +60,18 @@ func (p *Plugin) saveShellCwd(session, cwd string) error {
 	return storage.Replace(filepath.Join(dir, session), []byte(cwd))
 }
 
+// ResetSessionShell resets per-session shell working directory state back to the workspace root.
+func (p *Plugin) ResetSessionShell(session string) error {
+	if !storage.ValidID(session) || p.jobs.dir == "" {
+		return nil
+	}
+	err := os.Remove(filepath.Join(p.jobs.dir, "cwd", session))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 func validShellDomains(domains []string) bool {
 	if len(domains) > 8 {
 		return false
