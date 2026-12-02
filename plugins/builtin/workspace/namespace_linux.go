@@ -21,7 +21,7 @@ func (s *isolatedShell) run(ctx context.Context, root, cwd, command, mode string
 	if err := ctx.Err(); err != nil {
 		return shellResult{Status: "canceled"}, nil
 	}
-	tmp, err := os.MkdirTemp("", "ca-namespace-")
+	tmp, err := os.MkdirTemp(os.Getenv("CHAT_SHELL_SCRATCH"), "ca-namespace-")
 	if err != nil {
 		return unavailableShell(), err
 	}

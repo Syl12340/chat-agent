@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -19,14 +20,15 @@ import (
 )
 
 const (
-	shellExecutable = "/bin/sh"
-	shellPATH       = "/usr/local/go/bin:/usr/bin:/bin:/usr/local/bin"
-	shellCapture    = 64 << 10
-	maxShellRecords = 128
-	shellWait       = 2 * time.Second
-	shellShortLimit = 10 * time.Second
-	shellJobDefault = 60 * time.Second
-	shellJobLimit   = 300 * time.Second
+	shellExecutable    = "/bin/sh"
+	shellPATH          = "/usr/local/go/bin:/usr/bin:/bin:/usr/local/bin"
+	shellCapture       = 64 << 10
+	shellOutputRecords = 128
+	maxShellRecords    = 8192
+	shellWait          = 2 * time.Second
+	shellShortLimit    = 10 * time.Second
+	shellJobDefault    = 60 * time.Second
+	shellJobLimit      = 300 * time.Second
 )
 
 type shellResult struct {
@@ -102,10 +104,13 @@ type shellJobs struct {
 }
 
 type liveShellJob struct {
-	cancel         context.CancelFunc
-	mu             sync.Mutex
-	stdout, stderr []byte
-	input          func(string) error
+	cancel          context.CancelFunc
+	session         string
+	done            chan struct{}
+	cancelRequested bool // guarded by shellJobs.mu
+	mu              sync.Mutex
+	stdout, stderr  []byte
+	input           func(string) error
 }
 
 // Keep a bounded prefix for polling. The executor also retains the final
@@ -164,7 +169,7 @@ func (j *shellJobs) save(id string, record shellRecord) error {
 	if err != nil {
 		return err
 	}
-	return storage.Replace(filepath.Join(j.dir, id+".json"), data)
+	return storage.ReplaceDurable(filepath.Join(j.dir, id+".json"), data)
 }
 
 func (j *shellJobs) read(id string) (shellRecord, error) {
@@ -184,22 +189,50 @@ func (j *shellJobs) prepare() error {
 	if err != nil {
 		return err
 	}
-	kept := 0
+	type receipt struct {
+		id       string
+		modified time.Time
+		size     int64
+	}
+	var kept []receipt
 	for _, item := range items {
 		id, ok := strings.CutSuffix(item.Name(), ".json")
 		if !ok || !storage.ValidID(id) || !item.Type().IsRegular() {
 			continue
 		}
 		info, err := item.Info()
-		if err == nil && time.Since(info.ModTime()) > 24*time.Hour && j.active[id] == nil {
+		if err != nil {
+			return err
+		}
+		if time.Since(info.ModTime()) > 7*24*time.Hour && j.active[id] == nil {
 			if os.Remove(filepath.Join(j.dir, item.Name())) == nil {
 				continue
 			}
 		}
-		kept++
+		kept = append(kept, receipt{id, info.ModTime(), info.Size()})
 	}
-	if kept >= maxShellRecords {
+	if len(kept) >= maxShellRecords {
 		return errors.New("shell history quota reached; wait for completed records to expire")
+	}
+	sort.Slice(kept, func(i, k int) bool { return kept[i].modified.After(kept[k].modified) })
+	for _, item := range kept[min(len(kept), shellOutputRecords-1):] {
+		if j.active[item.id] != nil || item.size <= 1024 {
+			continue
+		}
+		path := filepath.Join(j.dir, item.id+".json")
+		record, err := j.read(item.id)
+		if err != nil || record.Result.Status == "running" ||
+			record.Result.Stdout == "" && record.Result.Stderr == "" && record.Result.StdoutTail == "" && record.Result.StderrTail == "" {
+			continue
+		}
+		record.Result.Stdout, record.Result.Stderr, record.Result.StdoutTail, record.Result.StderrTail = "", "", "", ""
+		record.Result.Truncated = true
+		if err := j.save(item.id, record); err != nil {
+			return err
+		}
+		if err := os.Chtimes(path, item.modified, item.modified); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -296,7 +329,10 @@ func (p *Plugin) readShellOperation(session string, args shellRequest) (pluginap
 		} else {
 			job.addOutput(&record.Result)
 			if args.Action == "cancel" {
+				job.cancelRequested = true
 				job.cancel()
+			}
+			if job.cancelRequested {
 				record.Result.Status = "cancel_requested"
 			}
 			if args.Action == "input" {
@@ -354,7 +390,7 @@ func (p *Plugin) runShellJob(ctx context.Context, args shellRequest, cwd, dir, m
 		parent = context.WithoutCancel(ctx)
 	}
 	runCtx, cancel := context.WithTimeout(parent, timeout)
-	job := &liveShellJob{cancel: cancel}
+	job := &liveShellJob{cancel: cancel, session: session, done: make(chan struct{})}
 	j.mu.Lock()
 	if j.closed || len(j.active) != 0 {
 		j.mu.Unlock()
@@ -386,6 +422,7 @@ func (p *Plugin) runShellJob(ctx context.Context, args shellRequest, cwd, dir, m
 
 	execute := func() (out shellResult) {
 		defer j.wg.Done()
+		defer close(job.done)
 		defer cancel()
 		defer func() {
 			if recover() != nil {

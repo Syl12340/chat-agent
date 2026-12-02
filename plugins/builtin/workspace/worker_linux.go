@@ -52,6 +52,13 @@ func RunShellWorker() error {
 	}
 	defer p.Stop(context.Background())
 	p.workerService = true
+	var disk shellDiskStatus
+	if scratch := os.Getenv("CHAT_SHELL_SCRATCH"); scratch != "" {
+		disk, err = verifyShellVolume(state, p.path, scratch)
+		if err != nil {
+			return err
+		}
+	}
 
 	info := workerInfo{Backend: "landlock", Shell: developmentShell(), FileMode: p.fileMode()}
 	switch os.Getenv("CHAT_SHELL_BACKEND") {
@@ -106,6 +113,34 @@ func RunShellWorker() error {
 		return err
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/operations", func(w http.ResponseWriter, r *http.Request) {
+		session := r.URL.Query().Get("session")
+		if r.Header.Get("X-CA-Workspace") != p.workerScope() || !storage.ValidID(session) {
+			http.Error(w, "invalid operation scope", http.StatusBadRequest)
+			return
+		}
+		items, err := p.jobs.list(session)
+		if err != nil {
+			http.Error(w, "operation receipts unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(items)
+	})
+	mux.HandleFunc("POST /v1/operations/stop", func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			Session string `json:"session"`
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 1024)
+		if r.Header.Get("X-CA-Workspace") != p.workerScope() || json.NewDecoder(r.Body).Decode(&input) != nil || !storage.ValidID(input.Session) {
+			http.Error(w, "invalid operation scope", http.StatusBadRequest)
+			return
+		}
+		if err := p.jobs.stopSession(r.Context(), input.Session); err != nil {
+			http.Error(w, "operations still stopping", http.StatusConflict)
+			return
+		}
+		_, _ = w.Write([]byte("{}"))
+	})
 	mux.HandleFunc("GET /v1/info", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-CA-Workspace") != p.workerScope() {
 			http.Error(w, "worker workspace config differs from Core", http.StatusForbidden)
@@ -117,6 +152,9 @@ func RunShellWorker() error {
 			return
 		}
 		state := info
+		if disk.TotalBytes != 0 {
+			state.Disk = shellDisk(p.path)
+		}
 		state.Workdir = p.shellCwd(session)
 		state.Programs, state.Missing = discoverShellPrograms(true)
 		_ = json.NewEncoder(w).Encode(state)

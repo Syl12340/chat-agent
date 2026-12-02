@@ -54,6 +54,7 @@ type Plugin struct {
 	root          *os.Root
 	actions       map[string][]string
 	writeMu       sync.Mutex
+	artifactMu    sync.Mutex
 	jobs          shellJobs
 	webRuntime    *webscript.Runtime
 	desktopLocal  bool
@@ -263,7 +264,7 @@ func (p *Plugin) Register(registry *pluginapi.Registry) error {
 			Name: "workspace_shell",
 			Description: "Run a confined shell command in the approved workspace. Choose read-only or workspace-write. Check workspace_env for the active network and terminal capabilities. Optional web_access uses the approved public web broker. " +
 				"Use status with operation_id to read an existing job, input for its interactive terminal, and cancel to request cancellation.",
-			Usage:      "Use workspace_env to inspect the executor. With a task cgroup, longer commands return a running operation ID after a short wait. Query that original ID and use the next stdout and stderr offsets to read new output. Without a task cgroup only short commands can run. Request allowed_domains and a justification for brokered downloads.",
+			Usage:      "Use workspace_env to inspect the executor. With a task cgroup, longer commands return an operation ID. Query it with workspace, action=status and operation_id; output offsets are optional. Omit run parameters such as timeout_seconds. Use action=cancel with the same ID to stop a detached job.",
 			Parameters: json.RawMessage(shell),
 			Kind:       "execute", Risk: string(probe.RiskHigh), Timeout: 15 * time.Second,
 			ApprovalWhen: p.shellApproval,
@@ -673,26 +674,29 @@ func (p *Plugin) batchInspect(ctx context.Context, raw json.RawMessage) (plugina
 	return encoded(results)
 }
 
-// share issues a content-bound URL rather than copying bytes into the model
-// transcript. The download handler re-hashes the current file, so a file that
-// changes between the tool call and the click is rejected.
+// share persists the offered bytes outside the writable workspace and returns
+// a session-scoped download URL without copying the file into the transcript.
 func (p *Plugin) share(ctx context.Context, raw json.RawMessage) (pluginapi.Result, error) {
 	path, err := pathArg(raw)
 	if err != nil || path == "." {
 		return pluginapi.Result{}, errors.New("a regular workspace file is required")
 	}
-	file, info, mediaType, digest, err := openDownload(p.path, path, "")
+	session := probe.ToolSessionID(ctx)
+	if !storage.ValidID(session) {
+		return pluginapi.Result{}, errors.New("workspace share requires a conversation scope")
+	}
+	p.artifactMu.Lock()
+	defer p.artifactMu.Unlock()
+	reader, digest, err := SnapshotDownload(p.path, path, "")
 	if err != nil {
 		return pluginapi.Result{}, err
 	}
-	_ = file.Close()
-	session := probe.ToolSessionID(ctx)
-	if session == "" {
-		return pluginapi.Result{}, errors.New("workspace share requires a conversation scope")
+	if err := p.saveArtifact(session, digest, reader); err != nil {
+		return pluginapi.Result{}, err
 	}
-	downloadURL := "/api/sessions/" + url.PathEscape(session) + "/workspace-files/" + digest + "?path=" + url.QueryEscape(path)
+	downloadURL := "/api/sessions/" + url.PathEscape(session) + "/workspace-files/" + digest + "?snapshot=1&path=" + url.QueryEscape(path)
 	return encoded(map[string]any{
-		"kind": "workspace_file", "name": filepath.Base(path), "bytes": info.Size(), "media_type": mediaType,
+		"kind": "workspace_file", "name": filepath.Base(path), "bytes": reader.Size(), "media_type": downloadMediaType(path),
 		"sha256": digest, "download_url": downloadURL,
 	})
 }
@@ -712,7 +716,7 @@ func openDownload(rootPath, path, expected string) (*os.File, os.FileInfo, strin
 		return nil, nil, "", "", errors.New("workspace unavailable")
 	}
 	defer root.Close()
-	file, err := root.Open(path)
+	file, err := openArtifactSource(root, path)
 	if err != nil {
 		return nil, nil, "", "", errors.New("workspace file unavailable")
 	}
@@ -725,7 +729,7 @@ func openDownload(rootPath, path, expected string) (*os.File, os.FileInfo, strin
 		return fail(errors.New("workspace file is missing, not regular, or exceeds 32 MiB"))
 	}
 	hash := sha256.New()
-	if _, err = io.Copy(hash, io.LimitReader(file, downloadLimit+1)); err != nil {
+	if n, copyErr := io.Copy(hash, io.LimitReader(file, downloadLimit+1)); copyErr != nil || n > downloadLimit {
 		return fail(errors.New("workspace file could not be verified"))
 	}
 	digest := fmt.Sprintf("%x", hash.Sum(nil))
@@ -735,11 +739,15 @@ func openDownload(rootPath, path, expected string) (*os.File, os.FileInfo, strin
 	if _, err = file.Seek(0, io.SeekStart); err != nil {
 		return fail(errors.New("workspace file could not be reopened"))
 	}
+	return file, info, downloadMediaType(path), digest, nil
+}
+
+func downloadMediaType(path string) string {
 	mediaType := mime.TypeByExtension(strings.ToLower(filepath.Ext(path)))
 	if mediaType == "" {
 		mediaType = "application/octet-stream"
 	}
-	return file, info, mediaType, digest, nil
+	return mediaType
 }
 
 func (p *Plugin) execute(ctx context.Context, raw json.RawMessage) (pluginapi.Result, error) {

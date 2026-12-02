@@ -49,6 +49,7 @@ func (p *Plugin) workerScope() string {
 }
 
 type workerInfo struct {
+	Disk            *shellDiskStatus  `json:"disk,omitempty"`
 	Backend         string            `json:"backend"`
 	Shell           string            `json:"shell"`
 	FileMode        string            `json:"file_mode"`
@@ -62,6 +63,12 @@ type workerInfo struct {
 	Workdir         string            `json:"workdir,omitempty"`
 	Programs        map[string]string `json:"programs,omitempty"`
 	Missing         []string          `json:"missing_programs,omitempty"`
+}
+
+type shellDiskStatus struct {
+	TotalBytes uint64 `json:"total_bytes"`
+	FreeBytes  uint64 `json:"free_bytes"`
+	FreeInodes uint64 `json:"free_inodes"`
 }
 
 func (w *shellWorker) info(ctx context.Context, session string) (workerInfo, error) {

@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react'
 import { chatStore, useChatStore } from '../store/chatStore.ts'
 import { ConfirmActionItem } from './ConfirmActionItem.tsx'
+import { WorkspaceJobs } from './WorkspaceJobs.tsx'
 import css from './Modals.module.css'
 
 interface SandboxStatus {
+  shell_available?: boolean
   executor_state: 'not_offered' | 'worker_unavailable' | 'worker_ready' | 'local_ready' | 'unavailable'
   execution_target?: 'desktop-local' | 'server'
   file_mode?: string
   workdir?: string
-  worker?: { backend: string; loopback: boolean; pty: boolean; package_proxy: boolean; persistent_home?: boolean; task_memory_bytes?: number }
+  worker?: { backend: string; loopback: boolean; pty: boolean; package_proxy: boolean; persistent_home?: boolean; task_memory_bytes?: number; disk?: { total_bytes: number; free_bytes: number; free_inodes: number } }
 }
 
 export function ContextPanel() {
@@ -50,10 +52,12 @@ export function ContextPanel() {
         <dt>交互终端</dt><dd>{status.worker.pty ? '可用' : '未启用'}</dd>
         <dt>工作环境</dt><dd>{status.worker.persistent_home ? '工作区、用户目录与依赖缓存持续保留' : '工作区保留，每次启动新环境'}</dd>
         {!!status.worker.task_memory_bytes && <><dt>任务内存</dt><dd>{Math.round(status.worker.task_memory_bytes / 1024 / 1024)} MiB</dd></>}
+        {status.worker.disk && <><dt>工作环境磁盘</dt><dd>{Math.round(status.worker.disk.free_bytes / 2 ** 20)} / {Math.round(status.worker.disk.total_bytes / 2 ** 20)} MiB 可用</dd></>}
       </>}
       <dt>宿主运维</dt><dd>{host?.configured ? granted ? fixed ? '由实例策略授权' : '当前会话已授权' : '未授权' : '未配置'}</dd>
     </dl>
     {sid && <button type="button" className={css.btn} onClick={() => setRefresh(i => i + 1)}>刷新执行端状态</button>}
+    {sid && status?.shell_available && <WorkspaceJobs key={sid} session={sid} />}
     {granted && !fixed && snap.config?.device_admin && <ConfirmActionItem onConfirm={() => chatStore.toggleHostTools()}>撤销本会话运维授权</ConfirmActionItem>}
     {host?.tools.length ? <><h3>运维工具范围</h3><p className={css.hint}>{host.tools.join('、')}</p></> : null}
     <h3>上下文摘要</h3>

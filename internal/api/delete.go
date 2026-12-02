@@ -48,6 +48,12 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, "无法登记会话删除，请稍后重试")
 		return
 	}
+	if s.workspaceOperations != nil {
+		if err := s.workspaceOperations.StopSessionOperations(r.Context(), id); err != nil {
+			writeJSON(w, 503, map[string]any{"error": "删除已登记，后台作业尚未停止，请再次删除以继续", "delete_id": deleteID})
+			return
+		}
+	}
 	if err := s.images.DeleteSession(id); err != nil {
 		writeJSON(w, 503, map[string]any{"error": "删除已登记，但图片尚未完全清理；请再次删除以继续", "delete_id": deleteID})
 		return

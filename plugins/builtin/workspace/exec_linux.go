@@ -112,7 +112,7 @@ func runShell(ctx context.Context, root, dir, command, mode, input string, stron
 	// A private scratch directory is the only write sink in read-only mode. The
 	// exact directory, not all of /tmp, is admitted to Landlock and is removed
 	// after the command exits.
-	tmp, err := os.MkdirTemp("", "chat-agent-sandbox-")
+	tmp, err := os.MkdirTemp(os.Getenv("CHAT_SHELL_SCRATCH"), "chat-agent-sandbox-")
 	if err != nil {
 		return unavailableShell(), err
 	}

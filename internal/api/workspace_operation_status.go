@@ -40,10 +40,36 @@ func (s *Server) workspaceOperationStatus(w http.ResponseWriter, r *http.Request
 		fail(w, http.StatusNotFound, "当前执行端未提供此作业记录")
 		return
 	}
-	result, err := s.workspaceOperations.OperationStatus(r.Context(), r.PathValue("id"), kind, operation)
+	session := r.PathValue("id")
+	if !s.hostToolAllowed(workspace.ID, kind, session, true) {
+		fail(w, http.StatusForbidden, "这个会话没有工作区权限")
+		return
+	}
+	control := s.workspaceOperations.OperationStatus
+	if r.Method == http.MethodPost {
+		control = s.workspaceOperations.CancelOperation
+	}
+	result, err := control(r.Context(), session, kind, operation)
 	if err != nil {
 		fail(w, http.StatusServiceUnavailable, "暂时无法核对原作业状态")
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) workspaceOperationsList(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.get(w, r); !ok {
+		return
+	}
+	session := r.PathValue("id")
+	if s.workspaceOperations == nil || !s.hostToolAllowed(workspace.ID, "workspace_env", session, true) {
+		fail(w, http.StatusNotFound, "这个会话没有工作区")
+		return
+	}
+	items, err := s.workspaceOperations.Operations(r.Context(), session)
+	if err != nil {
+		fail(w, http.StatusServiceUnavailable, "暂时无法读取作业列表")
+		return
+	}
+	writeJSON(w, http.StatusOK, items)
 }

@@ -41,6 +41,7 @@ type operation struct {
 	// connection went away", which are different outcomes for the model.
 	cancelRequested bool
 	cancel          context.CancelFunc
+	done            chan struct{}
 }
 
 type operationStore struct {
@@ -103,7 +104,7 @@ func (s *operationStore) create(id, session, digest string, stepCount int, looku
 			return nil, false, nil
 		}
 	}
-	entry := &operation{id: id, session: session, digest: digest, status: StatusRunning, started: s.now(), stepCount: stepCount}
+	entry := &operation{id: id, session: session, digest: digest, status: StatusRunning, started: s.now(), stepCount: stepCount, done: make(chan struct{})}
 	if err := s.prepareReceipt(entry); err != nil {
 		return nil, false, err
 	}
@@ -177,6 +178,7 @@ func (s *operationStore) finish(id string, envelope *Envelope) {
 		return
 	}
 	defer s.wg.Done()
+	defer close(entry.done)
 	entry.envelope = envelope
 	entry.status = envelope.Status
 	entry.ended = s.now()
@@ -186,6 +188,64 @@ func (s *operationStore) finish(id string, envelope *Envelope) {
 		*envelope = out
 		entry.status = out.Status
 	}
+}
+
+type OperationSummary struct {
+	ID      string
+	Status  string
+	Updated time.Time
+}
+
+func (r *Runtime) SessionOperations(session string) []OperationSummary {
+	if r == nil {
+		return nil
+	}
+	s := r.ops
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []OperationSummary
+	for i := len(s.order) - 1; i >= 0; i-- {
+		entry := s.ops[s.order[i]]
+		if entry == nil || entry.session != session {
+			continue
+		}
+		status, updated := entry.status, entry.ended
+		if status == StatusRunning && entry.cancelRequested {
+			status = "cancel_requested"
+		}
+		if updated.IsZero() {
+			updated = entry.started
+		}
+		out = append(out, OperationSummary{entry.id, status, updated})
+	}
+	return out
+}
+
+func (r *Runtime) StopSession(ctx context.Context, session string) error {
+	if r == nil {
+		return nil
+	}
+	s := r.ops
+	s.mu.Lock()
+	var pending []<-chan struct{}
+	for _, entry := range s.ops {
+		if entry.session == session && entry.status == StatusRunning {
+			entry.cancelRequested = true
+			if entry.cancel != nil {
+				entry.cancel()
+			}
+			pending = append(pending, entry.done)
+		}
+	}
+	s.mu.Unlock()
+	for _, done := range pending {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-done:
+		}
+	}
+	return nil
 }
 
 // requestCancel marks the run and returns whether it was still running. The caller
