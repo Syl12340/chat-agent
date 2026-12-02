@@ -128,13 +128,6 @@ function ChatApp() {
     const win = window as unknown as { chatDismissTopLayer?: () => boolean }
     win.chatDismissTopLayer = () => dismissTopLayerRef.current()
 
-    const params = new URLSearchParams(location.hash.startsWith('#') ? location.hash.slice(1) : '')
-    const launchToken = params.get('access_token') || ''
-    if (launchToken && /^[A-Za-z0-9_-]{32,256}$/.test(launchToken)) {
-      history.replaceState(null, '', location.pathname + location.search)
-      void chatStore.connect(launchToken, 'owner').catch(() => {})
-    }
-
     return () => {
       window.removeEventListener('online', onOnline)
       window.removeEventListener('offline', onOffline)

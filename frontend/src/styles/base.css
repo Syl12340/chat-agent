@@ -4,6 +4,20 @@
   box-sizing: border-box;
 }
 
+:root {
+  --ca-safe-top: env(safe-area-inset-top, 0px);
+  --ca-safe-right: env(safe-area-inset-right, 0px);
+  --ca-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --ca-safe-left: env(safe-area-inset-left, 0px);
+}
+
+body[data-native-insets] {
+  --ca-safe-top: 0px;
+  --ca-safe-right: 0px;
+  --ca-safe-bottom: 0px;
+  --ca-safe-left: 0px;
+}
+
 html,
 body {
   margin: 0;

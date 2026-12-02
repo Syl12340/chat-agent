@@ -19,6 +19,7 @@ import type {
   TurnRecord,
 } from '../types/events.ts'
 import { collectSources, sourceLocation, sourceURL } from './sources.ts'
+import { setDeviceLoginPaused } from './deviceAuth.ts'
 import {
   adoptTransportInfo,
   createTransportState,
@@ -263,9 +264,15 @@ async function prepareImageBlob(file: File): Promise<Blob> {
   }
 }
 
+async function saveNativeSession(token: string) {
+  if (typeof navigator === 'undefined' || !/ChatAgentAndroid\//.test(navigator.userAgent) || !token.startsWith('dvc1_')) return
+  const bridge = (window as Window & { ChatAndroidAuth?: { save: (token: string) => Promise<void> } }).ChatAndroidAuth
+  await bridge?.save(token).catch(() => {})
+}
+
 export class ChatStore {
   private listeners = new Set<() => void>()
-  private token = readSessionStorage(TOKEN_KEY)
+  private token = ''
   private authKind: 'owner' | 'device' | '' = ''
   private config: ServerConfig | null = null
   private transport: TransportState
@@ -306,6 +313,7 @@ export class ChatStore {
   private sessionEpoch = 0
   private pollFailures = 0
   private renewHandler: (() => Promise<string>) | null = null
+  private deviceRenewal: Promise<string> | null = null
   private onUnauthorizedHandler: (() => void) | null = null
   private cachedSnapshot: ChatSnapshot | null = null
 
@@ -326,13 +334,26 @@ export class ChatStore {
         }
       },
       onRenewToken: async () => {
-        if (!this.renewHandler) throw new Error('设备会话续期不可用')
-        const next = await this.renewHandler()
-        this.token = next
-        return next
+        const renew = this.renewHandler
+        if (!renew || this.authKind !== 'device') throw new Error('请重新登录')
+        if (this.deviceRenewal) return this.deviceRenewal
+        const epoch = this.authEpoch
+        const pending = (async () => {
+          const next = await renew()
+          if (epoch !== this.authEpoch) throw new Error('登录状态已变化')
+          this.token = next
+          await saveNativeSession(next)
+          return next
+        })()
+        this.deviceRenewal = pending
+        try {
+          return await pending
+        } finally {
+          if (this.deviceRenewal === pending) this.deviceRenewal = null
+        }
       },
       onUnauthorized: () => {
-        this.logout()
+        this.logout(false)
         this.onUnauthorizedHandler?.()
       },
     })
@@ -467,26 +488,26 @@ export class ChatStore {
 
   async connect(token: string, authKind: 'owner' | 'device' = 'owner'): Promise<void> {
     const epoch = ++this.authEpoch
+    this.deviceRenewal = null
+    const connection = new SSEClient({ getToken: () => token, getTransport: () => this.transport })
+    const status = await connection.json<ServerConfig>('/api/status')
+    if (epoch !== this.authEpoch) return
     this.cancelPoll()
     this.token = token
     this.authKind = authKind
+    this.config = status
     this.noticeText = ''
-    this.emit()
 
     try {
-      const status = await this.client.json<ServerConfig>('/api/status')
-      if (epoch !== this.authEpoch) return
-      this.config = status
       if (adoptTransportInfo(this.transport, status.transport)) {
         this.transport.resync = false
       }
-      const nativeShell = typeof navigator !== 'undefined' && /ChatAgentAndroid\//.test(navigator.userAgent)
-      if (nativeShell && token.startsWith('dvc1_')) {
-        const win = window as unknown as { ChatAndroidAuth?: { save: (t: string) => Promise<void> } }
-        await win.ChatAndroidAuth?.save(token).catch(() => {})
-      } else {
-        writeSessionStorage(TOKEN_KEY, token)
+      removeSessionStorage(TOKEN_KEY)
+      if (authKind === 'device') {
+        setDeviceLoginPaused(false)
+        await saveNativeSession(token)
       }
+      if (epoch !== this.authEpoch) return
 
       await Promise.all([this.refreshOptions(), this.loadRoles(), this.refreshSessions(), this.refreshMemoryCount()])
       if (epoch !== this.authEpoch) return
@@ -513,8 +534,10 @@ export class ChatStore {
     }
   }
 
-  logout(): void {
+  logout(explicit = true): void {
+    const token = this.token
     this.authEpoch++
+    this.deviceRenewal = null
     this.sessionEpoch++
     this.cancelPoll()
     this.token = ''
@@ -536,7 +559,13 @@ export class ChatStore {
     removeSessionStorage(SESSION_KEY)
     removeSessionStorage(UNCONFIRMED_KEY)
     const nativeShell = typeof navigator !== 'undefined' && /ChatAgentAndroid\//.test(navigator.userAgent)
-    if (nativeShell) {
+    if (explicit) setDeviceLoginPaused(true)
+    if (explicit && token.startsWith('dvc1_')) {
+      void fetch('/api/device/logout', {
+        method: 'POST', headers: { Authorization: `Bearer ${token}` }, keepalive: true, cache: 'no-store',
+      }).catch(() => {})
+    }
+    if (explicit && nativeShell) {
       const win = window as unknown as { ChatAndroidAuth?: { forget: () => Promise<void> } }
       void win.ChatAndroidAuth?.forget().catch(() => {})
     }
