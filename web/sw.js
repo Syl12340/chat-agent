@@ -1,4 +1,4 @@
-const CACHE = 'chat-shell-v96';
+const CACHE = 'chat-shell-v97';
 const SHELL = ['/', '/dist/app.js', '/dist/app.css', '/vendor/katex/katex.mjs', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)));

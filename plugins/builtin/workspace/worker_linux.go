@@ -97,7 +97,15 @@ func RunShellWorker() error {
 			http.Error(w, "worker workspace config differs from Core", http.StatusForbidden)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(info)
+		session := r.URL.Query().Get("session")
+		if session != "" && !storage.ValidID(session) {
+			http.Error(w, "invalid conversation", http.StatusBadRequest)
+			return
+		}
+		state := info
+		state.Workdir = p.shellCwd(session)
+		state.Programs, state.Missing = discoverShellPrograms(true)
+		_ = json.NewEncoder(w).Encode(state)
 	})
 	mux.HandleFunc("POST /v1/shell", func(w http.ResponseWriter, r *http.Request) {
 		var call workerCall

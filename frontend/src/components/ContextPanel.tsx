@@ -1,11 +1,38 @@
+import { useEffect, useState } from 'react'
 import { chatStore, useChatStore } from '../store/chatStore.ts'
 import { ConfirmActionItem } from './ConfirmActionItem.tsx'
 import css from './Modals.module.css'
+
+interface SandboxStatus {
+  executor_state: 'not_offered' | 'worker_unavailable' | 'worker_ready' | 'local_ready' | 'unavailable'
+  execution_target?: 'desktop-local' | 'server'
+  file_mode?: string
+  workdir?: string
+  worker?: { backend: string; loopback: boolean; pty: boolean; package_proxy: boolean }
+}
 
 export function ContextPanel() {
   const snap = useChatStore()
   const host = snap.hostTools
   const sid = snap.currentSessionId || ''
+  const [state, setState] = useState<{ session: string; status: SandboxStatus | null }>()
+  const [refresh, setRefresh] = useState(0)
+  useEffect(() => {
+    if (!sid || !snap.authenticated) return
+    const controller = new AbortController()
+    setState(undefined)
+    void chatStore.client.json<SandboxStatus>(`/api/sessions/${encodeURIComponent(sid)}/sandbox`, { signal: controller.signal }).then(
+      status => { if (!controller.signal.aborted) setState({ session: sid, status }) },
+      () => { if (!controller.signal.aborted) setState({ session: sid, status: null }) },
+    )
+    return () => controller.abort()
+  }, [sid, snap.authenticated, refresh])
+  const current = state?.session === sid && snap.authenticated ? state : undefined
+  const status = current?.status
+  const stateLabels = {
+    not_offered: '当前会话未开放', worker_unavailable: '独立 Worker 未响应',
+    worker_ready: '独立 Worker 在线', local_ready: '进程沙箱可用', unavailable: '执行环境不可用',
+  }
   const fixed = Boolean(host?.auto_grant || host?.env_sessions.includes(sid))
   const granted = fixed || Boolean(host?.sessions.includes(sid))
   return <div className={css.section}>
@@ -13,13 +40,21 @@ export function ContextPanel() {
     <dl className={css.kvGrid}>
       <dt>角色</dt><dd>{snap.roleID || '默认角色'}</dd>
       <dt>工作区工具</dt><dd>{host ? host.workspace_available ? '可用' : '不可用' : '尚未取得执行面状态'}</dd>
-      <dt>Shell 工具</dt><dd>{host ? host.shell_available ? '可用' : '不可用' : '未知'}</dd>
+      <dt>Shell 执行端</dt><dd>{!sid ? '请先打开会话' : status ? stateLabels[status.executor_state] : current ? '暂时无法读取状态' : '正在检查…'}</dd>
+      {status?.execution_target && <><dt>执行位置</dt><dd>{status.execution_target === 'desktop-local' ? '桌面本机' : '服务器'}</dd></>}
+      {status?.file_mode && <><dt>工作区权限</dt><dd>{status.file_mode === 'read-only' ? '只读' : '允许工作区写入'}</dd></>}
+      {status?.workdir && <><dt>工作目录</dt><dd><code>{status.workdir}</code></dd></>}
+      {status?.worker && <>
+        <dt>隔离后端</dt><dd>{status.worker.backend}</dd>
+        <dt>网络</dt><dd>{status.worker.package_proxy ? '获准依赖站点代理' : status.worker.loopback ? '任务内回环' : '无直接网络'}</dd>
+        <dt>交互终端</dt><dd>{status.worker.pty ? '可用' : '未启用'}</dd>
+      </>}
       <dt>宿主运维</dt><dd>{host?.configured ? granted ? fixed ? '由实例策略授权' : '当前会话已授权' : '未授权' : '未配置'}</dd>
     </dl>
+    {sid && <button type="button" className={css.btn} onClick={() => setRefresh(i => i + 1)}>刷新执行端状态</button>}
     {granted && !fixed && snap.config?.device_admin && <ConfirmActionItem onConfirm={() => chatStore.toggleHostTools()}>撤销本会话运维授权</ConfirmActionItem>}
     {host?.tools.length ? <><h3>运维工具范围</h3><p className={css.hint}>{host.tools.join('、')}</p></> : null}
     <h3>上下文摘要</h3>
     <p className={css.hint}>{snap.history?.summary?.content || '当前没有压缩摘要。完整记录保留在会话中。'}</p>
-    <p className={css.hint}>工具可用状态不代表独立 Worker 正在运行。快照、资源配额与逐条召回记忆尚无可用查询接口。</p>
   </div>
 }

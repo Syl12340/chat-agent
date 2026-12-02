@@ -7,12 +7,14 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"chat-agent/internal/pluginapi"
 	"chat-agent/internal/probe"
 	"chat-agent/internal/sandbox"
+	"chat-agent/internal/storage"
 )
 
 // The shell sandbox lets the model run arbitrary commands, which is only useful if it
@@ -29,6 +31,7 @@ var probePrograms = []string{
 // environmentDescription is what the model reads before deciding how to work.
 type environmentDescription struct {
 	ExecutionTarget      string            `json:"execution_target"`
+	ExecutorState        string            `json:"executor_state"`
 	BrowserConfigured    bool              `json:"browser_configured"`
 	Available            bool              `json:"shell_available"`
 	TaskCgroupConfigured bool              `json:"task_cgroup_configured"`
@@ -56,8 +59,21 @@ type environmentDescription struct {
 // what is expected, so a missing tool shows up as missing instead of as a failure the
 // model has to interpret from a shell error.
 func (p *Plugin) environment(ctx context.Context, raw json.RawMessage) (pluginapi.Result, error) {
+	return encoded(p.describeEnvironment(ctx, probe.ToolSessionID(ctx)))
+}
+
+// ExecutionStatus returns read-only, session-scoped executor facts to the app.
+func (p *Plugin) ExecutionStatus(ctx context.Context, session string) (json.RawMessage, error) {
+	if !storage.ValidID(session) {
+		return nil, os.ErrInvalid
+	}
+	return json.Marshal(p.describeEnvironment(ctx, session))
+}
+
+func (p *Plugin) describeEnvironment(ctx context.Context, session string) environmentDescription {
 	description := environmentDescription{
 		ExecutionTarget:   p.executionTarget(),
+		ExecutorState:     "unavailable",
 		BrowserConfigured: p.web.BrowserEnabled(),
 		OS:                runtime.GOOS,
 		Arch:              runtime.GOARCH,
@@ -67,12 +83,17 @@ func (p *Plugin) environment(ctx context.Context, raw json.RawMessage) (pluginap
 		FileMode:          p.fileMode(),
 		FileEditApproval:  !p.readOnly && !p.directEdits,
 	}
-	description.Workdir = p.shellCwd(probe.ToolSessionID(ctx))
+	description.Workdir = p.shellCwd(session)
+	if p.worker != nil {
+		p.describeWorker(ctx, session, &description)
+		return description
+	}
 	description.Available = sandboxReady()
 	description.TaskCgroupConfigured = description.Available && shellJobsConfigured()
 	description.Network = "unavailable: no confined shell is enabled here"
 	description.Filesystem = "approved workspace via scoped file tools"
 	if description.Available {
+		description.ExecutorState = "local_ready"
 		description.Shell = developmentShell()
 		description.Home = "private to each execution"
 		description.TempDir = "private to each execution"
@@ -90,24 +111,7 @@ func (p *Plugin) environment(ctx context.Context, raw json.RawMessage) (pluginap
 		description.Limits["capture"] = "64 KiB per stream, paged"
 		description.Limits["cgroup"] = "configuration is checked when starting the operation"
 	}
-	for _, name := range probePrograms {
-		var found string
-		if description.Available {
-			for _, dir := range strings.Split(shellPATH, ":") {
-				candidate := filepath.Join(dir, name)
-				if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
-					found = candidate
-					break
-				}
-			}
-		}
-		if found != "" {
-			description.Programs[name] = found
-		} else {
-			description.Missing = append(description.Missing, name)
-		}
-	}
-	sort.Strings(description.Missing)
+	description.Programs, description.Missing = discoverShellPrograms(description.Available)
 	description.Sandbox = sandbox.Probe()
 	if description.Available {
 		description.Notes = append(description.Notes, "each call starts a fresh process; successful shell commands preserve working directory per conversation. Workspace-write caches persist under .ca-cache. Persist environment settings in workspace scripts and use workspace_share for delivery")
@@ -119,40 +123,66 @@ func (p *Plugin) environment(ctx context.Context, raw json.RawMessage) (pluginap
 	if len(description.Missing) > 0 {
 		description.Notes = append(description.Notes, "programs in missing_programs are not available to the confined runner")
 	}
-	if p.worker != nil {
-		var info workerInfo
-		health, cancel := context.WithTimeout(ctx, time.Second)
-		defer cancel()
-		// Program discovery on the Core would describe the wrong executor.
-		description.Programs, description.Missing = nil, nil
-		description.Sandbox = sandbox.Status{}
-		description.Limits = map[string]string{}
-		description.Notes = nil
-		description.Available = p.worker.call(health, "/v1/info", nil, &info) == nil
-		description.TaskCgroupConfigured = description.Available
-		description.Network = "worker unavailable; check the worker service"
-		if description.Available {
-			description.Worker = &info
-			description.Shell = info.Shell
-			if info.FileMode == "read-only" {
-				description.FileMode = info.FileMode
+	return description
+}
+
+func discoverShellPrograms(available bool) (map[string]string, []string) {
+	programs := map[string]string{}
+	var missing []string
+	for _, name := range probePrograms {
+		if available {
+			for _, dir := range strings.Split(shellPATH, ":") {
+				candidate := filepath.Join(dir, name)
+				if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
+					programs[name] = candidate
+					break
+				}
 			}
-			description.Home = "private to each execution"
-			description.TempDir = "private to each execution"
-			description.Filesystem = "approved workspace and isolated runtime"
-			description.Network = "no direct network"
-			if info.Loopback {
-				description.Network = "private loopback for this operation"
-			}
-			if info.PackageProxy {
-				description.Network += "; standard HTTPS proxy for configured dependency hosts"
-			}
-			if info.PersistentHome {
-				description.Home = "persistent per conversation for workspace-write"
-			}
-			description.Limits["wait_seconds"] = "2 before returning the operation"
-			description.Limits["execution_seconds"] = "900 by default, maximum 3600"
+		}
+		if programs[name] == "" {
+			missing = append(missing, name)
 		}
 	}
-	return encoded(description)
+	sort.Strings(missing)
+	return programs, missing
+}
+
+func (p *Plugin) describeWorker(ctx context.Context, session string, description *environmentDescription) {
+	description.ExecutorState = "worker_unavailable"
+	description.Workdir = ""
+	description.Network = "worker unavailable; check the worker service"
+	info, err := p.worker.info(ctx, session)
+	if err != nil || info.Backend == "" || info.Shell == "" {
+		return
+	}
+	description.Available = true
+	description.ExecutorState = "worker_ready"
+	description.TaskCgroupConfigured = true
+	description.Workdir = info.Workdir
+	description.Programs, description.Missing = info.Programs, info.Missing
+	info.Workdir, info.Programs, info.Missing = "", nil, nil
+	description.Worker = &info
+	description.Shell = info.Shell
+	if info.FileMode == "read-only" {
+		description.FileMode = info.FileMode
+	}
+	description.Home = "private to each execution"
+	description.TempDir = "private to each execution"
+	description.Filesystem = "approved workspace and isolated runtime"
+	description.Network = "no direct network"
+	if info.Loopback {
+		description.Network = "private loopback for this operation"
+	}
+	if info.PackageProxy {
+		description.Network += "; standard HTTPS proxy for configured dependency hosts"
+	}
+	if info.PersistentHome {
+		description.Home = "persistent per conversation for workspace-write"
+	}
+	description.Limits["wait_seconds"] = strconv.Itoa(int(shellWait/time.Second)) + " before returning the operation"
+	description.Limits["execution_seconds"] = strconv.Itoa(int(workerDefaultJobTime/time.Second)) + " by default, maximum " + strconv.Itoa(int(workerMaxJobTime/time.Second))
+	if p.shellWebEnabled() {
+		description.WebBroker = "For approved public HTTPS use workspace_download or web_access; brokered shell jobs run separately from the worker."
+	}
+	description.Notes = []string{"programs were found on the worker PATH; runtime dependencies and sandbox policy still apply", "each run has a fresh shell; the successful working directory is saved per conversation"}
 }

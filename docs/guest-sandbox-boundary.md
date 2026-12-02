@@ -1,6 +1,8 @@
 # Guest 沙箱执行面
 
-当前代码提供供隔离环境验证的 rootless OCI 后端、宿主调用代理和执行目标适配器。生产仍使用 0.7.94 的 Landlock worker。Core 启动和工具路由没有注册 Guest 执行目标。
+当前代码提供供隔离环境验证的 rootless OCI 后端、宿主调用代理和执行目标适配器。生产执行端仍使用独立的 Landlock Worker。Core 启动和工具路由没有注册 Guest 执行目标。
+
+0.7.97 的 `workspace_env` 从实际 Worker 获取工具清单和会话工作目录。“上下文与权限”面板通过会话接口查询 Worker 在线状态、后端、文件模式与网络能力。Shell 省略 `cwd` 时沿用执行端上次保存的目录。Worker 不可用时仍可通过原作业编号核对状态，恢复连接后再决定是否重试。
 
 ## Guest 进程和工作区
 

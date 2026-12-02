@@ -618,6 +618,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/sessions/{id}/turns/{request}", s.withdrawTurn)
 	mux.HandleFunc("GET /api/sessions/{id}/tasks", s.taskContracts)
 	mux.HandleFunc("GET /api/sessions/{id}/operations/{kind}/{operation}", s.workspaceOperationStatus)
+	mux.HandleFunc("GET /api/sessions/{id}/sandbox", s.workspaceSandboxStatus)
 	mux.HandleFunc("GET /api/sessions/{id}/tasks/{turn}", s.taskContract)
 	mux.HandleFunc("GET /api/episodes", s.listEpisodes)
 	mux.HandleFunc("POST /api/episodes", s.createEpisode)
@@ -700,7 +701,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 // version is the service version reported by /api/status.
-const version = "0.7.96"
+const version = "0.7.97"
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	model := s.config.Agent.Model

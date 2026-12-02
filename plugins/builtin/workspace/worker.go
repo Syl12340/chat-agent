@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"time"
 
@@ -19,7 +20,10 @@ import (
 const WorkerMarker = "__shell-worker"
 const NamespaceEntryMarker = "__shell-namespace-entry"
 const workerControlTimeout = 12 * time.Second
-const workerMaxJobTime = 15 * time.Minute
+const (
+	workerDefaultJobTime = 15 * time.Minute
+	workerMaxJobTime     = time.Hour
+)
 
 func workerRequestTimeout(path string, body any) time.Duration {
 	if call, ok := body.(workerCall); path == "/v1/shell" && ok && (call.Args.Action == "" || call.Args.Action == "run") {
@@ -45,13 +49,28 @@ func (p *Plugin) workerScope() string {
 }
 
 type workerInfo struct {
-	Backend        string `json:"backend"`
-	Shell          string `json:"shell"`
-	FileMode       string `json:"file_mode"`
-	PersistentHome bool   `json:"persistent_home"`
-	Loopback       bool   `json:"loopback"`
-	PTY            bool   `json:"pty"`
-	PackageProxy   bool   `json:"package_proxy"`
+	Backend        string            `json:"backend"`
+	Shell          string            `json:"shell"`
+	FileMode       string            `json:"file_mode"`
+	PersistentHome bool              `json:"persistent_home"`
+	Loopback       bool              `json:"loopback"`
+	PTY            bool              `json:"pty"`
+	PackageProxy   bool              `json:"package_proxy"`
+	Workdir        string            `json:"workdir,omitempty"`
+	Programs       map[string]string `json:"programs,omitempty"`
+	Missing        []string          `json:"missing_programs,omitempty"`
+}
+
+func (w *shellWorker) info(ctx context.Context, session string) (workerInfo, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	var info workerInfo
+	path := "/v1/info"
+	if session != "" {
+		path += "?session=" + url.QueryEscape(session)
+	}
+	err := w.call(ctx, path, nil, &info)
+	return info, err
 }
 
 type isolatedShell struct {

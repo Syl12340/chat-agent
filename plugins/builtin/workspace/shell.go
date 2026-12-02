@@ -343,7 +343,7 @@ func (p *Plugin) runShellJob(ctx context.Context, args shellRequest, cwd, dir, m
 	} else if detachable {
 		timeout = shellJobDefault
 		if p.workerService {
-			timeout = workerMaxJobTime
+			timeout = workerDefaultJobTime
 		}
 	}
 	if err := ctx.Err(); err != nil {

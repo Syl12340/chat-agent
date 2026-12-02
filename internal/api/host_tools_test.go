@@ -77,6 +77,15 @@ func TestHostToolsAreGrantedPerSessionAtRuntime(t *testing.T) {
 	}
 	var session sessionInfo
 	request("POST", "/api/sessions", map[string]string{}, &session, 201)
+	var sandboxStatus struct {
+		ExecutorState string `json:"executor_state"`
+		Target        string `json:"execution_target"`
+		Workdir       string `json:"workdir"`
+	}
+	request("GET", "/api/sessions/"+session.ID+"/sandbox", nil, &sandboxStatus, 200)
+	if sandboxStatus.Target != "server" || sandboxStatus.Workdir != "." || sandboxStatus.ExecutorState == "not_offered" {
+		t.Fatalf("workspace status should be visible before granting host maintenance: %+v", sandboxStatus)
+	}
 	granted := func() bool {
 		return slices.Contains(hostToolNamesFor(app, session.ID), "workspace_list")
 	}

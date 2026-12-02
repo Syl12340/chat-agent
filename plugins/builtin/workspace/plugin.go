@@ -1139,7 +1139,7 @@ func (p *Plugin) shell(ctx context.Context, raw json.RawMessage) (pluginapi.Resu
 	workerRun := p.worker != nil && !args.WebAccess && len(args.AllowedDomains) == 0
 	limit := shellJobLimit
 	if workerRun || p.workerService {
-		limit = time.Hour
+		limit = workerMaxJobTime
 	}
 	if !storage.ValidID(probe.ToolOperationID(ctx)) || args.OperationID != "" || args.Offset != 0 || args.StdoutOffset != nil || args.StderrOffset != nil || args.Input != "" ||
 		strings.TrimSpace(args.Command) == "" || len(args.Command) > 4096 || args.TimeoutSeconds < 0 || args.TimeoutSeconds > int(limit/time.Second) {
@@ -1166,6 +1166,15 @@ func (p *Plugin) shell(ctx context.Context, raw json.RawMessage) (pluginapi.Resu
 		return pluginapi.Result{}, err
 	}
 	cwd := strings.TrimSpace(args.Cwd)
+	if workerRun {
+		if cwd != "" && !allowedPath(cwd) {
+			return pluginapi.Result{}, errors.New("cwd must be relative to the approved workspace")
+		}
+		// Only the executor resolves the saved working directory and checks its workspace.
+		args.Cwd = cwd
+		args.Mode, args.SandboxPermissions, args.Justification = mode, "", ""
+		return p.worker.execute(ctx, probe.ToolSessionID(ctx), probe.ToolOperationID(ctx), args)
+	}
 	if cwd == "" {
 		cwd = p.shellCwd(probe.ToolSessionID(ctx))
 	}
@@ -1175,10 +1184,6 @@ func (p *Plugin) shell(ctx context.Context, raw json.RawMessage) (pluginapi.Resu
 	info, err := p.root.Stat(cwd)
 	if err != nil || !info.IsDir() {
 		return pluginapi.Result{}, errors.New("cwd must be an existing workspace directory")
-	}
-	if workerRun {
-		args.Mode, args.SandboxPermissions, args.Justification = mode, "", ""
-		return p.worker.execute(ctx, probe.ToolSessionID(ctx), probe.ToolOperationID(ctx), args)
 	}
 	if args.TTY && (p.isolated == nil || !p.isolated.info.PTY) {
 		return pluginapi.Result{}, errors.New("PTY_UNAVAILABLE: this backend does not offer an interactive terminal")
