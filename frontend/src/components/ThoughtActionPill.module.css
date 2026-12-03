@@ -1,20 +1,18 @@
-.pill {
-  margin: 6px 0;
-  min-width: 0;
-}
+.pill { display: grid; gap: 6px; min-width: 0; }
 
 .summaryBtn {
-  display: inline-flex;
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) 14px;
   align-items: center;
   gap: 8px;
   max-width: 100%;
-  min-height: 32px;
-  padding: 4px 12px 4px 10px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-pill);
-  background: var(--surface-card);
+  min-height: var(--transcript-row-height);
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
   color: var(--ink-secondary);
-  font-size: 13px;
+  font-size: var(--transcript-meta);
   line-height: 20px;
   text-align: left;
   transition: background-color 140ms var(--ease-standard), border-color 140ms var(--ease-standard), color 140ms var(--ease-standard);
@@ -90,9 +88,8 @@
 }
 
 .timeline {
-  margin: 8px 0 4px 12px;
-  padding-left: 14px;
-  border-left: 1.5px solid var(--border-subtle);
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--border-subtle);
   display: grid;
   gap: 8px;
 }
@@ -104,17 +101,18 @@
 }
 
 .stepHeader {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, max-content) max-content;
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 28px;
-  padding: 2px 6px;
+  min-height: var(--transcript-row-height);
+  padding: 2px 8px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--ink-primary);
-  font-size: 13px;
+  font-size: var(--transcript-meta);
   text-align: left;
 }
 
@@ -131,15 +129,15 @@
 }
 
 .stepMeta {
-  flex: none;
-  font-size: 12px;
+  font-size: var(--transcript-meta);
   color: var(--ink-secondary);
 }
 
 .stepStatus {
-  margin-left: auto;
-  flex: none;
-  font-size: 12px;
+  grid-column: 3;
+  justify-self: end;
+  white-space: nowrap;
+  font-size: var(--transcript-meta);
   color: var(--ink-secondary);
 }
 
@@ -156,11 +154,10 @@
 }
 
 .stepBody {
-  margin: 2px 0 4px 6px;
+  margin: 0 0 4px;
   padding: 10px 12px;
   border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: var(--surface-card);
+  background: var(--surface-elevated);
   display: grid;
   gap: 8px;
   min-width: 0;
@@ -168,13 +165,19 @@
 
 .reasoningText {
   margin: 0;
-  font-size: 13px;
-  line-height: 1.65;
+  font-size: var(--transcript-text);
+  line-height: var(--line-height-reading);
   color: var(--ink-secondary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   max-height: 280px;
   overflow: auto;
+}
+
+@media (max-width: 420px) {
+  .stepHeader { grid-template-columns: minmax(0, 1fr) auto; }
+  .stepHeader .stepMeta { grid-area: 2 / 1; padding-bottom: 4px; }
+  .stepStatus { grid-column: 2; grid-row: 1; }
 }
 
 .blockLabel {

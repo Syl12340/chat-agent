@@ -1,7 +1,7 @@
 .markdown {
   min-width: 0;
   color: var(--ink-primary);
-  font-size: 15px;
+  font-size: var(--transcript-text);
   line-height: 1.7;
   overflow-wrap: anywhere;
 }

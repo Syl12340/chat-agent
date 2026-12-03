@@ -117,6 +117,7 @@ export function LayoutShell({
   const [drawerPinned, setDrawerPinned] = useState(false)
   const [drawerWidth, setDrawerWidth] = useState(460)
   const drawerRef = useRef<HTMLElement>(null)
+  const drawerDrag = useRef<{ pointerID: number; startY: number } | null>(null)
   const showDrawer = artifactDrawer.open || drawerPinned || Boolean(library)
   const closeDrawer = () => {
     setContextOpen(false)
@@ -358,6 +359,30 @@ export function LayoutShell({
         <>
         <button type="button" className={css.inspectorScrim} tabIndex={-1} aria-label="关闭详情抽屉" onClick={closeDrawer} />
         <aside data-inspector="true" ref={drawerRef} tabIndex={-1} style={{width: drawerWidth}} className={css.artifactDrawer} aria-label={library ? '资料与任务' : artifactDrawer.title || '预览抽屉'}>
+          <button type="button" className={css.sheetHandle} aria-label="下拉或点击关闭详情"
+            onClick={event => { if (event.detail === 0) closeDrawer() }}
+            onPointerDown={event => {
+              if (!event.isPrimary || event.button !== 0) return
+              drawerDrag.current = { pointerID: event.pointerId, startY: event.clientY }
+              event.currentTarget.setPointerCapture(event.pointerId)
+            }}
+            onPointerMove={event => {
+              const drag = drawerDrag.current
+              if (drag?.pointerID !== event.pointerId) return
+              drawerRef.current?.style.setProperty('--drawer-offset', `${Math.max(0, event.clientY - drag.startY)}px`)
+            }}
+            onPointerUp={event => {
+              const drag = drawerDrag.current
+              drawerDrag.current = null
+              drawerRef.current?.style.removeProperty('--drawer-offset')
+              if (drag?.pointerID !== event.pointerId) return
+              const distance = event.clientY - drag.startY
+              if (Math.abs(distance) < 6 || distance >= 72) closeDrawer()
+            }}
+            onLostPointerCapture={() => {
+              drawerDrag.current = null
+              drawerRef.current?.style.removeProperty('--drawer-offset')
+            }}><span /></button>
           <div className={css.resizeHandle} role="separator" aria-label="调整详情宽度" aria-orientation="vertical" tabIndex={0}
             aria-valuemin={360} aria-valuemax={640} aria-valuenow={drawerWidth}
             onKeyDown={event => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); setDrawerWidth(w => Math.max(360, Math.min(640, w + (event.key === 'ArrowLeft' ? 20 : -20)))) } }}

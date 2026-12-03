@@ -357,6 +357,7 @@
 .inspectorScrim {
   display: none;
 }
+.sheetHandle { display: none; }
 
 .mobileMenuBtn {
   display: none;
@@ -494,15 +495,19 @@
     border-radius: var(--radius-card) var(--radius-card) 0 0;
     box-shadow: var(--shadow-elevated);
   }
-  .artifactDrawer::before {
-    content: '';
-    height: 4px;
-    width: 32px;
-    border-radius: var(--radius-pill);
-    background: var(--border-strong);
-    margin: 8px auto 0;
+  .artifactDrawer { translate: 0 var(--drawer-offset, 0px); }
+  .sheetHandle {
+    display: grid;
+    place-items: center;
     flex: none;
+    width: 100%;
+    height: 28px;
+    border: 0;
+    background: transparent;
+    touch-action: none;
+    cursor: grab;
   }
+  .sheetHandle span { width: 32px; height: 4px; border-radius: var(--radius-pill); background: var(--border-strong); }
 }
 
 @media (max-width: 767px) {

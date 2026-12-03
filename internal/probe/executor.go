@@ -119,6 +119,15 @@ func (e *ToolExecutor) execute(ctx context.Context, set *ToolSet, call ToolCall,
 			failure.Decision = &pending
 			notifyApproval(failure)
 		})
+		if errors.Is(err, ErrApprovalRejected) {
+			decision.Outcome, decision.ApprovalID, decision.Approval = "user_denied", id, nil
+			result := toolFailure("APPROVAL_DENIED", err.Error())
+			attachDecision(&result, decision)
+			if record, ok := recorder.(DecisionRecorder); ok {
+				_ = record.DecisionEvaluated(context.WithoutCancel(ctx), step, call, decision)
+			}
+			return result, nil
+		}
 		if err != nil {
 			return toolFailure("APPROVAL_EXPIRED", "确认已结束，工具未执行"), nil
 		}

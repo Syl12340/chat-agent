@@ -105,6 +105,35 @@ func TestApprovalResumesOriginalWorkspaceCall(t *testing.T) {
 	if err != nil || string(data) != "confirmed" {
 		t.Fatalf("original operation did not commit: %q, %v", data, err)
 	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(request("POST", "/api/sessions", `{}`, 201).Body.Bytes(), &session); err != nil {
+		t.Fatal(err)
+	}
+	request("POST", "/api/sessions/"+session.ID+"/turns", `{"request_id":"deny-turn","content":"写入样例"}`, 202)
+	await(func() bool {
+		items, _, _ := app.turns.List(session.ID)
+		if len(items) != 1 || len(items[0].Tools) == 0 {
+			return false
+		}
+		pending = items[0].Tools[0].Approval
+		return pending != nil && pending.ID != ""
+	})
+	body, _ := json.Marshal(map[string]string{"session": session.ID, "tool": pending.Tool, "digest": pending.Digest, "id": pending.ID, "decision": "deny"})
+	request("POST", "/api/approvals", string(body), 200)
+	await(func() bool {
+		items, _, _ := app.turns.List(session.ID)
+		if len(items) != 1 || items[0].Status != "completed" || len(items[0].Tools) != 1 {
+			return false
+		}
+		event := items[0].Tools[0]
+		return event.Status == "unfinished" && event.View != nil && event.View.Presentation != nil &&
+			event.View.Presentation.ID == "approval_receipt" && event.View.Presentation.Root.ID == pending.ID
+	})
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("rejected call wrote the file: %v", err)
+	}
 }
 
 // The confirmation endpoint is the one place consent enters the runtime, so its

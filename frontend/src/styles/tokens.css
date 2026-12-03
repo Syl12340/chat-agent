@@ -41,6 +41,9 @@
   --topbar-height: 52px;
   --drawer-default: 460px;
   --line-height-reading: 1.7;
+  --transcript-text: 15px;
+  --transcript-meta: 13px;
+  --transcript-row-height: 36px;
   --dur-fast: 150ms;
   --dur-medium: 220ms;
   --z-sidebar: 20;

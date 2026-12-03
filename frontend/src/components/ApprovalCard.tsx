@@ -20,6 +20,14 @@ export interface ApprovalCardProps {
   onDeny?: (request: ApprovalRequest) => void
 }
 
+export function ApprovalReceipt({ tool, resolution, id }: { tool: string; resolution: ApprovalResolution; id?: string | undefined }) {
+  const label = resolution === 'denied' ? '已拒绝' : resolution === 'approved_session' ? '本会话已授权' : '本次已授权'
+  return <details className={css.receipt}>
+    <summary><span>{toolDisplayName(tool)}</span><span>{label}</span></summary>
+    {id && <div className={css.receiptID}>审批编号 <code>{id}</code></div>}
+  </details>
+}
+
 /**
  * In-stream DecisionGate / hostGrants approval card.
  * Displays the friendly tool name, target path/domain/command, risk rationale,
@@ -38,54 +46,29 @@ export function ApprovalCard({
   const [showArgs, setShowArgs] = useState(false)
   const displayName = toolDisplayName(request.tool)
   const target = extractApprovalTarget(argumentsText)
-  const riskLabel = decision?.risk ? `风险等级：${decision.risk}` : ''
   const reason = request.reason || decision?.reason || '该操作涉及外部或敏感变更，需要你确认后再继续执行。'
-  const resolved = resolution !== 'pending'
-
-  const statusText = resolution === 'approved_once'
-    ? (request.id ? '已仅本次允许' : '已签发单次凭证')
-    : resolution === 'approved_session'
-      ? '已允许本会话'
-      : resolution === 'denied'
-        ? '已拒绝'
-        : '需要确认'
+  if (resolution !== 'pending') return <ApprovalReceipt tool={request.tool} resolution={resolution} id={request.id} />
 
   return (
     <section
-      className={clsx(
-        css.card,
-        (resolution === 'approved_once' || resolution === 'approved_session') && css.cardApproved,
-        resolution === 'denied' && css.cardDenied,
-      )}
+      className={css.card}
       aria-label={`操作审批：${displayName}`}
       role="region"
     >
       <header className={css.header}>
-        <span
-          className={clsx(
-            css.badge,
-            (resolution === 'approved_once' || resolution === 'approved_session') && css.badgeApproved,
-            resolution === 'denied' && css.badgeDenied,
-          )}
-        >
-          {statusText}
-        </span>
         <span className={css.title}>{displayName}</span>
-        {request.tool && request.tool !== displayName && (
-          <code className={css.rawName}>{request.tool}</code>
-        )}
+        <span className={css.badge}>待确认</span>
       </header>
 
       {target && (
         <div className={css.target}>
-          <span className={css.targetLabel}>{target.kind}</span>
+          <span className={css.targetLabel}>影响范围 · {target.kind}</span>
           <pre className={css.targetValue}>{target.value}</pre>
         </div>
       )}
 
-      <p className={css.reason}>
-        {riskLabel ? `${riskLabel} · ` : ''}{reason}
-      </p>
+      <p className={css.reason}>{reason}</p>
+      <p className={css.reason}>有效范围 · 仅此操作</p>
 
       {argumentsText?.trim() && (
         <>
@@ -96,8 +79,7 @@ export function ApprovalCard({
         </>
       )}
       {error && <p className={css.error} role="alert">{error}</p>}
-      {!resolved && (
-        <div className={css.actions}>
+      <div className={css.actions}>
           <button type="button" className={clsx(css.btn, css.btnPrimary)} disabled={submitting} onClick={() => void onApproveOnce(request)}>
             {submitting ? '正在确认…' : '仅本次允许'}
           </button>
@@ -106,8 +88,7 @@ export function ApprovalCard({
               拒绝
             </button>
           )}
-        </div>
-      )}
+      </div>
     </section>
   )
 }

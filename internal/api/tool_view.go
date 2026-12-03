@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"chat-agent/internal/presentation"
 	"chat-agent/internal/probe"
 	"chat-agent/internal/turns"
 )
@@ -61,6 +62,23 @@ func finishToolView(tool *turns.ToolEvent, result *probe.ToolResult, elapsed tim
 	}
 	tool.Error = result.Error
 	tool.Approval = nil
+	if result.Decision != nil && result.Decision.ApprovalID != "" {
+		label, tone := "本次已授权", "muted"
+		if result.Decision.Outcome == "user_denied" {
+			label, tone = "已拒绝", "warning"
+		}
+		receipt := &presentation.View{Protocol: presentation.Protocol, Version: presentation.Version,
+			Surface: presentation.ToolCard, ID: "approval_receipt", Fallback: label,
+			Root: presentation.Node{Type: "text", ID: result.Decision.ApprovalID, Text: label, Tone: tone}}
+		if presentation.Validate(receipt) == nil {
+			view := probe.ToolView{}
+			if tool.View != nil {
+				view = *tool.View
+			}
+			view.Presentation = receipt
+			tool.View = &view
+		}
+	}
 	if result.Error != "" {
 		tool.Status = "unfinished"
 	}

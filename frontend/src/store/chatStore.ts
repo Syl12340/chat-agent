@@ -1417,10 +1417,20 @@ export class ChatStore {
           })
         }
       },
-      onDeny: () => {
-        if (state.submitting || state.resolution !== 'pending') return
-        update({ resolution: 'denied', error: '' })
-      },
+      ...(request.id ? {
+        onDeny: async (req: ApprovalRequest) => {
+          if (!session || state.submitting || state.resolution !== 'pending') return
+          update({ submitting: true, error: '' })
+          try {
+            await this.client.json('/api/approvals', {
+              method: 'POST', body: JSON.stringify({ session, tool: req.tool, digest: req.digest, id: req.id, decision: 'deny' }),
+            })
+            update({ resolution: 'denied', submitting: false })
+          } catch (error) {
+            update({ submitting: false, error: (error as Error).message || '拒绝操作失败' })
+          }
+        },
+      } : {}),
     }
   }
 
@@ -1475,16 +1485,30 @@ export class ChatStore {
   }
 
   async openArtifact(artifact: ArtifactItem): Promise<void> {
+    const sessionId = this.currentSessionId
+    if (!sessionId || !artifact.download.startsWith('/') || artifact.download.startsWith('//')) return
+    const requested = new URL(artifact.download, location.origin)
+    const scoped = `/api/sessions/${encodeURIComponent(sessionId)}/`
+    if (requested.origin !== location.origin || !(
+      requested.pathname.startsWith(scoped + 'workspace-files/') ||
+      requested.pathname.startsWith(scoped + 'images/') ||
+      requested.pathname.startsWith('/api/local-agent/artifacts/')
+    )) return
     const name =
       artifact.name ||
       String(artifact.ref || '').split(/[\\/]/).filter(Boolean).pop() ||
       '未命名成果'
     this.closeArtifactDrawer()
-    this.artifactDrawer = { open: true, title: name, eyebrow: '产物预览', loading: true }
+    const loading: ArtifactDrawerState = { open: true, title: name, eyebrow: '产物预览', loading: true }
+    this.artifactDrawer = loading
     this.emit()
     try {
-      const response = await this.client.request(artifact.download)
+      const response = await this.client.request(requested.pathname + requested.search)
       const blob = await response.blob()
+      if (this.artifactDrawer !== loading || this.currentSessionId !== sessionId) return
+      const isText = (/^text\//.test(blob.type) || /\.(txt|md|csv|json|log|diff|patch|ts|tsx|go|js|css)$/i.test(name)) && blob.size <= 1024 * 1024
+      const text = isText ? await blob.text() : ''
+      if (this.artifactDrawer !== loading || this.currentSessionId !== sessionId) return
       const objectUrl = URL.createObjectURL(blob)
       this.artifactObjectUrl = objectUrl
       if (/^image\/(png|jpeg|gif|webp)$/.test(blob.type)) {
@@ -1496,8 +1520,7 @@ export class ChatStore {
           downloadUrl: objectUrl,
           downloadName: name,
         }
-      } else if ((/^text\//.test(blob.type) || /\.(txt|md|csv|json|log|diff|patch|ts|tsx|go|js|css)$/i.test(name)) && blob.size <= 1024 * 1024) {
-        const text = await blob.text()
+      } else if (isText) {
         this.artifactDrawer = {
           open: true,
           title: name,
@@ -1517,6 +1540,7 @@ export class ChatStore {
         }
       }
     } catch (error) {
+      if (this.artifactDrawer !== loading || this.currentSessionId !== sessionId) return
       this.artifactDrawer = {
         open: true,
         title: name,

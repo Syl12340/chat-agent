@@ -1,21 +1,12 @@
 .card {
-  margin: 10px 0;
-  padding: 14px 16px;
-  border-radius: var(--radius-card);
-  border: 1px solid var(--status-warn);
-  background: var(--surface-card);
+  margin: 0;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-elevated);
   color: var(--ink-primary);
   display: grid;
   gap: 10px;
-}
-
-.cardApproved {
-  border-color: var(--border-subtle);
-}
-
-.cardDenied {
-  border-color: var(--border-subtle);
-  opacity: 0.78;
 }
 
 .header {
@@ -23,6 +14,7 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
+  justify-content: space-between;
 }
 
 .badge {
@@ -38,16 +30,6 @@
   color: var(--status-warn);
 }
 
-.badgeApproved {
-  background: var(--accent-soft);
-  color: var(--accent-primary);
-}
-
-.badgeDenied {
-  background: var(--status-danger-soft);
-  color: var(--status-danger);
-}
-
 .title {
   font-size: 14px;
   font-weight: 600;
@@ -58,21 +40,13 @@
   white-space: nowrap;
 }
 
-.rawName {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--ink-secondary);
-  margin-left: auto;
-  flex: none;
-}
-
 .target {
   display: grid;
   gap: 4px;
   padding: 8px 10px;
   border-radius: var(--radius-sm);
-  background: var(--surface-elevated);
-  font-size: 12px;
+  background: var(--surface-canvas);
+  font-size: var(--transcript-meta);
 }
 
 .targetLabel {
@@ -90,9 +64,32 @@
 
 .reason {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--transcript-meta);
   line-height: 1.55;
   color: var(--ink-secondary);
+}
+
+.receipt {
+  min-width: 0;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-elevated);
+  color: var(--ink-secondary);
+  font-size: var(--transcript-meta);
+}
+
+.receipt summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: var(--transcript-row-height);
+  cursor: pointer;
+}
+
+.receiptID {
+  padding-block: 0 8px;
+  overflow-wrap: anywhere;
 }
 
 .argsToggle {

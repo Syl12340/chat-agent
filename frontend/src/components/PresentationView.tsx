@@ -11,6 +11,7 @@ import { EmbeddedInteractive } from './MarkdownView.tsx'
 import { chatStore } from '../store/chatStore.ts'
 
 type Grade = { componentID: string; submit: (choice: string) => Promise<string> }
+type DiffAction = (label: string, diff: string, artifactRef?: string) => void
 
 function calculate(formula: string | undefined, values: number[]): number {
   const [a = 0, b = 0, c = 0] = values
@@ -66,6 +67,9 @@ function renderNode(
   keyPrefix: string,
   onEffect: (effect: PresentationEffect) => void,
   grade?: Grade,
+  openDiff?: DiffAction,
+  openDiffArtifact?: DiffAction,
+  canOpenArtifact?: (ref: string) => boolean,
 ): React.ReactNode {
   if (!node) return null
 
@@ -78,26 +82,31 @@ function renderNode(
     case 'calc_interactive':
       return <Calculator key={keyPrefix} node={node} />
     case 'artifact_diff':
-      return <details key={keyPrefix} className={css.diff}>
-        <summary>{node.label}</summary>
-        <pre>{node.text}</pre>
-      </details>
+      return <div key={keyPrefix} className={css.diff}>
+        <details><summary>{node.label}</summary><pre>{node.text}</pre></details>
+        <div className={css.actions}>
+          {openDiff && <button type="button" className={css.actionBtn}
+            onClick={() => openDiff(node.label || '变更预览', node.text || '')}>在抽屉查看差异</button>}
+          {openDiffArtifact && canOpenArtifact?.(node.label || '') && <button type="button" className={css.actionBtn}
+            onClick={() => openDiffArtifact(node.label || '变更文件', node.text || '')}>打开关联产物</button>}
+        </div>
+      </div>
     case 'steps':
       return <ol key={keyPrefix} className={css.steps}>{node.children?.map((child, index) =>
-        <li key={child.id || index}>{renderNode(child, `${keyPrefix}:${index}`, onEffect, grade)}</li>)}</ol>
+        <li key={child.id || index}>{renderNode(child, `${keyPrefix}:${index}`, onEffect, grade, openDiff, openDiffArtifact, canOpenArtifact)}</li>)}</ol>
     case 'compare_cards':
       return <div key={keyPrefix} className={css.comparison}>{node.children?.map((child, index) =>
-        <section key={child.id || index}>{renderNode(child, `${keyPrefix}:${index}`, onEffect, grade)}</section>)}</div>
+        <section key={child.id || index}>{renderNode(child, `${keyPrefix}:${index}`, onEffect, grade, openDiff, openDiffArtifact, canOpenArtifact)}</section>)}</div>
     case 'stack':
       return (
         <div key={keyPrefix} className={css.stack}>
-          {(node.children || []).map((child, idx) => renderNode(child, `${keyPrefix}:${idx}`, onEffect, grade))}
+          {(node.children || []).map((child, idx) => renderNode(child, `${keyPrefix}:${idx}`, onEffect, grade, openDiff, openDiffArtifact, canOpenArtifact))}
         </div>
       )
     case 'row':
       return (
         <div key={keyPrefix} className={css.row}>
-          {(node.children || []).map((child, idx) => renderNode(child, `${keyPrefix}:${idx}`, onEffect, grade))}
+          {(node.children || []).map((child, idx) => renderNode(child, `${keyPrefix}:${idx}`, onEffect, grade, openDiff, openDiffArtifact, canOpenArtifact))}
         </div>
       )
     case 'text':
@@ -197,15 +206,22 @@ export function PresentationView({
   view,
   onEffect,
   grade,
+  openDiff,
+  canOpenArtifact,
+  openDiffArtifact,
 }: {
   view: PresentationViewModel
   onEffect: (effect: PresentationEffect) => void
   grade?: Grade | undefined
+  openDiff?: DiffAction | undefined
+  canOpenArtifact?: ((ref: string) => boolean) | undefined
+  openDiffArtifact?: DiffAction | undefined
 }) {
   if (!view.root || (view.version !== undefined && view.version !== 1 && view.version !== 2)) {
     return view.fallback ? <p className={css.text}>{view.fallback}</p> : null
   }
-  return <>{renderNode(view.root, view.id || 'root', onEffect, grade)}</>
+  return <>{renderNode(view.root, view.id || 'root', onEffect, grade, openDiff,
+    canOpenArtifact && openDiffArtifact ? openDiffArtifact : undefined, canOpenArtifact)}</>
 }
 
 export function PersistentSurfaceCard({
@@ -256,7 +272,8 @@ export function PersistentSurfaceCard({
           {removing ? '移除中…' : '移除'}
         </button>
       </header>
-      <PresentationView view={item.view} onEffect={onEffect} grade={grade} />
+      <PresentationView view={item.view} onEffect={onEffect} grade={grade}
+        openDiff={(title, text) => chatStore.openTextInDrawer(title, text, '', '变更预览')} />
     </article>
   )
 }

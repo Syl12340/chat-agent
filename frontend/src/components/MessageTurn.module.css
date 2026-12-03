@@ -3,7 +3,7 @@
   flex-direction: column;
   gap: 8px;
   min-width: 0;
-  margin-bottom: 24px;
+  margin: 0;
 }
 
 .userTurn {
@@ -20,8 +20,8 @@
   border-radius: 20px;
   background: var(--surface-user-pill);
   color: var(--ink-primary);
-  font-size: 15px;
-  line-height: 1.6;
+  font-size: var(--transcript-text);
+  line-height: var(--line-height-reading);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -51,7 +51,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--transcript-meta);
   color: var(--ink-secondary);
 }
 
@@ -91,7 +91,7 @@
 }
 
 .statusLine {
-  font-size: 12px;
+  font-size: var(--transcript-meta);
   color: var(--ink-secondary);
 }
 
@@ -135,8 +135,6 @@
   align-items: center;
   gap: 4px;
   min-height: 30px;
-  opacity: 0;
-  transition: opacity 150ms var(--ease-standard);
 }
 
 .turn:hover .actions,
@@ -149,14 +147,16 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-height: 28px;
-  padding: 0 10px;
+  min-height: 32px;
+  padding: 0 8px;
   border: 0;
   border-radius: var(--radius-pill);
   background: transparent;
   color: var(--ink-secondary);
-  font-size: 12px;
+  font-size: var(--transcript-meta);
 }
+
+.actions > :first-child { margin-inline-start: -8px; }
 
 .actionBtn:hover:not(:disabled) {
   background: var(--surface-elevated);

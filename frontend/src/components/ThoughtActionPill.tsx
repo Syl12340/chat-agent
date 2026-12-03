@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
-import type { ApprovalRequest, ToolEvent } from '../types/events.ts'
-import { ApprovalCard, type ApprovalResolution } from './ApprovalCard.tsx'
+import type { ApprovalRequest, PresentationView, ToolEvent } from '../types/events.ts'
+import { ApprovalCard, ApprovalReceipt, type ApprovalResolution } from './ApprovalCard.tsx'
 import {
   describeToolEvent,
   extractApprovalRequest,
@@ -35,6 +35,15 @@ export interface ApprovalBinding {
   onApproveOnce: (request: ApprovalRequest) => void | Promise<void>
   onAllowSession?: (request: ApprovalRequest) => void | Promise<void>
   onDeny?: (request: ApprovalRequest) => void
+}
+
+function approvalReceipt(tool: ToolEvent) {
+  const view = tool.view?.presentation as PresentationView | undefined
+  const stored = view?.id === 'approval_receipt' ? view.root : undefined
+  const id = stored?.id || tool.decision?.approval_id
+  if (!id) return null
+  const denied = stored?.tone === 'warning' || tool.decision?.outcome === 'user_denied'
+  return { id, resolution: denied ? 'denied' as const : 'approved_once' as const }
 }
 
 export interface ThoughtActionPillProps {
@@ -168,6 +177,7 @@ function ToolTimelineStep({
   const operationId = extractOperationId(tool)
   const approvalRequest = extractApprovalRequest(tool)
   const approvalBinding = approvalRequest && getApprovalBinding ? getApprovalBinding(tool, approvalRequest) : undefined
+  const receipt = approvalRequest ? null : approvalReceipt(tool)
   const isLongOutput = desc.detail.length > 600 || desc.detail.split('\n').length > 14
 
   let imageJobStatus: string | null = null
@@ -355,6 +365,7 @@ function ToolTimelineStep({
           {...(approvalBinding.onDeny ? { onDeny: approvalBinding.onDeny } : {})}
         />
       )}
+      {receipt && <ApprovalReceipt tool={tool.name} {...receipt} />}
     </div>
   )
 }
@@ -394,7 +405,13 @@ export function ThoughtActionPill({
       const binding = getApprovalBinding?.(step.tool!, req)
       return binding ? { tool: step.tool!, req, binding } : null
     })
-    .filter((entry): entry is NonNullable<typeof entry> => entry !== null && entry.binding.resolution === 'pending')
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+  const settledApprovals = steps.flatMap(step => {
+    const tool = step.tool
+    if (!tool || extractApprovalRequest(tool)) return []
+    const receipt = approvalReceipt(tool)
+    return receipt ? [{ tool, receipt }] : []
+  })
 
   const toggle = () => {
     const next = !expanded
@@ -442,6 +459,9 @@ export function ThoughtActionPill({
           {...(binding.onAllowSession ? { onAllowSession: binding.onAllowSession } : {})}
           {...(binding.onDeny ? { onDeny: binding.onDeny } : {})}
         />
+      ))}
+      {!expanded && settledApprovals.map(({ tool, receipt }) => (
+        <ApprovalReceipt key={tool.id} tool={tool.name} {...receipt} />
       ))}
 
       {expanded && (

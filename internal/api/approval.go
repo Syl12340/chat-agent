@@ -21,15 +21,20 @@ import (
 // answers. The binding to arguments is this project's addition.
 func (s *Server) approveCall(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Session string `json:"session"`
-		Tool    string `json:"tool"`
-		Digest  string `json:"digest"`
-		ID      string `json:"id,omitempty"`
+		Session  string `json:"session"`
+		Tool     string `json:"tool"`
+		Digest   string `json:"digest"`
+		ID       string `json:"id,omitempty"`
+		Decision string `json:"decision,omitempty"`
 	}
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	d.DisallowUnknownFields()
 	if err := d.Decode(&body); err != nil || !validID(body.Session) || !validToolName(body.Tool) || !validApprovalDigest(body.Digest) || (body.ID != "" && !validID(body.ID)) {
 		fail(w, 400, "请求格式不正确")
+		return
+	}
+	if body.Decision != "" && body.Decision != "deny" || body.Decision == "deny" && body.ID == "" {
+		fail(w, 400, "审批决定无效")
 		return
 	}
 	sess, err := s.session(body.Session)
@@ -38,11 +43,16 @@ func (s *Server) approveCall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.ID != "" {
-		if err := s.approvals.ApprovePending(body.ID, body.Session, sess.RoleID(), body.Tool, body.Digest); err != nil {
+		approved := body.Decision != "deny"
+		if err := s.approvals.ResolvePending(body.ID, body.Session, sess.RoleID(), body.Tool, body.Digest, approved); err != nil {
 			fail(w, 409, "此调用已结束或不在当前会话，请查看执行状态")
 			return
 		}
-		writeJSON(w, 200, map[string]string{"id": body.ID, "status": "approved"})
+		status := "approved"
+		if !approved {
+			status = "denied"
+		}
+		writeJSON(w, 200, map[string]string{"id": body.ID, "status": status})
 		return
 	}
 	ticket, err := s.approvals.Issue(body.Session, sess.RoleID(), body.Tool, body.Digest)

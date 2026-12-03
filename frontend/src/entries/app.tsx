@@ -1,7 +1,7 @@
 import { CommandPalette, type LibraryMatch } from '../components/CommandPalette.tsx'
 import { ModelThinking } from '../model-thinking/ModelThinking.tsx'
 import { ContextPanel } from '../components/ContextPanel.tsx'
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import '../styles/tokens.css'
 import '../styles/base.css'
@@ -544,7 +544,8 @@ function ChatApp() {
         ) : (
           <div className={appCss.turnsList} role="log" aria-label="对话记录">
             {snap.turns.map((turn, idx) => (
-              <Fragment key={turn.key}>
+              <div key={turn.key} className={appCss.turnBlock}
+                data-buffered={idx < snap.turns.length - 24 && !turn.isStreaming ? 'true' : undefined}>
               {turn.messageIds?.map(id => <span key={id} id={`chat-message-${id}`} className={appCss.historyAnchor} tabIndex={-1} />)}
               <MessageTurn
                 key={turn.key}
@@ -576,10 +577,16 @@ function ChatApp() {
                 surface.view.turn_id && turn.key === `${snap.currentSessionId}:turn:${surface.view.turn_id}`).map(surface => (
                 <section key={surface.id} className={appCss.turnSurface} aria-label={surface.view.title || '回复互动卡片'}>
                   {surface.view.surface !== 'strip' && surface.view.title && <strong>{surface.view.title}</strong>}
-                  <PresentationView view={surface.view} onEffect={handleSurfaceEffect} />
+                  <PresentationView view={surface.view} onEffect={handleSurfaceEffect}
+                    openDiff={(title, text) => chatStore.openTextInDrawer(title, text, '', '变更预览')}
+                    canOpenArtifact={ref => Boolean(turn.artifacts?.some(artifact => artifact.ref === ref && artifact.download))}
+                    openDiffArtifact={(title, _text, ref) => {
+                      const artifact = turn.artifacts?.find(item => item.ref === (ref || title) && item.download)
+                      if (artifact) void chatStore.openArtifact(artifact)
+                    }} />
                 </section>
               ))}
-              </Fragment>
+              </div>
             ))}
           </div>
         )}

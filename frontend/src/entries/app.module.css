@@ -65,8 +65,24 @@
 }
 
 .turnsList {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  gap: 22px;
+  min-width: 0;
+}
+
+.turnBlock {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.turnBlock[data-buffered='true'] {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 160px;
+}
+
+.turnBlock:focus-within {
+  content-visibility: visible;
 }
 
 .noticeBar {
@@ -144,4 +160,5 @@
   padding: 0 0 12px;
 }
 .turnSurface > strong { font-size: 14px; }
-.historyAnchor { display: block; height: 0; }
+.historyAnchor { position: absolute; height: 0; }
+.turnBlock { position: relative; }

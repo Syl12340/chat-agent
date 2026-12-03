@@ -28,7 +28,8 @@ var (
 	ErrApprovalUnavailable = errors.New("宿主没有配置授权存储")
 	// ErrApprovalUnknown means no refused call matches this confirmation. A model
 	// cannot mint an authorization: there must first be a real, refused call.
-	ErrApprovalUnknown = errors.New("没有与该调用匹配的待批准请求，可能已经过期或已经使用")
+	ErrApprovalUnknown  = errors.New("没有与该调用匹配的待批准请求，可能已经过期或已经使用")
+	ErrApprovalRejected = errors.New("用户拒绝了这次操作")
 )
 
 // ApprovalRequest describes one specific call waiting for a human.
@@ -75,6 +76,7 @@ type pendingApproval struct {
 	key      string
 	done     chan struct{}
 	approved bool
+	resolved bool
 }
 
 // ApprovalStore keeps single-use authorizations in memory. Tickets never
@@ -120,11 +122,18 @@ func (s *ApprovalStore) wait(ctx context.Context, execution ToolExecution, reque
 	case <-ctx.Done():
 		return "", ctx.Err()
 	case <-pending.done:
+		if !pending.approved {
+			return id, ErrApprovalRejected
+		}
 		return id, ctx.Err()
 	}
 }
 
 func (s *ApprovalStore) ApprovePending(id, sessionID, roleID, tool, digest string) error {
+	return s.ResolvePending(id, sessionID, roleID, tool, digest, true)
+}
+
+func (s *ApprovalStore) ResolvePending(id, sessionID, roleID, tool, digest string, approved bool) error {
 	if s == nil {
 		return ErrApprovalUnavailable
 	}
@@ -134,10 +143,15 @@ func (s *ApprovalStore) ApprovePending(id, sessionID, roleID, tool, digest strin
 	if pending == nil || pending.key != approvalKey(sessionID, roleID, tool, digest) {
 		return ErrApprovalUnknown
 	}
-	if !pending.approved {
-		pending.approved = true
-		close(pending.done)
+	if pending.resolved {
+		if pending.approved != approved {
+			return ErrApprovalUnknown
+		}
+		return nil
 	}
+	pending.resolved = true
+	pending.approved = approved
+	close(pending.done)
 	return nil
 }
 

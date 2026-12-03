@@ -25,6 +25,7 @@ export interface ApprovalRequest {
 }
 
 export interface DecisionRecord {
+  approval_id?: string
   required?: boolean
   risk?: string
   outcome: 'skipped' | 'allowed' | 'refused' | 'unavailable' | string
