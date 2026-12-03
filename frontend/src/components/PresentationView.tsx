@@ -7,6 +7,44 @@ import type {
   PresentationView as PresentationViewModel,
 } from '../types/events.ts'
 import css from './PresentationView.module.css'
+import { EmbeddedInteractive } from './MarkdownView.tsx'
+import { chatStore } from '../store/chatStore.ts'
+
+type Grade = { componentID: string; submit: (choice: string) => Promise<string> }
+
+function calculate(formula: string | undefined, values: number[]): number {
+  const [a = 0, b = 0, c = 0] = values
+  if (formula === 'compound_growth') return a * Math.pow(1 + b / 100, c)
+  if (formula === 'quota_matrix') return a * b - c
+  return a * b
+}
+
+function Calculator({ node }: { node: PresentationNode }) {
+  const sliders = node.sliders || []
+  const [values, setValues] = useState(() => sliders.map(item => item.default))
+  const result = calculate(node.formula, values)
+  const first = sliders[0]
+  const series = first ? Array.from({ length: 17 }, (_, index) =>
+    calculate(node.formula, [first.min + (first.max - first.min) * index / 16, ...values.slice(1)])) : []
+  const min = Math.min(...series)
+  const max = Math.max(...series)
+  const points = series.map((value, index) => `${index * 15},${52 - (value - min) / (max - min || 1) * 46}`).join(' ')
+  return <div className={css.calculator}>
+    {node.label && <strong>{node.label}</strong>}
+    {sliders.map((slider, index) => <label key={index} className={css.slider}>
+      <span>{slider.label}</span><span>{values[index]} {slider.unit}</span>
+      <input type="range" min={slider.min} max={slider.max} step={slider.step} value={values[index]}
+        onChange={event => {
+          const value = event.currentTarget.valueAsNumber
+          setValues(current => current.map((item, i) => i === index ? value : item))
+        }} />
+    </label>)}
+    <output className={css.metricValue} aria-label="试算结果">{result.toLocaleString('zh-CN', { maximumFractionDigits: 2 })} {node.unit}</output>
+    {points && <svg role="img" aria-label={`${first?.label}变化时的结果趋势`} viewBox="0 0 240 58">
+      <polyline fill="none" stroke="currentColor" strokeWidth="2" points={points} />
+    </svg>}
+  </div>
+}
 
 const SURFACE_LABELS: Record<string, string> = {
   panel: '面板',
@@ -27,20 +65,39 @@ function renderNode(
   node: PresentationNode | undefined,
   keyPrefix: string,
   onEffect: (effect: PresentationEffect) => void,
+  grade?: Grade,
 ): React.ReactNode {
   if (!node) return null
 
   switch (node.type) {
+    case 'chart':
+    case 'diagram':
+    case 'quiz':
+    case 'form_compact':
+      return <EmbeddedInteractive key={keyPrefix} component={node.component} onFillDraft={text => onEffect({ type: 'insert_draft', text })} grade={grade} />
+    case 'calc_interactive':
+      return <Calculator key={keyPrefix} node={node} />
+    case 'artifact_diff':
+      return <details key={keyPrefix} className={css.diff}>
+        <summary>{node.label}</summary>
+        <pre>{node.text}</pre>
+      </details>
+    case 'steps':
+      return <ol key={keyPrefix} className={css.steps}>{node.children?.map((child, index) =>
+        <li key={child.id || index}>{renderNode(child, `${keyPrefix}:${index}`, onEffect, grade)}</li>)}</ol>
+    case 'compare_cards':
+      return <div key={keyPrefix} className={css.comparison}>{node.children?.map((child, index) =>
+        <section key={child.id || index}>{renderNode(child, `${keyPrefix}:${index}`, onEffect, grade)}</section>)}</div>
     case 'stack':
       return (
         <div key={keyPrefix} className={css.stack}>
-          {(node.children || []).map((child, idx) => renderNode(child, `${keyPrefix}:${idx}`, onEffect))}
+          {(node.children || []).map((child, idx) => renderNode(child, `${keyPrefix}:${idx}`, onEffect, grade))}
         </div>
       )
     case 'row':
       return (
         <div key={keyPrefix} className={css.row}>
-          {(node.children || []).map((child, idx) => renderNode(child, `${keyPrefix}:${idx}`, onEffect))}
+          {(node.children || []).map((child, idx) => renderNode(child, `${keyPrefix}:${idx}`, onEffect, grade))}
         </div>
       )
     case 'text':
@@ -111,8 +168,10 @@ function renderNode(
         </div>
       )
     case 'actions':
+    case 'choice_cards':
+    case 'follow_up_strip':
       return (
-        <div key={keyPrefix} className={css.actions}>
+        <div key={keyPrefix} className={clsx(css.actions, node.type === 'choice_cards' && css.choices)}>
           {(node.actions || []).map(action => (
             <button
               key={action.id}
@@ -137,14 +196,16 @@ function renderNode(
 export function PresentationView({
   view,
   onEffect,
+  grade,
 }: {
   view: PresentationViewModel
   onEffect: (effect: PresentationEffect) => void
+  grade?: Grade | undefined
 }) {
-  if (!view.root) {
+  if (!view.root || (view.version !== undefined && view.version !== 1 && view.version !== 2)) {
     return view.fallback ? <p className={css.text}>{view.fallback}</p> : null
   }
-  return <>{renderNode(view.root, view.id || 'root', onEffect)}</>
+  return <>{renderNode(view.root, view.id || 'root', onEffect, grade)}</>
 }
 
 export function PersistentSurfaceCard({
@@ -157,6 +218,17 @@ export function PersistentSurfaceCard({
   onEffect: (effect: PresentationEffect) => void
 }) {
   const [removing, setRemoving] = useState(false)
+  const sessionId = chatStore.getSnapshot().currentSessionId
+  const grade: Grade | undefined = sessionId && item.view.review ? {
+    componentID: item.view.review.component_id,
+    submit: async choice => {
+      const route = `/api/sessions/${encodeURIComponent(sessionId)}/surfaces/${encodeURIComponent(item.id)}/review`
+      const result = await chatStore.client.json<{ correct: boolean }>(route, {
+        method: 'POST', body: JSON.stringify({ revision: item.revision, option: choice }),
+      })
+      return result.correct ? '回答正确' : '这题答错了，已加入次日复习。'
+    },
+  } : undefined
   const title = item.view.title || SURFACE_LABELS[item.view.surface || ''] || '固定视图'
 
   const handleRemove = async () => {
@@ -184,7 +256,7 @@ export function PersistentSurfaceCard({
           {removing ? '移除中…' : '移除'}
         </button>
       </header>
-      <PresentationView view={item.view} onEffect={onEffect} />
+      <PresentationView view={item.view} onEffect={onEffect} grade={grade} />
     </article>
   )
 }

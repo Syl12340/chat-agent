@@ -1,17 +1,19 @@
 .overlay {
   position: fixed;
   inset: 0;
-  z-index: 40;
-  display: grid;
-  place-items: center;
-  padding: 20px;
+  z-index: var(--z-modal);
+  display: flex;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: max(12px, var(--ca-safe-top)) max(12px, var(--ca-safe-right))
+    max(12px, var(--ca-safe-bottom)) max(12px, var(--ca-safe-left));
   background: var(--surface-canvas);
 }
 
 .backdrop {
   position: fixed;
   inset: 0;
-  z-index: 40;
+  z-index: var(--z-modal);
   display: grid;
   place-items: center;
   padding: 16px;
@@ -20,13 +22,25 @@
 
 .card {
   width: min(440px, 100%);
-  padding: 28px 24px;
+  min-width: 0;
+  flex: 0 0 auto;
+  margin: auto;
+  padding: clamp(14px, 4vw, 24px);
   border-radius: var(--radius-card);
   border: 1px solid var(--border-subtle);
   background: var(--surface-card);
   box-shadow: var(--shadow-elevated);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
+}
+
+.card > .row {
+  flex-wrap: nowrap;
+}
+
+.card > .row > img {
+  flex: none;
 }
 
 .modal {
@@ -93,6 +107,8 @@
 
 .section {
   display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   padding-bottom: 14px;
   border-bottom: 1px solid var(--border-subtle);
@@ -117,6 +133,8 @@
 
 .field {
   display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
   gap: 5px;
   font-size: 13px;
 }
@@ -193,6 +211,7 @@
 }
 
 .codeBox {
+  min-width: 0;
   padding: 8px 10px;
   border-radius: var(--radius-sm);
   background: var(--surface-elevated);
@@ -242,7 +261,7 @@
 .lightbox {
   position: fixed;
   inset: 0;
-  z-index: 50;
+  z-index: var(--z-preview);
   display: grid;
   place-items: center;
   padding: 20px;
@@ -274,17 +293,71 @@
 .settingsNav button { border: 0; border-radius: 10px; background: transparent; color: var(--ink-secondary); text-align: left; padding: 12px; font: inherit; }
 .settingsNav button:hover { background: var(--surface-hover); }
 .settingsNav button[aria-current] { background: var(--accent-soft); color: var(--ink-primary); }
-.settingsDetail { align-content: start; overscroll-behavior: contain; }
+.settingsDetail { min-width: 0; grid-template-columns: minmax(0, 1fr); align-content: start; overscroll-behavior: contain; }
 .settingsDetail [hidden] { display: none; }
 .settingsBack { display: none; }
+.sectionBack {
+  justify-self: start;
+  min-height: 44px;
+  border: 0;
+  background: transparent;
+  color: var(--accent-primary);
+}
+.settingsPages {
+  display: grid;
+  gap: 4px;
+}
+.settingsPages button {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  text-align: start;
+}
+.settingsPages button:hover { background: var(--surface-hover); }
+.settingsPages button[aria-pressed="true"] { background: var(--accent-soft); }
+.libraryBody { display: grid; gap: 12px; min-width: 0; margin-block-start: 12px; }
+.searchResult {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: var(--radius-md);
+  text-align: start;
+  overflow-wrap: anywhere;
+  background: var(--surface-elevated);
+}
+.searchResult span { color: var(--ink-secondary); font-size: 13px; }
+.coursewareText {
+  margin: 0;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-elevated);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.coursewarePDF {
+  width: 100%;
+  min-height: 320px;
+  height: 58dvh;
+  border: 0;
+  border-radius: var(--radius-md);
+}
 .embeddedPanel { min-width: 0; }
 .embeddedPanel .modalBody { padding: 16px 0 0; overflow: visible; }
 .embeddedPanel .tabs { padding: 0 0 12px; background: transparent; border: 0; }
 @media (max-width: 767px) {
   .settingsModal { width: 100%; height: 100%; max-height: 100%; border-radius: 0; border: 0; }
-  .backdrop:has(.settingsModal) { padding: 0; }
-  .settingsLayout { display: block; overflow-y: auto; }
-  .settingsNav { height: 100%; box-sizing: border-box; }
+  .backdrop:has(.settingsModal) {
+    height: var(--ca-viewport-height, 100dvh);
+    padding: var(--ca-safe-top) var(--ca-safe-right) var(--ca-safe-bottom) var(--ca-safe-left);
+  }
+  .settingsLayout { display: block; overflow: hidden; }
+  .settingsNav, .settingsDetail { height: 100%; }
   .settingsNav button { min-height: 48px; }
   .settingsDetail { display: none; }
   .settingsDetailOpen .settingsNav { display: none; }

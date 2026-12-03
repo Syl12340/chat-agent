@@ -210,13 +210,13 @@ export class SSEClient {
 
     if (response.status === 401 && !deviceRetried && this.opts.onRenewToken) {
       try {
-        await this.opts.onRenewToken()
+        if (token === this.opts.getToken()) await this.opts.onRenewToken()
       } catch (renewError) {
         checkRequestAbort(init.signal)
         const apiErr = renewError instanceof ApiError
           ? renewError
           : new ApiError((renewError as Error)?.message || '会话已过期', 401)
-        this.opts.onUnauthorized?.(apiErr)
+        if (token === this.opts.getToken()) this.opts.onUnauthorized?.(apiErr)
         throw apiErr
       }
       checkRequestAbort(init.signal)
@@ -226,7 +226,7 @@ export class SSEClient {
     if (!response.ok) {
       const payload = (await response.json().catch(() => ({}))) as { error?: string; code?: string }
       const err = new ApiError(payload.error || `请求失败（${response.status}）`, response.status, payload.code)
-      if (response.status === 401) {
+      if (response.status === 401 && token === this.opts.getToken()) {
         this.opts.onUnauthorized?.(err)
       }
       throw err

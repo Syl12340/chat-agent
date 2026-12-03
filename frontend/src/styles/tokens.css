@@ -5,12 +5,15 @@
   --surface-canvas: light-dark(#ffffff, #131314);
   --surface-sidebar: light-dark(#f8f9fa, #1e1f20);
   --surface-elevated: light-dark(#f0f4f9, #282a2c);
+  --surface-popover: light-dark(#ffffff, #2c2f33);
+  --surface-hover: light-dark(rgba(17, 19, 24, 0.055), rgba(227, 227, 227, 0.08));
   --surface-user-pill: light-dark(#f0f4f9, #282a2c);
   --surface-card: light-dark(#f8fafd, #1e1f20);
 
   /* 文本与边框（深浅色正文均满足 WCAG >= 4.5:1） */
   --ink-primary: light-dark(#1f1f1f, #e3e3e3);
   --ink-secondary: light-dark(#5f6368, #9aa0a6);
+  --ink-tertiary: light-dark(#646c7a, #9aa2ae);
   --border-subtle: light-dark(#e3e7ed, #333537);
   --border-strong: light-dark(#c4c7c5, #4a4d50);
 
@@ -31,8 +34,19 @@
   --radius-card: 16px;
   --radius-pill: 999px;
   --radius-sm: 8px;
-  --radius-md: 12px;
+  --radius-md: 14px;
   --canvas-max-width: 740px;
+  --sidebar-expanded: 260px;
+  --sidebar-rail: 68px;
+  --topbar-height: 52px;
+  --drawer-default: 460px;
+  --line-height-reading: 1.7;
+  --dur-fast: 150ms;
+  --dur-medium: 220ms;
+  --z-sidebar: 20;
+  --z-drawer: 30;
+  --z-modal: 70;
+  --z-preview: 80;
 
   /* 阴影与遮罩 */
   --shadow-composer: light-dark(
@@ -71,4 +85,11 @@
   --scrim: var(--scrim-backdrop);
   --shadow: var(--shadow-elevated);
   --font-ui: var(--font-sans);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 1ms;
+    --dur-medium: 1ms;
+  }
 }

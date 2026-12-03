@@ -4,17 +4,29 @@ import { chatStore, useChatStore } from '../store/chatStore.ts'
 import css from './Modals.module.css'
 import { ConfirmActionItem } from './ConfirmActionItem.tsx'
 import { useModalFocus } from '../hooks/useModalFocus.ts'
-import { AgentPanelsModal, type AgentPanelTab } from './AgentPanelsModal.tsx'
+import { RoleDetailDrilldown } from './sections/RoleDetailDrilldown.tsx'
+import { RoleProposalsSection } from './sections/RoleProposalsSection.tsx'
+import { MemorySection } from './sections/MemorySection.tsx'
+import { LifeSection } from './sections/LifeSection.tsx'
+import { CompanionSection } from './sections/CompanionSection.tsx'
+import { TopicsSection } from './sections/TopicsSection.tsx'
+import { SandboxDevicesSection } from './sections/SandboxDevicesSection.tsx'
+import { ModelUsageSection } from './sections/ModelUsageSection.tsx'
+import { registerDeviceIdentity, resolveDeviceIdentity, verifyDeviceIdentity, type DeviceRecord } from '../store/deviceAuth.ts'
 
 const GROUPS = [
   ['general', '通用与外观'], ['roles', '角色与人设'], ['memory', '长期记忆'],
   ['sandbox', '执行与沙箱'], ['channels', 'IM 频道与仿生'], ['models', '模型与用量'],
 ] as const
 type SettingsGroup = typeof GROUPS[number][0]
-const GROUP_TABS: Partial<Record<SettingsGroup, AgentPanelTab[]>> = {
-  roles: ['role', 'proposals'], memory: ['memory', 'life'],
-  sandbox: ['local-agent'], channels: ['companion', 'topics', 'care'],
-}
+const PAGES = {
+  roles: [['role', '编辑角色文档'], ['proposals', '审核设定提案'], ['life', '生活事件']],
+  memory: [['memory', '查看与编辑记忆'], ['topics', '共同话题']],
+  sandbox: [['devices', '执行设备与本机作业']],
+  channels: [['companion', '陪伴偏好']],
+  models: [['usage', '对话模型用量']],
+} as const
+type SettingsPage = (typeof PAGES)[keyof typeof PAGES][number][0]
 
 export type ThemePreference = 'auto' | 'light' | 'dark'
 const THEME_STORAGE_KEY = 'chat-theme-mode'
@@ -38,14 +50,6 @@ export function applyThemePreference(mode: ThemePreference): void {
   } catch {
     // Ignore storage errors
   }
-}
-
-interface DeviceRecord {
-  id: string
-  name: string
-  status: string
-  admin?: boolean
-  created_at?: string
 }
 
 interface ModelConfigRecord {
@@ -81,19 +85,47 @@ const GATEWAY_LABELS: Record<string, string> = {
   astrbot: 'AstrBot',
 }
 
-export function SettingsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function SettingsModal({ open, onClose, memoryTarget }: {
+  open: boolean; onClose: () => void; memoryTarget?: { id: string; role_id: string } | undefined
+}) {
   const [closeWarning, setCloseWarning] = useState(false)
   const requestClose = () => {
     if (modalRef.current?.querySelector('[data-unsaved="true"]')) { setCloseWarning(true); return }
     onClose()
   }
-  const modalRef = useModalFocus(open, requestClose)
+  const modalRef = useModalFocus(open, () => {
+    if (page) { backFromPage(); return }
+    if (detailOpen && matchMedia('(max-width: 767px)').matches) { setDetailOpen(false); focusGroup(); return }
+    requestClose()
+  })
   const [group, setGroup] = useState<SettingsGroup>('general')
   const [detailOpen, setDetailOpen] = useState(false)
-  const [visited, setVisited] = useState<SettingsGroup[]>([])
+  const [page, setPage] = useState<SettingsPage | null>(null)
+  const [roleDrafts, setRoleDrafts] = useState<Record<string, string>>({})
   const snap = useChatStore()
+  const roleId = snap.roleID || 'companion'
+  useEffect(() => {
+    if (!open || !memoryTarget) return
+    setGroup('memory')
+    setDetailOpen(true)
+    setPage('memory')
+  }, [open, memoryTarget])
+  const focusDetail = () => requestAnimationFrame(() => {
+    const detail = modalRef.current?.querySelector<HTMLElement>('[data-settings-detail]')
+    if (!detail) return
+    detail.scrollTop = 0
+    detail.focus()
+  })
+  const focusGroup = () => requestAnimationFrame(() => modalRef.current?.querySelector<HTMLElement>('[aria-current="page"]')?.focus())
+  const backFromPage = () => {
+    const target = page
+    setPage(null)
+    requestAnimationFrame(() => modalRef.current?.querySelector<HTMLElement>(`[data-settings-page="${target}"]`)?.focus())
+  }
   const [theme, setTheme] = useState<ThemePreference>(() => readThemePreference())
   const [devices, setDevices] = useState<DeviceRecord[]>([])
+  const [deviceError, setDeviceError] = useState('')
+  const [deviceBusy, setDeviceBusy] = useState(false)
   const [models, setModels] = useState<ModelConfigRecord[]>([])
   const [channels, setChannels] = useState<ChannelsPayload | null>(null)
   const [linkCode, setLinkCode] = useState('')
@@ -113,13 +145,21 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   const refreshData = async () => {
     try {
       const [devList, modelList, channelData] = await Promise.all([
-        chatStore.client.json<DeviceRecord[]>('/api/devices').catch(() => []),
+        snap.config?.device_admin
+          ? chatStore.client.json<{ devices: DeviceRecord[] }>('/api/devices').then(payload => {
+            setDeviceError('')
+            return payload.devices
+          }).catch((error: Error) => {
+            setDeviceError(error.message || '暂时无法读取信任设备')
+            return null
+          })
+          : Promise.resolve(null),
         chatStore.client.json<ModelConfigRecord[]>('/api/models').catch(() => []),
         snap.config?.device_admin
           ? chatStore.client.json<ChannelsPayload>('/api/channels').catch(() => null)
           : Promise.resolve(null),
       ])
-      setDevices(Array.isArray(devList) ? devList : [])
+      if (Array.isArray(devList)) setDevices(devList)
       setModels(Array.isArray(modelList) ? modelList : [])
       setChannels(channelData)
     } catch {
@@ -135,15 +175,44 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
 
   if (!open) return null
 
-  const updateDeviceStatus = async (id: string, status: string) => {
+  const updateDeviceStatus = async (device: DeviceRecord, status: 'approved' | 'revoked') => {
+    setDeviceBusy(true)
+    setStatusMsg('')
     try {
-      await chatStore.client.json(`/api/devices/${encodeURIComponent(id)}`, {
+      await chatStore.client.json(`/api/devices/${encodeURIComponent(device.id)}`, {
         method: 'PATCH',
-        body: JSON.stringify({ status }),
+        body: JSON.stringify({ status, revision: device.revision }),
       })
+      setStatusMsg(status === 'approved' ? '设备已获信任。' : '设备信任已撤销。')
       await refreshData()
     } catch (err) {
       setStatusMsg((err as Error).message || '更新设备状态失败')
+      await refreshData()
+    } finally {
+      setDeviceBusy(false)
+    }
+  }
+
+  const trustCurrentDevice = async () => {
+    setDeviceBusy(true)
+    setStatusMsg('')
+    try {
+      const identity = await resolveDeviceIdentity()
+      const record = await registerDeviceIdentity(identity)
+      if (record.status === 'revoked') throw new Error('此设备的信任已撤销。请先在信任设备列表中恢复授权。')
+      if (record.status === 'pending') {
+        await chatStore.client.json(`/api/devices/${encodeURIComponent(record.id)}`, {
+          method: 'PATCH', body: JSON.stringify({ status: 'approved', revision: record.revision }),
+        })
+      }
+      const token = await verifyDeviceIdentity(identity)
+      await chatStore.connect(token, 'device')
+      await refreshData()
+      setStatusMsg('此设备已切换到签名登录，下次打开会自动验证。')
+    } catch (error) {
+      setStatusMsg((error as Error).message || '信任此设备失败')
+    } finally {
+      setDeviceBusy(false)
     }
   }
 
@@ -228,7 +297,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
 
   return (
     <div ref={modalRef} tabIndex={-1} className={css.backdrop} role="dialog" aria-modal="true" aria-labelledby="spa-settings-title" onClick={e => { if (e.target === e.currentTarget) requestClose() }}>
-      <div className={clsx(css.modal, css.settingsModal)}>
+      <div className={clsx(css.modal, css.settingsModal)} data-unsaved={Object.keys(roleDrafts).length ? 'true' : undefined}>
         <header className={css.modalHeader}>
           <h2 id="spa-settings-title">设置</h2>
           <button type="button" className={css.closeBtn} aria-label="关闭设置" onClick={requestClose}>×</button>
@@ -237,20 +306,36 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
         {closeWarning && <div className={css.closeWarning} role="alert">
           <span>有尚未保存的修改。</span>
           <button type="button" className={css.btn} onClick={() => { setCloseWarning(false); modalRef.current?.querySelector<HTMLElement>('[data-settings-detail]')?.focus() }}>继续编辑</button>
-          <ConfirmActionItem className={clsx(css.btn)} onConfirm={() => { setCloseWarning(false); setForm({id:"",label:"",base_url:"",model:"",api_key:"",vision:false,thinking:false}); onClose() }}>放弃修改并关闭</ConfirmActionItem>
+          <ConfirmActionItem className={clsx(css.btn)} onConfirm={() => { setCloseWarning(false); setRoleDrafts({}); setForm({id:"",label:"",base_url:"",model:"",api_key:"",vision:false,thinking:false}); onClose() }}>放弃修改并关闭</ConfirmActionItem>
         </div>}
         <div className={clsx(css.settingsLayout, detailOpen && css.settingsDetailOpen)}>
           <nav className={css.settingsNav} aria-label="设置分组">
             {GROUPS.map(([id, label]) => <button key={id} type="button"
               aria-current={group === id ? 'page' : undefined}
-              onClick={() => { setGroup(id); setVisited(items => items.includes(id) ? items : [...items, id]); setDetailOpen(true); setStatusMsg(''); requestAnimationFrame(() => modalRef.current?.querySelector<HTMLElement>('[data-settings-detail]')?.focus()) }}>{label}</button>)}
+              onClick={() => { setGroup(id); setPage(null); setDetailOpen(true); setStatusMsg(''); focusDetail() }}>{label}</button>)}
           </nav>
         <div data-settings-detail tabIndex={-1} className={clsx(css.modalBody, css.settingsDetail)}>
-          <button type="button" className={css.settingsBack} onClick={() => { setDetailOpen(false); requestAnimationFrame(() => modalRef.current?.querySelector<HTMLElement>('[aria-current="page"]')?.focus()) }}>← 设置</button>
-          {visited.filter(id => GROUP_TABS[id]).map(id => <div key={id} hidden={group !== id}>
-            <AgentPanelsModal open={open} embedded initialTab={GROUP_TABS[id]![0]!}
-              allowedTabs={GROUP_TABS[id]!} onClose={onClose} />
-          </div>)}
+          {page ? <>
+            <button type="button" className={css.sectionBack} onClick={backFromPage}>← {GROUPS.find(([id]) => id === group)?.[1]}</button>
+            <section key={`${roleId}:${page}`} className={css.section} aria-label="设置详情">
+              {page === 'role' && <RoleDetailDrilldown roleId={roleId} roleDrafts={roleDrafts} setRoleDrafts={setRoleDrafts} />}
+              {page === 'proposals' && <RoleProposalsSection roleId={roleId} />}
+              {page === 'life' && <LifeSection roleId={roleId} />}
+              {page === 'memory' && <MemorySection roleId={memoryTarget?.role_id || roleId} focusID={memoryTarget?.id} />}
+              {page === 'topics' && <TopicsSection roleId={roleId} />}
+              {page === 'devices' && <SandboxDevicesSection />}
+              {page === 'companion' && <CompanionSection roleId={roleId} />}
+              {page === 'usage' && <ModelUsageSection />}
+            </section>
+          </> : <>
+          <button type="button" className={css.settingsBack} onClick={() => { setDetailOpen(false); focusGroup() }}>← 设置</button>
+          {group in PAGES && <div className={css.settingsPages}>
+            {PAGES[group as keyof typeof PAGES].map(([id, label]) => (
+              <button key={id} type="button" data-settings-page={id} onClick={() => { setPage(id); focusDetail() }}>
+                <span>{label}</span><span aria-hidden="true">›</span>
+              </button>
+            ))}
+          </div>}
           <section hidden={group !== 'general'} className={css.section}>
             <h3>外观主题</h3>
             <div className={css.row} role="radiogroup" aria-label="外观主题">
@@ -290,6 +375,8 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
               <dd>{snap.config?.version || '未知'}</dd>
               <dt>当前模式</dt>
               <dd>{snap.config?.demo ? '本地演示' : snap.config?.desktop_local ? '桌面本地 Agent' : '服务端模型 API'}</dd>
+              <dt>登录方式</dt>
+              <dd>{snap.config?.auth_method === 'device' ? '已信任设备 · 签名验证' : '管理员口令'}</dd>
               <dt>默认模型</dt>
               <dd>{snap.config?.model || '未知'}</dd>
               <dt>时区</dt>
@@ -416,27 +503,34 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                 )}
               </section>
 
-              <section hidden={group !== 'sandbox'} className={css.section}>
-                <h3>设备管理</h3>
-                {devices.length === 0 ? (
+              <section hidden={group !== 'general'} className={css.section}>
+                <h3>信任设备</h3>
+                <div className={css.row}>
+                  {snap.config?.auth_method === 'owner' && (
+                    <ConfirmActionItem className={clsx(css.btn, css.btnPrimary)} disabled={deviceBusy} onConfirm={trustCurrentDevice}>信任此设备</ConfirmActionItem>
+                  )}
+                  <button type="button" className={css.btn} disabled={deviceBusy} onClick={() => void refreshData()}>刷新设备</button>
+                </div>
+                {deviceError && <p className={css.error} role="alert">{deviceError}</p>}
+                {!deviceError && devices.length === 0 ? (
                   <p className={css.muted}>暂无已登记设备。</p>
                 ) : (
                   devices.map(dev => (
                     <div key={dev.id} className={css.itemCard}>
                       <div className={css.row}>
                         <strong>{dev.name}</strong>
-                        <span className={css.muted}>{dev.status}</span>
-                        {dev.admin && <span className={css.status}>管理员</span>}
+                        <span className={css.muted}>{dev.status === 'approved' ? '已信任' : dev.status === 'pending' ? '待批准' : '已撤销'}</span>
+                        {snap.config?.device_id === dev.id && <span className={css.status}>此设备</span>}
                       </div>
                       <code className={css.codeBox}>{dev.id}</code>
                       <div className={css.row}>
-                        {dev.status === 'pending' && (
-                          <button type="button" className={clsx(css.btn, css.btnPrimary)} onClick={() => void updateDeviceStatus(dev.id, 'approved')}>
-                            批准
+                        {dev.status !== 'approved' && (
+                          <button type="button" disabled={deviceBusy} className={clsx(css.btn, css.btnPrimary)} onClick={() => void updateDeviceStatus(dev, 'approved')}>
+                            {dev.status === 'pending' ? '批准' : '恢复授权'}
                           </button>
                         )}
                         {dev.status !== 'revoked' && (
-                          <ConfirmActionItem className={clsx(css.btn, css.btnDanger)} onConfirm={() => updateDeviceStatus(dev.id, 'revoked')}>
+                          <ConfirmActionItem className={clsx(css.btn, css.btnDanger)} disabled={deviceBusy} onConfirm={() => updateDeviceStatus(dev, 'revoked')}>
                             吊销
                           </ConfirmActionItem>
                         )}
@@ -499,6 +593,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
           )}
 
           {statusMsg && <p className={css.status}>{statusMsg}</p>}
+          </>}
         </div>
         </div>
       </div>

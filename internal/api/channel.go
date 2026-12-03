@@ -327,7 +327,7 @@ func (o *oneBotIntegration) deliver(record channelstore.OutboxRecord) string {
 				return "unknown"
 			}
 		}
-		if err := o.sendBubble(record, bubble); err != nil {
+		if err := o.sendBubble(record, bubble, i == 0); err != nil {
 			// A rejected first bubble is a real failure; anything later means the
 			// reply is partly delivered, which only "unknown" describes honestly.
 			if sent == 0 && (errors.Is(err, onebot.ErrActionRejected) || errors.Is(err, onebot.ErrInvalidEvent)) {
@@ -343,9 +343,9 @@ func (o *oneBotIntegration) deliver(record channelstore.OutboxRecord) string {
 // sendBubble sends one bubble: its words, then the actions attached to it. An
 // action with nothing to say is skipped rather than guessed at — poking whoever
 // the runtime happened to think of is worse than not poking.
-func (o *oneBotIntegration) sendBubble(record channelstore.OutboxRecord, bubble channelstore.Bubble) error {
+func (o *oneBotIntegration) sendBubble(record channelstore.OutboxRecord, bubble channelstore.Bubble, first bool) error {
 	if text := bubble.Text(); text != "" {
-		if err := o.client.SendText(o.ctx, record.Conversation, record.TargetID, text); err != nil {
+		if err := o.sendWords(record, text, first); err != nil {
 			return err
 		}
 	}
@@ -379,6 +379,18 @@ func (o *oneBotIntegration) sendBubble(record channelstore.OutboxRecord, bubble 
 		}
 	}
 	return nil
+}
+
+func (o *oneBotIntegration) sendWords(record channelstore.OutboxRecord, text string, first bool) error {
+	if group, ok := o.client.(interface {
+		SendGroupReply(context.Context, string, string, string, string) error
+	}); ok && first && record.Conversation == "group" && o.store != nil {
+		inbox, found := o.store.InboxForRequest(record.SessionID, record.RequestID)
+		if found && inbox.Envelope != nil && inbox.Envelope.Conversation.ID == record.TargetID {
+			return group.SendGroupReply(o.ctx, record.TargetID, inbox.Envelope.Message.ID, inbox.Envelope.Sender.ID, text)
+		}
+	}
+	return o.client.SendText(o.ctx, record.Conversation, record.TargetID, text)
 }
 
 // channelReplyCooldown is how long the character stays quiet after speaking in a

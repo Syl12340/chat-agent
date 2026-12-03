@@ -14,6 +14,7 @@ import type { CoursewareExcerptData, WorkspaceFileLink } from './toolMeta.ts'
 import css from './MessageTurn.module.css'
 
 export interface MessageTurnModel {
+  messageIds?: string[]
   key: string
   role: 'user' | 'assistant'
   text: string

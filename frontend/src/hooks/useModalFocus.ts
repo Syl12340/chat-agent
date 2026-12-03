@@ -16,7 +16,7 @@ export function useModalFocus(open: boolean, onClose: () => void) {
     )).filter(element => element.getClientRects().length > 0)
     ;(targets()[0] || root).focus()
     const keydown = (event: KeyboardEvent) => {
-      if (activeDialogs.at(-1) !== root) return
+      if (activeDialogs.at(-1) !== root || document.querySelector('dialog[open]')) return
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopImmediatePropagation()

@@ -248,6 +248,9 @@ export interface PresentationNode {
   rows?: string[][]
   children?: PresentationNode[]
   actions?: PresentationAction[]
+  component?: unknown
+  formula?: string
+  sliders?: Array<{label: string; unit?: string; min: number; max: number; step: number; default: number}>
 }
 
 export interface PresentationView {
@@ -258,6 +261,8 @@ export interface PresentationView {
   revision?: number
   operation_id?: string
   title?: string
+  turn_id?: string
+  review?: { component_id: string }
   root?: PresentationNode
   fallback?: string
 }

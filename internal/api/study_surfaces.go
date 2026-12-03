@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"chat-agent/internal/interactive"
 	"chat-agent/internal/presentation"
 	"chat-agent/internal/probe"
 )
@@ -29,7 +30,8 @@ func (s *Server) studySurfaceTools(scope localTaskScope) []probe.Tool {
 			`"source_start":{"type":"integer","minimum":0},"source_end":{"type":"integer","minimum":1},` +
 			`"title":{"type":"string","maxLength":60},"summary":{"type":"string","maxLength":1000},` +
 			`"progress":{"type":"number","minimum":0,"maximum":1},` +
-			`"next_questions":{"type":"array","maxItems":4,"items":{"type":"string","maxLength":240}}` +
+			`"next_questions":{"type":"array","maxItems":4,"items":{"type":"string","maxLength":240}},` +
+			`"quiz":{"type":"object","description":"Optional chat-ui v1 quiz.single_choice grounded in this source."},"correct_option":{"type":"string","description":"Correct option ID from the quiz."}` +
 			`},"required":["document_id","document_revision","document_sha256","source_start","source_end","title","summary"],"additionalProperties":false}`),
 		Present: func(raw json.RawMessage) (string, string) {
 			var input struct {
@@ -47,17 +49,19 @@ func (s *Server) studySurfaceTools(scope localTaskScope) []probe.Tool {
 
 func (s *Server) saveStudySurface(raw json.RawMessage, scope localTaskScope) (probe.ToolResult, error) {
 	var input struct {
-		SurfaceID        string   `json:"surface_id"`
-		ExpectedRevision int      `json:"expected_revision"`
-		DocumentID       string   `json:"document_id"`
-		DocumentRevision int      `json:"document_revision"`
-		DocumentSHA256   string   `json:"document_sha256"`
-		SourceStart      int      `json:"source_start"`
-		SourceEnd        int      `json:"source_end"`
-		Title            string   `json:"title"`
-		Summary          string   `json:"summary"`
-		Progress         *float64 `json:"progress"`
-		NextQuestions    []string `json:"next_questions"`
+		SurfaceID        string          `json:"surface_id"`
+		ExpectedRevision int             `json:"expected_revision"`
+		DocumentID       string          `json:"document_id"`
+		DocumentRevision int             `json:"document_revision"`
+		DocumentSHA256   string          `json:"document_sha256"`
+		SourceStart      int             `json:"source_start"`
+		SourceEnd        int             `json:"source_end"`
+		Title            string          `json:"title"`
+		Summary          string          `json:"summary"`
+		Progress         *float64        `json:"progress"`
+		NextQuestions    []string        `json:"next_questions"`
+		Quiz             json.RawMessage `json:"quiz"`
+		CorrectOption    string          `json:"correct_option"`
 	}
 	if json.Unmarshal(raw, &input) != nil || input.SourceEnd <= input.SourceStart || input.SourceEnd-input.SourceStart > 12000 || len(input.NextQuestions) > 4 || !utf8.ValidString(input.Title) || !utf8.ValidString(input.Summary) {
 		return probe.ToolResult{}, errors.New("invalid study surface request")
@@ -109,6 +113,16 @@ func (s *Server) saveStudySurface(raw json.RawMessage, scope localTaskScope) (pr
 		children = append(children, presentation.Node{Type: "actions", Actions: actions})
 	}
 	view := presentation.View{Protocol: presentation.Protocol, Version: presentation.Version, Surface: presentation.Panel, ID: id, Title: strings.TrimSpace(input.Title), Root: presentation.Node{Type: "stack", Children: children}, Fallback: strings.TrimSpace(input.Summary)}
+	if len(input.Quiz) > 0 || input.CorrectOption != "" {
+		component, err := interactive.ParseComponent(string(input.Quiz))
+		if err != nil || component.Type != "quiz.single_choice" || !presentation.QuizOption(component, input.CorrectOption) {
+			return probe.ToolResult{}, errors.New("invalid review quiz or answer key")
+		}
+		view.Version = presentation.CompositionVersion
+		view.Root.Children = append(view.Root.Children, presentation.Node{Type: "quiz", Component: input.Quiz})
+		view.Review = &presentation.Review{ComponentID: component.ID, CorrectOption: input.CorrectOption, DocumentID: doc.ID,
+			Revision: doc.Revision, SHA256: doc.SHA256, Start: ref.Start, End: ref.End}
+	}
 	s.mu.Lock()
 	item, err := s.surfaceStore().put(scope.SessionID, scope.RoleID, view, input.ExpectedRevision)
 	s.mu.Unlock()

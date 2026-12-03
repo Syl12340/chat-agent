@@ -558,6 +558,8 @@ func (s *Server) Handler() http.Handler {
 	}
 	mux.HandleFunc("/hooks/", func(w http.ResponseWriter, r *http.Request) { fail(w, http.StatusNotFound, "接口不存在") })
 	mux.HandleFunc("GET /api/status", s.status)
+	mux.HandleFunc("GET /api/library/search", s.librarySearch)
+	mux.HandleFunc("GET /api/models/usage", s.modelUsage)
 	mux.HandleFunc("GET /api/transport", s.transportStatus)
 	mux.HandleFunc("POST /api/approvals", s.approveCall)
 	mux.HandleFunc("GET /api/plugins", s.listPlugins)
@@ -598,6 +600,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/sessions/{id}/surfaces", s.listSurfaces)
 	mux.HandleFunc("POST /api/sessions/{id}/surfaces", s.createSurface)
 	mux.HandleFunc("GET /api/sessions/{id}/surfaces/{surface}", s.getSurface)
+	mux.HandleFunc("POST /api/sessions/{id}/surfaces/{surface}/review", s.gradeStudyReview)
 	mux.HandleFunc("PUT /api/sessions/{id}/surfaces/{surface}", s.replaceSurface)
 	mux.HandleFunc("DELETE /api/sessions/{id}/surfaces/{surface}", s.deleteSurface)
 	mux.HandleFunc("GET /api/sessions/{id}/annotations", s.listAnnotations)
@@ -708,7 +711,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 // version is the service version reported by /api/status.
-const version = "0.7.102"
+const version = "0.7.104"
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	model := s.config.Agent.Model

@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,6 +37,7 @@ type OCIConfig struct {
 	MemoryMiB  int
 	PIDs       int
 	DiskMiB    int
+	CPUMilli   int
 }
 
 type RootlessOCI struct {
@@ -45,9 +47,13 @@ type RootlessOCI struct {
 }
 
 func NewRootlessOCI(config OCIConfig) (*RootlessOCI, error) {
+	if config.CPUMilli == 0 {
+		config.CPUMilli = min(2, runtime.GOMAXPROCS(0)) * 1000
+	}
 	if !imageID.MatchString(config.ImageID) || !filepath.IsAbs(config.SocketRoot) || !filepath.IsAbs(config.GraphRoot) ||
 		config.MemoryMiB < 128 || config.MemoryMiB > 8192 ||
-		config.PIDs < 16 || config.PIDs > 512 || config.DiskMiB < 512 || config.DiskMiB > 16384 {
+		config.PIDs < 16 || config.PIDs > 512 || config.DiskMiB < 512 || config.DiskMiB > 16384 ||
+		config.CPUMilli < 100 || config.CPUMilli > 16000 {
 		return nil, fmt.Errorf("%w: invalid OCI image or resource configuration", ErrUnavailable)
 	}
 	return &RootlessOCI{config: config}, nil
@@ -165,7 +171,8 @@ func limitsApplied(raw []byte, config OCIConfig) bool {
 	period, periodErr := strconv.ParseUint(fields[4], 10, 64)
 	return memoryErr == nil && memory == uint64(config.MemoryMiB)<<20 &&
 		pidsErr == nil && pids == uint64(config.PIDs) &&
-		quotaErr == nil && periodErr == nil && period != 0 && quota/2 == period && quota%2 == 0
+		quotaErr == nil && periodErr == nil && period >= 1000 && period <= 1000000 &&
+		quota == period*uint64(config.CPUMilli)/1000
 }
 
 // Bound the complete graph store using a dedicated filesystem. Overlay project
@@ -193,7 +200,8 @@ func (d *RootlessOCI) launchArgs(name, socketDir string) []string {
 		"--userns=host", "--user=0:0", "--network=none", "--pid=private", "--ipc=private",
 		"--uts=private", "--cgroupns=private", "--init", "--security-opt=no-new-privileges",
 		"--image-volume=ignore", "--no-healthcheck", "--systemd=false",
-		"--cap-drop=net_raw", "--cap-drop=mknod", "--log-driver=none", "--cpus=2",
+		"--cap-drop=net_raw", "--cap-drop=mknod", "--log-driver=none",
+		"--cpus=" + strconv.FormatFloat(float64(config.CPUMilli)/1000, 'f', -1, 64),
 		"--memory=" + memory, "--memory-swap=" + memory, "--pids-limit=" + strconv.Itoa(config.PIDs),
 		"--volume=" + socketDir + ":/run/ca:ro,nosuid,nodev,noexec",
 		"--entrypoint=/usr/local/bin/ca-guestd", config.ImageID, "idle",

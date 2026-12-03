@@ -93,14 +93,18 @@ func qqReadableDocument(item channel.Attachment) string {
 }
 
 func (q *qqOfficialIntegration) chatSelection(sessionID string, attachments []channel.Attachment) chatSelection {
-	choice, err := q.server.selectChat(q.server.turns.LastModel(sessionID), "")
+	return q.server.attachmentChatSelection(sessionID, attachments)
+}
+
+func (s *Server) attachmentChatSelection(sessionID string, attachments []channel.Attachment) chatSelection {
+	choice, err := s.selectChat(s.turns.LastModel(sessionID), "")
 	if err != nil {
-		choice, _ = q.server.selectChat("", "")
+		choice, _ = s.selectChat("", "")
 	}
 	for _, item := range attachments {
 		if !choice.Vision && qqImageAttachment(item) {
-			for _, model := range q.server.chatModels() {
-				if candidate, err := q.server.selectChat(model.ID, ""); err == nil && candidate.Vision {
+			for _, model := range s.chatModels() {
+				if candidate, err := s.selectChat(model.ID, ""); err == nil && candidate.Vision {
 					return candidate
 				}
 			}
@@ -117,6 +121,10 @@ type qqAttachmentReceipt struct {
 }
 
 func (q *qqOfficialIntegration) prepareAttachments(ctx context.Context, role, session, text string, attachments []channel.Attachment, vision bool) (string, []media.Image) {
+	return q.server.prepareChannelAttachments(ctx, role, session, text, attachments, vision, qqAttachmentReceiptLabel, q.fetchAttachment)
+}
+
+func (s *Server) prepareChannelAttachments(ctx context.Context, role, session, text string, attachments []channel.Attachment, vision bool, label string, fetch func(context.Context, channel.Attachment) ([]byte, error)) (string, []media.Image) {
 	if len(attachments) == 0 {
 		return text, nil
 	}
@@ -138,13 +146,13 @@ func (q *qqOfficialIntegration) prepareAttachments(ctx context.Context, role, se
 		case !picture && budget == 0:
 			receipt.Status = "超过本条消息的附件正文容量"
 		default:
-			data, err := q.fetchAttachment(ctx, item)
+			data, err := fetch(ctx, item)
 			if err != nil {
 				receipt.Status = err.Error()
 			} else if picture {
-				q.server.mediaMu.Lock()
-				image, err := q.server.images.Upload(role, session, bytes.NewReader(data))
-				q.server.mediaMu.Unlock()
+				s.mediaMu.Lock()
+				image, err := s.images.Upload(role, session, bytes.NewReader(data))
+				s.mediaMu.Unlock()
 				if err != nil {
 					receipt.Status = "图片解码失败或超出尺寸限制"
 				} else {
@@ -169,7 +177,6 @@ func (q *qqOfficialIntegration) prepareAttachments(ctx context.Context, role, se
 		}
 		receipts = append(receipts, receipt)
 	}
-	const label = qqAttachmentReceiptLabel
 	data, _ := json.Marshal(receipts)
 	if len(text)+len(label)+len(data) > 64<<10 {
 		for i := range receipts {
@@ -179,7 +186,7 @@ func (q *qqOfficialIntegration) prepareAttachments(ctx context.Context, role, se
 			receipts[i].Excerpt = ""
 		}
 		data, _ = json.Marshal(receipts)
-		limit := min(len(text), (64<<10)-len(label)-len(data))
+		limit := max(0, min(len(text), (64<<10)-len(label)-len(data)))
 		for limit > 0 && limit < len(text) && !utf8.RuneStart(text[limit]) {
 			limit--
 		}
@@ -189,27 +196,31 @@ func (q *qqOfficialIntegration) prepareAttachments(ctx context.Context, role, se
 }
 
 func (q *qqOfficialIntegration) fetchAttachment(ctx context.Context, item channel.Attachment) ([]byte, error) {
+	return fetchChannelAttachment(ctx, q.http, item)
+}
+
+func fetchChannelAttachment(ctx context.Context, client *http.Client, item channel.Attachment) ([]byte, error) {
 	if item.Size > qqAttachmentLimit {
 		return nil, fmt.Errorf("附件超过 4 MiB")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, item.URL, nil)
 	if err != nil || req.URL.Scheme != "https" || req.URL.User != nil || req.URL.Fragment != "" {
-		return nil, fmt.Errorf("QQ 未提供可用的 HTTPS 附件地址")
+		return nil, fmt.Errorf("渠道未提供可用的 HTTPS 附件地址")
 	}
-	resp, err := q.http.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("未能从 QQ 下载附件")
+		return nil, fmt.Errorf("未能从渠道下载附件")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("QQ 附件下载返回 HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("渠道附件下载返回 HTTP %d", resp.StatusCode)
 	}
 	if resp.ContentLength > qqAttachmentLimit {
 		return nil, fmt.Errorf("附件超过 4 MiB")
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, qqAttachmentLimit+1))
 	if err != nil {
-		return nil, fmt.Errorf("QQ 附件下载中断")
+		return nil, fmt.Errorf("渠道附件下载中断")
 	}
 	if len(data) > qqAttachmentLimit {
 		return nil, fmt.Errorf("附件超过 4 MiB")

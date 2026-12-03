@@ -114,6 +114,14 @@ func textSegment(text string) map[string]any {
 // the kind: pushing a group message through the private endpoint reaches the wrong
 // conversation and still reports success, so the kind is required, not defaulted.
 func (c *ActionClient) SendText(ctx context.Context, conversation, targetID, text string) error {
+	return c.sendText(ctx, conversation, targetID, "", "", text)
+}
+
+func (c *ActionClient) SendGroupReply(ctx context.Context, groupID, messageID, senderID, text string) error {
+	return c.sendText(ctx, "group", groupID, messageID, senderID, text)
+}
+
+func (c *ActionClient) sendText(ctx context.Context, conversation, targetID, replyTo, mentionID, text string) error {
 	if strings.TrimSpace(text) == "" || len(text) > 64<<10 {
 		return ErrInvalidEvent
 	}
@@ -121,9 +129,19 @@ func (c *ActionClient) SendText(ctx context.Context, conversation, targetID, tex
 	if err != nil {
 		return err
 	}
+	segments := make([]map[string]any, 0, 3)
+	if conversation == "group" {
+		if _, err := decimalID(replyTo); err == nil {
+			segments = append(segments, map[string]any{"type": "reply", "data": map[string]string{"id": replyTo}})
+		}
+		if _, err := decimalID(mentionID); err == nil {
+			segments = append(segments, map[string]any{"type": "at", "data": map[string]string{"qq": mentionID}})
+		}
+	}
+	segments = append(segments, textSegment(text))
 	return c.call(ctx, endpoint, map[string]any{
 		idField:   target,
-		"message": []map[string]any{textSegment(text)},
+		"message": segments,
 	})
 }
 

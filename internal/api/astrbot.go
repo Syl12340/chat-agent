@@ -17,7 +17,10 @@ import (
 	astrbotwire "chat-agent/internal/channel/astrbot"
 	"chat-agent/internal/probe"
 	"chat-agent/internal/turns"
+	"chat-agent/internal/webtools"
 )
+
+var astrBotAttachmentClient = webtools.NewPublicHTTPClient()
 
 type AstrBotConfig struct {
 	Enabled      bool
@@ -252,7 +255,17 @@ func (s *Server) astrBotWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	origin := turns.TurnOrigin{Kind: "channel", Platform: envelope.Platform, AccountID: envelope.AccountID, ConversationKind: envelope.Conversation.Kind, ConversationID: envelope.Conversation.ID, SenderID: envelope.Sender.ID}
-	_, _, err = s.SubmitTurn(r.Context(), TurnSubmission{SessionID: mapping.SessionID, RequestID: envelope.EventID, Content: envelope.Message.Text, Mode: "auto", Origin: origin, DeferStart: true})
+	content := envelope.Message.Text
+	choice := s.attachmentChatSelection(mapping.SessionID, envelope.Message.Attachments)
+	content, images := s.prepareChannelAttachments(r.Context(), sess.RoleID(), mapping.SessionID, content, envelope.Message.Attachments, choice.Vision,
+		"\n\n[AstrBot 附件接收结果]\n", func(ctx context.Context, item channelstore.Attachment) ([]byte, error) {
+			return fetchChannelAttachment(ctx, astrBotAttachmentClient, item)
+		})
+	input := TurnSubmission{SessionID: mapping.SessionID, RequestID: envelope.EventID, Content: content, Mode: "auto", Origin: origin, DeferStart: true, Images: images}
+	if len(images) > 0 {
+		input.Model = choice.Model
+	}
+	_, _, err = s.SubmitTurn(r.Context(), input)
 	if err != nil {
 		_ = s.astrbot.store.SetInboxState(envelope.EventID, "needs_attention", mapping.SessionID)
 		turnSubmissionFailure(w, err)

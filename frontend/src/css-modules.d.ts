@@ -9,3 +9,4 @@ declare module '/vendor/katex/katex.mjs' {
   }
   export default katex
 }
+declare const __CA_RELEASE__: string

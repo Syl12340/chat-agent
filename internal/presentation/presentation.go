@@ -10,10 +10,13 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"chat-agent/internal/interactive"
 )
 
 const Protocol = "ca.presentation"
 const Version = 1
+const CompositionVersion = 2
 
 type Surface string
 
@@ -44,24 +47,48 @@ type View struct {
 	// Title names the stored view in the client's surface list. Without it every
 	// persistent surface is labelled by its type alone, so several of them look
 	// identical.
-	Title    string `json:"title,omitempty"`
-	Root     Node   `json:"root"`
-	Fallback string `json:"fallback,omitempty"`
+	Title    string  `json:"title,omitempty"`
+	TurnID   string  `json:"turn_id,omitempty"`
+	Review   *Review `json:"review,omitempty"`
+	Root     Node    `json:"root"`
+	Fallback string  `json:"fallback,omitempty"`
+}
+
+type Review struct {
+	ComponentID   string `json:"component_id"`
+	CorrectOption string `json:"correct_option"`
+	DocumentID    string `json:"document_id"`
+	Revision      int    `json:"document_revision"`
+	SHA256        string `json:"document_sha256"`
+	Start         int    `json:"source_start"`
+	End           int    `json:"source_end"`
 }
 
 type Node struct {
-	Type     string     `json:"type"`
-	ID       string     `json:"id,omitempty"`
-	Text     string     `json:"text,omitempty"`
-	Label    string     `json:"label,omitempty"`
-	Value    string     `json:"value,omitempty"`
-	Unit     string     `json:"unit,omitempty"`
-	Tone     string     `json:"tone,omitempty"`
-	Progress *float64   `json:"progress,omitempty"`
-	Headers  []string   `json:"headers,omitempty"`
-	Rows     [][]string `json:"rows,omitempty"`
-	Children []Node     `json:"children,omitempty"`
-	Actions  []Action   `json:"actions,omitempty"`
+	Type      string          `json:"type"`
+	ID        string          `json:"id,omitempty"`
+	Text      string          `json:"text,omitempty"`
+	Label     string          `json:"label,omitempty"`
+	Value     string          `json:"value,omitempty"`
+	Unit      string          `json:"unit,omitempty"`
+	Tone      string          `json:"tone,omitempty"`
+	Progress  *float64        `json:"progress,omitempty"`
+	Headers   []string        `json:"headers,omitempty"`
+	Rows      [][]string      `json:"rows,omitempty"`
+	Children  []Node          `json:"children,omitempty"`
+	Actions   []Action        `json:"actions,omitempty"`
+	Component json.RawMessage `json:"component,omitempty"`
+	Sliders   []Slider        `json:"sliders,omitempty"`
+	Formula   string          `json:"formula,omitempty"`
+}
+
+type Slider struct {
+	Label   string  `json:"label"`
+	Unit    string  `json:"unit,omitempty"`
+	Min     float64 `json:"min"`
+	Max     float64 `json:"max"`
+	Step    float64 `json:"step"`
+	Default float64 `json:"default"`
 }
 
 type Action struct {
@@ -81,6 +108,7 @@ type Effect struct {
 }
 
 var safeID = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,80}$`)
+var safeTurnID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 var semver = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?$`)
 
 func ToolCardView(title, summary string) *View {
@@ -105,7 +133,7 @@ func clip(value string, n int) string {
 }
 
 func Validate(view *View) error {
-	if view == nil || view.Protocol != Protocol || view.Version != Version {
+	if view == nil || view.Protocol != Protocol || (view.Version != Version && view.Version != CompositionVersion) {
 		return errors.New("unsupported presentation protocol")
 	}
 	b, ok := budgets[view.Surface]
@@ -114,6 +142,9 @@ func Validate(view *View) error {
 	}
 	if view.ID != "" && !safeID.MatchString(view.ID) {
 		return errors.New("invalid presentation id")
+	}
+	if view.TurnID != "" && (view.Version != CompositionVersion || !safeTurnID.MatchString(view.TurnID)) {
+		return errors.New("invalid presentation turn")
 	}
 	if view.Revision < 0 || view.OperationID != "" && !safeID.MatchString(view.OperationID) {
 		return errors.New("invalid presentation revision or operation")
@@ -132,13 +163,49 @@ func Validate(view *View) error {
 		return errors.New("presentation exceeds byte budget")
 	}
 	nodes := 0
-	if err = validateNode(&view.Root, 1, b, &nodes); err != nil {
+	if err = validateNode(&view.Root, 1, b, &nodes, view.Version); err != nil {
 		return err
+	}
+	if view.Review != nil {
+		review := view.Review
+		quiz := view.ReviewQuiz()
+		if view.Version != CompositionVersion || view.Surface != Panel || quiz == nil ||
+			!QuizOption(quiz, review.CorrectOption) || !safeID.MatchString(review.DocumentID) ||
+			len(review.SHA256) != 64 || review.Revision < 1 || review.Start < 0 ||
+			review.End <= review.Start || review.End-review.Start > 12000 {
+			return errors.New("invalid review definition")
+		}
 	}
 	return nil
 }
 
-func validateNode(node *Node, depth int, budget Budget, count *int) error {
+func (view *View) ReviewQuiz() *interactive.Component {
+	if view.Review == nil {
+		return nil
+	}
+	for _, child := range view.Root.Children {
+		if child.Type == "quiz" {
+			component, err := interactive.ParseComponent(string(child.Component))
+			if err == nil && component.Type == "quiz.single_choice" && component.ID == view.Review.ComponentID {
+				return component
+			}
+		}
+	}
+	return nil
+}
+
+func QuizOption(quiz *interactive.Component, id string) bool {
+	options, _ := quiz.Props["options"].([]any)
+	for _, option := range options {
+		entry, _ := option.(map[string]any)
+		if entry["id"] == id {
+			return true
+		}
+	}
+	return false
+}
+
+func validateNode(node *Node, depth int, budget Budget, count *int, version int) error {
 	(*count)++
 	if *count > budget.Nodes || depth > budget.Depth || len(node.Children) > budget.Children {
 		return errors.New("presentation exceeds structural budget")
@@ -152,10 +219,39 @@ func validateNode(node *Node, depth int, budget Budget, count *int) error {
 	if node.Tone != "" && node.Tone != "muted" && node.Tone != "info" && node.Tone != "success" && node.Tone != "warning" && node.Tone != "danger" {
 		return errors.New("invalid presentation tone")
 	}
+	isContainer := node.Type == "stack" || node.Type == "row" || node.Type == "steps" || node.Type == "compare_cards"
+	prefix := ""
 	switch node.Type {
-	case "stack", "row":
+	case "chart", "diagram", "quiz":
+		prefix = node.Type + "."
+	case "form_compact":
+		prefix = "quiz."
+	}
+	switch {
+	case len(node.Component) > 0 && prefix == "", len(node.Sliders) > 0 && node.Type != "calc_interactive",
+		node.Formula != "" && node.Type != "calc_interactive":
+		return errors.New("unexpected presentation node data")
+	}
+	switch node.Type {
+	case "stack", "row", "steps", "compare_cards":
+		if version == Version && node.Type != "stack" && node.Type != "row" {
+			return errors.New("unsupported presentation node in v1")
+		}
 		if len(node.Children) == 0 {
 			return errors.New("empty presentation container")
+		}
+	case "chart", "diagram", "quiz", "form_compact":
+		component, err := interactive.ParseComponent(string(node.Component))
+		if version == Version || err != nil || !strings.HasPrefix(component.Type, prefix) {
+			return errors.New("invalid embedded interactive component")
+		}
+	case "calc_interactive":
+		if version == Version || !validCalculator(node) {
+			return errors.New("invalid calculator")
+		}
+	case "artifact_diff":
+		if version == Version || strings.TrimSpace(node.Label) == "" || node.Text == "" || strings.Count(node.Text, "\n") >= 40 {
+			return errors.New("invalid diff preview")
 		}
 	case "text", "callout", "empty_state":
 		if strings.TrimSpace(node.Text) == "" {
@@ -188,8 +284,15 @@ func validateNode(node *Node, depth int, budget Budget, count *int) error {
 				}
 			}
 		}
-	case "actions":
-		if len(node.Actions) == 0 || len(node.Actions) > 4 {
+	case "actions", "choice_cards", "follow_up_strip":
+		minimum, maximum := 1, 4
+		switch node.Type {
+		case "choice_cards":
+			minimum, maximum = 2, 5
+		case "follow_up_strip":
+			minimum, maximum = 2, 3
+		}
+		if (version == Version && node.Type != "actions") || len(node.Actions) < minimum || len(node.Actions) > maximum {
 			return errors.New("invalid presentation actions")
 		}
 		seen := map[string]bool{}
@@ -199,6 +302,9 @@ func validateNode(node *Node, depth int, budget Budget, count *int) error {
 				return errors.New("invalid presentation action")
 			}
 			seen[a.ID] = true
+			if node.Type != "actions" && a.Effect.Type != "insert_draft" {
+				return errors.New("choices and follow-ups must fill a draft")
+			}
 			if err := ValidateEffect(&a.Effect, node.Type); err != nil {
 				return err
 			}
@@ -206,15 +312,33 @@ func validateNode(node *Node, depth int, budget Budget, count *int) error {
 	default:
 		return errors.New("unsupported presentation node")
 	}
-	if node.Type != "stack" && node.Type != "row" && len(node.Children) != 0 {
+	if !isContainer && len(node.Children) != 0 {
 		return errors.New("children are not allowed on this node")
 	}
 	for i := range node.Children {
-		if err := validateNode(&node.Children[i], depth+1, budget, count); err != nil {
+		if err := validateNode(&node.Children[i], depth+1, budget, count, version); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func validCalculator(node *Node) bool {
+	expected := map[string]int{"linear_budget": 2, "compound_growth": 3, "quota_matrix": 3}
+	if count := expected[node.Formula]; count == 0 || len(node.Sliders) != count {
+		return false
+	}
+	for i, slider := range node.Sliders {
+		if strings.TrimSpace(slider.Label) == "" || len(slider.Label) > 120 || len(slider.Unit) > 40 ||
+			slider.Min < 0 || slider.Max > 1e9 || slider.Max <= slider.Min || slider.Step <= 0 ||
+			slider.Step > slider.Max-slider.Min || slider.Default < slider.Min || slider.Default > slider.Max {
+			return false
+		}
+		if node.Formula == "compound_growth" && i > 0 && slider.Max > 100 {
+			return false
+		}
+	}
+	return true
 }
 
 func ValidateEffect(effect *Effect, _ string) error {
@@ -249,7 +373,7 @@ func ValidateEffect(effect *Effect, _ string) error {
 			return errors.New("invalid view patch")
 		}
 		count := 0
-		if validateNode(&patch.Root, 1, budgets[Panel], &count) != nil {
+		if validateNode(&patch.Root, 1, budgets[Panel], &count, CompositionVersion) != nil {
 			return errors.New("invalid view patch")
 		}
 	default:

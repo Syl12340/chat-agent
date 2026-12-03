@@ -422,6 +422,9 @@ func (s *Server) agentForTurn(sess *probe.Session, inputs []string, sessionID st
 		c.Tools = append(c.Tools, s.decisionTool()...)
 		c.Tools = append(c.Tools, s.imageTools(role.ID, sessionID, c.RequestID)...)
 		c.Tools = append(c.Tools, s.localAgentTools(localTaskScope{SessionID: sessionID, RoleID: role.ID, RequestID: c.RequestID})...)
+		if c.RequestID != "" {
+			c.Tools = append(c.Tools, s.presentationTool(localTaskScope{SessionID: sessionID, RoleID: role.ID, RequestID: c.RequestID}))
+		}
 		if capabilities.Enabled(coursewareplugin.Capability) {
 			c.Tools = append(c.Tools, s.studySurfaceTools(localTaskScope{SessionID: sessionID, RoleID: role.ID, RequestID: c.RequestID})...)
 		}

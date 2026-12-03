@@ -1,10 +1,15 @@
-const CACHE = 'chat-shell-v97';
+const CACHE = 'chat-shell-0.7.104';
 const SHELL = ['/', '/dist/app.js', '/dist/app.css', '/vendor/katex/katex.mjs', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'];
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)));
+  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL.map(path => new Request(path, { cache: 'reload' })))));
 });
 self.addEventListener('activate', event => {
-  event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key.startsWith('chat-shell-') && key !== CACHE).map(key => caches.delete(key)))));
+  event.waitUntil(caches.keys().then(keys =>
+    Promise.all(keys.filter(key => key.startsWith('chat-shell-') && key !== CACHE).map(key => caches.delete(key)))
+  ).then(() => self.clients.claim()));
+});
+self.addEventListener('message', event => {
+  if (event.data === 'apply-shell-update') event.waitUntil(self.skipWaiting());
 });
 self.addEventListener('fetch', event => {
   const request = event.request;

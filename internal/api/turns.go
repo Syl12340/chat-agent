@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	channelstore "chat-agent/internal/channel"
 	"chat-agent/internal/interactive"
 	"chat-agent/internal/media"
 	"chat-agent/internal/probe"
@@ -44,10 +45,23 @@ func (s *Server) mergeWindowFor(id string) (time.Duration, time.Duration) {
 			if items[i].Status != "queued" {
 				continue
 			}
+			if !s.coalesceChannelTurn(items[i].Origin) {
+				return 0, 0
+			}
 			return mergeWindowForOrigin(items[i].Origin)
 		}
 	}
 	return turnMergeDebounce, turnMergeMaxWait
+}
+
+func (s *Server) coalesceChannelTurn(origin turns.TurnOrigin) bool {
+	if origin.Kind != "channel" || origin.Platform != "onebot-v11" || s.onebot == nil {
+		return true
+	}
+	return s.onebot.bionic.Get(channelstore.BionicScope{
+		Platform: origin.Platform, AccountID: origin.AccountID,
+		ConversationKind: origin.ConversationKind, ConversationID: origin.ConversationID,
+	}).Coalesce
 }
 
 // mergeWindowForOrigin is the whole audience rule, kept separate so it can be
@@ -297,7 +311,7 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 			}
 			batch, err := s.turns.Begin(id, len(sess.Messages()), func(t turns.Turn) bool {
 				_, reserved, _ := interactive.ParseResponse(t.Content)
-				return !reserved && !strings.HasPrefix(t.ID, recoveryRequestPrefix)
+				return !reserved && !strings.HasPrefix(t.ID, recoveryRequestPrefix) && s.coalesceChannelTurn(t.Origin)
 			})
 			s.mu.Unlock()
 			if err != nil {

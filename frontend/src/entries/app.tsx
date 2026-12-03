@@ -1,17 +1,20 @@
-import { CommandPalette } from '../components/CommandPalette.tsx'
+import { CommandPalette, type LibraryMatch } from '../components/CommandPalette.tsx'
 import { ModelThinking } from '../model-thinking/ModelThinking.tsx'
 import { ContextPanel } from '../components/ContextPanel.tsx'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import '../styles/tokens.css'
 import '../styles/base.css'
 import '../dsh/input-modality.ts'
-import { AgentPanelsModal, type AgentPanelTab } from '../components/AgentPanelsModal.tsx'
+import { ActivitiesPanel } from '../components/sections/ActivitiesPanel.tsx'
+import { CareSection } from '../components/sections/CareSection.tsx'
+import { CoursewareView } from '../components/sections/CoursewareView.tsx'
+import { InboxTasksPanel } from '../components/sections/InboxTasksPanel.tsx'
 import { AuthOverlay } from '../components/AuthOverlay.tsx'
 import { ComposerDock } from '../components/ComposerDock.tsx'
 import { LayoutShell } from '../components/LayoutShell.tsx'
 import { MessageTurn } from '../components/MessageTurn.tsx'
-import { PersistentSurfaceCard } from '../components/PresentationView.tsx'
+import { PersistentSurfaceCard, PresentationView } from '../components/PresentationView.tsx'
 import { applyThemePreference, readThemePreference, SettingsModal } from '../components/SettingsModal.tsx'
 import modalCss from '../components/Modals.module.css'
 import { chatStore, useChatStore } from '../store/chatStore.ts'
@@ -41,11 +44,18 @@ const SUGGESTIONS = [
 
 function readRailCollapsed(): boolean {
   try {
-    return localStorage.getItem('chat-rail') === '1'
+    const stored = localStorage.getItem('chat-rail')
+    if (stored === '0' || stored === '1') return stored === '1'
   } catch {
-    return false
+    // Use the responsive default when preferences are unavailable.
   }
+  return matchMedia('(768px <= width < 1280px)').matches
 }
+
+const LIBRARY = [
+  ['tasks', '待办', InboxTasksPanel], ['activities', '共同活动', ActivitiesPanel],
+  ['courseware', '课件', CoursewareView], ['care', '关怀', CareSection],
+] as const
 
 function compactUsageTokens(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return ''
@@ -60,11 +70,40 @@ function ChatApp() {
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false)
   const [commandOpen, setCommandOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [agentPanelsOpen, setAgentPanelsOpen] = useState(false)
-  const [agentPanelsTab, setAgentPanelsTab] = useState<AgentPanelTab>('memory')
+  const [libraryTab, setLibraryTab] = useState<(typeof LIBRARY)[number][0] | null>(null)
+  const [libraryTarget, setLibraryTarget] = useState<LibraryMatch | undefined>()
+  const [memoryTarget, setMemoryTarget] = useState<LibraryMatch | undefined>()
+  const [historyTarget, setHistoryTarget] = useState<LibraryMatch | undefined>()
+  const LibrarySection = LIBRARY.find(([id]) => id === libraryTab)?.[2]
   const [followBottom, setFollowBottom] = useState(true)
+  const [updateReady, setUpdateReady] = useState(false)
+  const [updating, setUpdating] = useState(false)
+  const shellWorker = useRef<ServiceWorkerRegistration>()
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const dismissTopLayerRef = useRef<() => boolean>(() => false)
+
+  useEffect(() => {
+    if (historyTarget?.id !== snap.currentSessionId || !historyTarget.anchor) return
+    const element = document.getElementById(`chat-message-${historyTarget.anchor}`)
+    if (!element) return
+    element.scrollIntoView({ block: 'center' })
+    element.focus({ preventScroll: true })
+    setHistoryTarget(undefined)
+  }, [historyTarget, snap.currentSessionId, snap.turns])
+
+  const openSearchResult = (result: LibraryMatch) => {
+    if (result.kind === 'session') {
+      setFollowBottom(false)
+      void chatStore.selectSession(result.id).then(() => setHistoryTarget(result))
+    } else if (result.kind === 'memory') {
+      setMemoryTarget(result)
+      setSettingsOpen(true)
+    } else {
+      chatStore.closeArtifactDrawer()
+      setLibraryTarget(result)
+      setLibraryTab('courseware')
+    }
+  }
 
   dismissTopLayerRef.current = () => {
     if (commandOpen) { setCommandOpen(false); return true }
@@ -76,10 +115,8 @@ function ChatApp() {
       document.querySelector<HTMLButtonElement>('[aria-label="关闭设置"]')?.click()
       return true
     }
-    if (agentPanelsOpen) {
-      setAgentPanelsOpen(false)
-      return true
-    }
+    const menu = document.querySelector<HTMLDialogElement>('dialog[open]')
+    if (menu) { menu.close(); return true }
     if (document.querySelector('[data-inspector="true"]')) {
       window.dispatchEvent(new Event('chat-close-inspector')); return true
     }
@@ -91,9 +128,40 @@ function ChatApp() {
   }
 
   useEffect(() => {
+    const viewport = window.visualViewport
+    const syncViewport = () => {
+      const mobile = matchMedia('(max-width: 767px)').matches
+      const height = mobile && viewport?.scale === 1 ? Math.floor(Math.min(innerHeight, viewport.height)) : 0
+      if (height > 0) document.documentElement.style.setProperty('--ca-viewport-height', `${height}px`)
+      else document.documentElement.style.removeProperty('--ca-viewport-height')
+    }
+    const rail = matchMedia('(768px <= width < 1280px)')
+    const syncRail = () => setSidebarCollapsed(readRailCollapsed())
+    viewport?.addEventListener('resize', syncViewport)
+    window.addEventListener('resize', syncViewport)
+    rail.addEventListener('change', syncRail)
+    syncViewport()
+    return () => {
+      viewport?.removeEventListener('resize', syncViewport)
+      window.removeEventListener('resize', syncViewport)
+      rail.removeEventListener('change', syncRail)
+      document.documentElement.style.removeProperty('--ca-viewport-height')
+    }
+  }, [])
+
+  useEffect(() => {
     applyThemePreference(readThemePreference())
     if ('serviceWorker' in navigator && window.isSecureContext && !/ChatAgentAndroid\//.test(navigator.userAgent)) {
-      void navigator.serviceWorker.register('/sw.js').catch(() => {})
+      void navigator.serviceWorker.register('/sw.js').then(registration => {
+        shellWorker.current = registration
+        if (registration.waiting) setUpdateReady(true)
+        registration.addEventListener('updatefound', () => {
+          const worker = registration.installing
+          worker?.addEventListener('statechange', () => {
+            if (worker.state === 'installed' && navigator.serviceWorker.controller) setUpdateReady(true)
+          })
+        })
+      }).catch(() => {})
     }
     if (typeof navigator !== 'undefined' && /ChatAgentAndroid\//.test(navigator.userAgent)) {
       document.body.dataset.nativeInsets = ''
@@ -127,13 +195,6 @@ function ChatApp() {
     // Register global Android back-gesture dismissal hook once
     const win = window as unknown as { chatDismissTopLayer?: () => boolean }
     win.chatDismissTopLayer = () => dismissTopLayerRef.current()
-
-    const params = new URLSearchParams(location.hash.startsWith('#') ? location.hash.slice(1) : '')
-    const launchToken = params.get('access_token') || ''
-    if (launchToken && /^[A-Za-z0-9_-]{32,256}$/.test(launchToken)) {
-      history.replaceState(null, '', location.pathname + location.search)
-      void chatStore.connect(launchToken, 'owner').catch(() => {})
-    }
 
     return () => {
       window.removeEventListener('online', onOnline)
@@ -190,7 +251,8 @@ function ChatApp() {
 
   const handleSurfaceEffect = (effect: PresentationEffect) => {
     if (effect.type === 'insert_draft' && effect.text) {
-      chatStore.setDraftText(effect.text)
+      chatStore.setDraftText([chatStore.getSnapshot().draftText, effect.text].filter(Boolean).join('\n\n'))
+      chatStore.setNotice('已填入草稿')
     } else if (effect.type === 'copy' && effect.text) {
       handleCopy(effect.text)
       chatStore.setNotice('已复制到剪贴板。')
@@ -202,6 +264,18 @@ function ChatApp() {
       void chatStore.refreshHistory()
       void chatStore.refreshSurfaces()
     }
+  }
+
+  const refreshShell = async () => {
+    setUpdating(true)
+    const registration = shellWorker.current
+    if (registration?.waiting) {
+      navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true })
+      registration.waiting.postMessage('apply-shell-update')
+      return
+    }
+    if (registration) await registration.unregister().catch(() => false)
+    location.reload()
   }
 
   const usageBadge = useMemo(() => {
@@ -277,10 +351,22 @@ function ChatApp() {
         onNewChat={() => void chatStore.newChat()}
         onResetChat={() => void chatStore.resetCurrentSession()}
         onOpenSettings={() => setSettingsOpen(true)}
-        onOpenAgentPanels={() => {
-          setAgentPanelsTab('tasks')
-          setAgentPanelsOpen(true)
-        }}
+        onOpenLibrary={() => { chatStore.closeArtifactDrawer(); setLibraryTarget(undefined); setLibraryTab('tasks') }}
+        onCloseLibrary={() => { setLibraryTab(null); setLibraryTarget(undefined) }}
+        library={snap.authenticated && LibrarySection && <>
+          <nav className={modalCss.settingsPages} aria-label="资料分类">
+            <div className={modalCss.row}>
+              {LIBRARY.map(([id, label]) => <button key={id} type="button" aria-pressed={id === libraryTab}
+                onClick={() => { setLibraryTarget(undefined); setLibraryTab(id) }}>{label}</button>)}
+            </div>
+          </nav>
+          <div className={modalCss.libraryBody}>
+            {libraryTab === 'courseware'
+              ? <CoursewareView key={`courseware:${libraryTarget?.id || snap.roleID}`} roleId={libraryTarget?.role_id || snap.roleID || 'companion'}
+                  initialDocument={libraryTarget?.id} initialOffset={libraryTarget?.offset} />
+              : <LibrarySection key={`${snap.roleID}:${libraryTab}`} roleId={snap.roleID || 'companion'} />}
+          </div>
+        </>}
         pendingBadgeCount={snap.pendingMemoryCount}
         sidebarCollapsed={sidebarCollapsed}
         onToggleSidebarCollapsed={() => {
@@ -329,6 +415,13 @@ function ChatApp() {
         onCloseArtifactDrawer={() => chatStore.closeArtifactDrawer()}
         composer={
           <>
+            {(updateReady || (snap.config?.version && snap.config.version !== __CA_RELEASE__)) && (
+              <div className={appCss.noticeBar} role="status">
+                <span>界面已更新</span>
+                <button type="button" disabled={updating || snap.isStreaming || snap.isSubmitting || Boolean(snap.draftText || snap.draftImages.length)}
+                  onClick={() => void refreshShell()}>{updating ? '正在刷新…' : '刷新界面'}</button>
+              </div>
+            )}
             {snap.notice && (
               <div className={appCss.noticeBar} role="status">
                 <span>{snap.notice}</span>
@@ -406,8 +499,9 @@ function ChatApp() {
               onPickCamera={files => void chatStore.addImageFiles(files)}
               onRemoveDraft={id => chatStore.removeImageDraft(id)}
               onOpenCourseware={() => {
-                setAgentPanelsTab('courseware')
-                setAgentPanelsOpen(true)
+                chatStore.closeArtifactDrawer()
+                setLibraryTarget(undefined)
+                setLibraryTab('courseware')
               }}
               {...(usageBadge ? { usageBadge } : {})}
               onSend={() => {
@@ -450,6 +544,8 @@ function ChatApp() {
         ) : (
           <div className={appCss.turnsList} role="log" aria-label="对话记录">
             {snap.turns.map((turn, idx) => (
+              <Fragment key={turn.key}>
+              {turn.messageIds?.map(id => <span key={id} id={`chat-message-${id}`} className={appCss.historyAnchor} tabIndex={-1} />)}
               <MessageTurn
                 key={turn.key}
                 turn={turn}
@@ -476,12 +572,20 @@ function ChatApp() {
                 onFillDraft={text => chatStore.setDraftText(text)}
                 getApprovalBinding={chatStore.getApprovalBinding}
               />
+              {turn.role === 'assistant' && !turn.isStreaming && snap.surfaces.filter(surface =>
+                surface.view.turn_id && turn.key === `${snap.currentSessionId}:turn:${surface.view.turn_id}`).map(surface => (
+                <section key={surface.id} className={appCss.turnSurface} aria-label={surface.view.title || '回复互动卡片'}>
+                  {surface.view.surface !== 'strip' && surface.view.title && <strong>{surface.view.title}</strong>}
+                  <PresentationView view={surface.view} onEffect={handleSurfaceEffect} />
+                </section>
+              ))}
+              </Fragment>
             ))}
           </div>
         )}
-        {snap.surfaces.length > 0 && (
+        {snap.surfaces.some(surface => !surface.view.turn_id) && (
           <section className={appCss.surfacesStack} aria-label="会话固定面板">
-            {snap.surfaces.map(surface => (
+            {snap.surfaces.filter(surface => !surface.view.turn_id).map(surface => (
               <PersistentSurfaceCard
                 key={`${surface.id}:${surface.revision}`}
                 item={surface}
@@ -493,9 +597,8 @@ function ChatApp() {
         )}
       </LayoutShell>
 
-      <CommandPalette open={commandOpen} onClose={()=>setCommandOpen(false)} onSettings={()=>setSettingsOpen(true)} />
-      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
-      <AgentPanelsModal open={agentPanelsOpen} allowedTabs={['tasks', 'activities', 'courseware']} initialTab={agentPanelsTab} onClose={() => setAgentPanelsOpen(false)} />
+      <CommandPalette open={commandOpen} onClose={()=>setCommandOpen(false)} onSettings={()=>setSettingsOpen(true)} onResult={openSearchResult} />
+      <SettingsModal open={settingsOpen} onClose={() => { setSettingsOpen(false); setMemoryTarget(undefined) }} memoryTarget={memoryTarget} />
 
       {snap.previewImageUrl && (
         <div

@@ -8,6 +8,8 @@ const here = import.meta.dirname
 const root = path.resolve(here, '..')
 const outdir = path.join(root, 'web', 'dist')
 const check = process.argv.includes('--check')
+const version = /const version = "([^"]+)"/.exec(fs.readFileSync(path.join(root, 'internal/api/server.go'), 'utf8'))?.[1]
+if (!version) throw new Error('Go release version is missing')
 
 const entries = {
   'model-thinking': path.join(here, 'src', 'entries', 'model-thinking.tsx'),
@@ -21,6 +23,7 @@ const result = await esbuild.build({
   write: !check,
   bundle: true,
   format: 'esm',
+  define: { __CA_RELEASE__: JSON.stringify(version) },
   external: ['/vendor/katex/katex.mjs'],
   // WebView and browser floor: the Android shell ships Chromium, the desktop PWA
   // runs whatever the user has. Both support these baselines comfortably.

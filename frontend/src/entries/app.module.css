@@ -137,3 +137,11 @@
   color: var(--ink-secondary);
   white-space: nowrap;
 }
+.turnSurface {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 0 0 12px;
+}
+.turnSurface > strong { font-size: 14px; }
+.historyAnchor { display: block; height: 0; }

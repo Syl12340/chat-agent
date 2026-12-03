@@ -34,7 +34,9 @@ export interface LayoutShellProps {
   onNewChat: () => void
   onResetChat: () => void
   onOpenSettings: () => void
-  onOpenAgentPanels: () => void
+  onOpenLibrary: () => void
+  onCloseLibrary: () => void
+  library?: React.ReactNode
   pendingBadgeCount?: number
   sidebarCollapsed: boolean
   onToggleSidebarCollapsed: () => void
@@ -88,7 +90,9 @@ export function LayoutShell({
   onNewChat,
   onResetChat,
   onOpenSettings,
-  onOpenAgentPanels,
+  onOpenLibrary,
+  onCloseLibrary,
+  library,
   pendingBadgeCount = 0,
   sidebarCollapsed,
   onToggleSidebarCollapsed,
@@ -113,16 +117,31 @@ export function LayoutShell({
   const [drawerPinned, setDrawerPinned] = useState(false)
   const [drawerWidth, setDrawerWidth] = useState(460)
   const drawerRef = useRef<HTMLElement>(null)
-  const showDrawer = artifactDrawer.open || drawerPinned
-  useEffect(() => { if (artifactDrawer.open) setContextOpen(false) }, [artifactDrawer.open, artifactDrawer.title])
+  const showDrawer = artifactDrawer.open || drawerPinned || Boolean(library)
+  const closeDrawer = () => {
+    setContextOpen(false)
+    setDrawerPinned(false)
+    onCloseLibrary()
+    onCloseArtifactDrawer()
+  }
+  const closeDrawerRef = useRef(closeDrawer)
+  closeDrawerRef.current = closeDrawer
+  useEffect(() => {
+    if (artifactDrawer.open) {
+      setContextOpen(false)
+      onCloseLibrary()
+    }
+  }, [artifactDrawer.open, artifactDrawer.title])
   useEffect(() => {
     if (!showDrawer) return
     const previous = document.activeElement as HTMLElement | null
     const key = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || document.querySelector('dialog[open], [aria-modal="true"]')) return
-      event.preventDefault(); event.stopImmediatePropagation(); setContextOpen(false); setDrawerPinned(false); onCloseArtifactDrawer()
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      closeDrawerRef.current()
     }
-    const close = () => { setContextOpen(false); setDrawerPinned(false); onCloseArtifactDrawer() }
+    const close = () => closeDrawerRef.current()
     window.addEventListener('chat-close-inspector', close)
     document.addEventListener('keydown', key)
     drawerRef.current?.focus({preventScroll:true})
@@ -236,7 +255,7 @@ export function LayoutShell({
                 disabled={navigationLocked}
                 onClick={() => {
                   onSetMobileDrawerOpen(false)
-                  onOpenAgentPanels()
+                  onOpenLibrary()
                 }}
               >
                 <span>资料与活动</span>
@@ -294,8 +313,13 @@ export function LayoutShell({
           <div className={css.topbarRight}>
             {isDemo && <span className={css.demoPill}>本地演示</span>}
             <button type="button" className={css.iconBtn} aria-label="上下文与产物" aria-expanded={showDrawer}
-              onClick={() => { if (showDrawer) { setContextOpen(false); setDrawerPinned(false); onCloseArtifactDrawer() } else { setDrawerPinned(true); setContextOpen(true) } }}>▤</button>
+              onClick={() => {
+                if (library) { onCloseLibrary(); setDrawerPinned(true); setContextOpen(true) }
+                else if (showDrawer) closeDrawer()
+                else { setDrawerPinned(true); setContextOpen(true) }
+              }}>▤</button>
             <AdaptiveMenu label="会话更多" trigger="⋯">
+              <button type="button" data-close-menu="true" onClick={onOpenLibrary}>资料与任务</button>
               <button type="button" data-close-menu="true" onClick={onExportChat} disabled={!currentSessionId}>导出 Markdown</button>
               <button type="button" data-close-menu="true" onClick={onCompactChat} disabled={navigationLocked || !currentSessionId}>整理上下文</button>
               <button type="button" data-close-menu="true" onClick={onOpenSettings}>设置</button>
@@ -331,33 +355,35 @@ export function LayoutShell({
       </main>
 
       {showDrawer && (
-        <aside data-inspector="true" ref={drawerRef} tabIndex={-1} style={{width: drawerWidth}} className={css.artifactDrawer} aria-label={artifactDrawer.title || '预览抽屉'}>
+        <>
+        <button type="button" className={css.inspectorScrim} tabIndex={-1} aria-label="关闭详情抽屉" onClick={closeDrawer} />
+        <aside data-inspector="true" ref={drawerRef} tabIndex={-1} style={{width: drawerWidth}} className={css.artifactDrawer} aria-label={library ? '资料与任务' : artifactDrawer.title || '预览抽屉'}>
           <div className={css.resizeHandle} role="separator" aria-label="调整详情宽度" aria-orientation="vertical" tabIndex={0}
             aria-valuemin={360} aria-valuemax={640} aria-valuenow={drawerWidth}
             onKeyDown={event => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); setDrawerWidth(w => Math.max(360, Math.min(640, w + (event.key === 'ArrowLeft' ? 20 : -20)))) } }}
             onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId) }}
             onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) setDrawerWidth(Math.max(360, Math.min(640, innerWidth - event.clientX))) }} />
-          <nav className={css.drawerTabs} aria-label="详情分类">
+          {!library && <nav className={css.drawerTabs} aria-label="详情分类">
             <button type="button" aria-pressed={!contextOpen} onClick={() => setContextOpen(false)}>产物与终端</button>
             <button type="button" aria-pressed={contextOpen} onClick={() => setContextOpen(true)}>上下文与权限</button>
-          </nav>
+          </nav>}
           <header className={css.drawerHeader}>
             <div className={css.drawerTitleWrap}>
-              <span className={css.drawerEyebrow}>{artifactDrawer.eyebrow || '详情与产物'}</span>
-              <h2 className={css.drawerTitle} title={artifactDrawer.title}>{contextOpen ? '上下文与权限' : artifactDrawer.title || '暂无打开的产物'}</h2>
+              {artifactDrawer.eyebrow && !library && !contextOpen && <span className={css.drawerEyebrow}>{artifactDrawer.eyebrow}</span>}
+              <h2 className={css.drawerTitle}>{library ? '资料与任务' : contextOpen ? '上下文与权限' : artifactDrawer.title || '产物与终端'}</h2>
             </div>
             <button
               type="button"
               className={css.iconBtn}
               aria-label="关闭预览抽屉"
-              onClick={() => { setContextOpen(false); setDrawerPinned(false); onCloseArtifactDrawer() }}
+              onClick={closeDrawer}
             >
               ×
             </button>
           </header>
 
           <div className={css.drawerBody}>
-            {contextOpen ? contextPanel : artifactDrawer.loading ? (
+            {library || (contextOpen ? contextPanel : artifactDrawer.loading ? (
               <p className={css.drawerMeta}>正在读取…</p>
             ) : artifactDrawer.error ? (
               <p className={css.drawerMeta}>{artifactDrawer.error}</p>
@@ -377,10 +403,10 @@ export function LayoutShell({
                   <pre className={css.drawerPre}>{artifactDrawer.text}</pre>
                 )}
               </>
-            )}
+            ))}
           </div>
 
-          <footer hidden={contextOpen} className={css.drawerFooter}>
+          <footer hidden={contextOpen || Boolean(library)} className={css.drawerFooter}>
             {artifactDrawer.text !== undefined && !artifactDrawer.imageUrl && (
               <button
                 type="button"
@@ -440,6 +466,7 @@ export function LayoutShell({
             )}
           </footer>
         </aside>
+        </>
       )}
     </div>
   )

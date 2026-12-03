@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import css from './MarkdownView.module.css'
 
 interface KatexModule {
@@ -230,15 +230,20 @@ function ChatUIBlockView({
   rawSource,
   onCopy,
   onFillDraft,
+  onGrade,
 }: {
   def: ChatUIDef
   rawSource: string
   onCopy?: ((text: string) => void) | undefined
   onFillDraft?: ((text: string) => void) | undefined
+  onGrade?: ((choice: string) => Promise<string>) | undefined
 }) {
   const [choice, setChoice] = useState('')
+  const radioGroup = useId()
   const [fields, setFields] = useState<Record<string, string>>({})
   const [copied, setCopied] = useState(false)
+  const [grade, setGrade] = useState('')
+  const [grading, setGrading] = useState(false)
   const props = def.props
   const title = (typeof props.title === 'string' && props.title) || CHAT_UI_NAMES[def.type] || '互动内容'
 
@@ -263,7 +268,7 @@ function ChatUIBlockView({
             >
               <input
                 type="radio"
-                name={`chat-ui-${def.id}`}
+                name={radioGroup}
                 checked={choice === opt.id}
                 onChange={() => setChoice(opt.id || '')}
               />
@@ -271,7 +276,15 @@ function ChatUIBlockView({
             </label>
           ))}
         </div>
-        {onFillDraft && (
+        {onGrade && <div className={css.chatUiActions}>
+          <button type="button" className={css.codeBtn} disabled={!choice || grading} onClick={() => {
+            setGrading(true)
+            void onGrade(choice).then(setGrade).catch((error: Error) => setGrade(error.message))
+              .finally(() => setGrading(false))
+          }}>检查答案</button>
+          <span role="status">{grade || '答错会加入次日复习。'}</span>
+        </div>}
+        {!onGrade && onFillDraft && (
           <div className={css.chatUiActions}>
             <button
               type="button"
@@ -421,6 +434,15 @@ function ChatUIBlockView({
       </pre>
     </section>
   )
+}
+
+export function EmbeddedInteractive({ component, onFillDraft, grade }: {
+  component: unknown; onFillDraft: (text: string) => void
+  grade?: { componentID: string; submit: (choice: string) => Promise<string> } | undefined
+}) {
+  const def = useMemo(() => parseChatUIDef(JSON.stringify(component) || ''), [component])
+  return def ? <ChatUIBlockView def={def} rawSource="" onFillDraft={onFillDraft}
+    onGrade={grade?.componentID === def.id ? grade.submit : undefined} /> : null
 }
 
 function CodeBlockView({
