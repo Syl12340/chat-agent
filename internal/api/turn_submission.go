@@ -128,6 +128,9 @@ func (s *Server) SubmitTurn(ctx context.Context, input TurnSubmission) (turns.Tu
 	if s.closing {
 		return turns.Turn{}, false, submissionError(http.StatusServiceUnavailable, "服务正在关闭", errors.New("server closing"))
 	}
+	if s.sessions[input.SessionID] != sess {
+		return turns.Turn{}, false, submissionError(http.StatusConflict, "会话已经切换存储版本，请刷新后重试", nil)
+	}
 	if response != nil {
 		if err := s.validateUIResponse(sess, input.SessionID, response); err != nil {
 			return turns.Turn{}, false, submissionError(http.StatusConflict, err.Error(), err)
@@ -218,6 +221,9 @@ func (s *Server) startSubmittedTurn(sessionID string, sess *probe.Session) error
 	defer s.mu.Unlock()
 	if s.closing {
 		return errors.New("server closing")
+	}
+	if s.sessions[sessionID] != sess {
+		return errors.New("session changed before its submitted turn started")
 	}
 	if s.runs[sessionID] != nil {
 		return nil

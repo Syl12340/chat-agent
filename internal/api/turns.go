@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -271,6 +272,7 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 	s.workWG.Add(1)
 	go func() {
 		released := false
+		var openRecorder *runlog.Recorder
 		defer s.workWG.Done()
 		defer func() {
 			cancel()
@@ -298,6 +300,19 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 				s.startTurnWorkerLocked(id, sess)
 			}
 		}()
+		defer func() {
+			if value := recover(); value != nil {
+				log.Printf("turn worker panic session=%q type=%T\n%s", id, value, debug.Stack())
+				cancel()
+				if openRecorder != nil {
+					_ = openRecorder.Close()
+				}
+				if err := s.turns.InterruptRunning(id, "运行时异常，已暂停队列。外部操作结果需要核对。", len(sess.Messages())); err != nil {
+					log.Printf("failed to settle crashed turn session=%q: %v", id, err)
+					_ = s.turns.Pause(id, true)
+				}
+			}
+		}()
 		for {
 			if !waitTurnMergeWindow(ctx, state.arrival, state.debounce, state.maxWait) {
 				return
@@ -305,15 +320,17 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 			// Close the aggregation window and select its durable batch while holding
 			// the admission mutex. A sender arriving after this point cannot race into
 			// the batch after being told it was queued for the next turn.
-			s.mu.Lock()
-			if s.runs[id] == state {
-				state.queued = false
-			}
-			batch, err := s.turns.Begin(id, len(sess.Messages()), func(t turns.Turn) bool {
-				_, reserved, _ := interactive.ParseResponse(t.Content)
-				return !reserved && !strings.HasPrefix(t.ID, recoveryRequestPrefix) && s.coalesceChannelTurn(t.Origin)
-			})
-			s.mu.Unlock()
+			batch, err := func() ([]turns.Turn, error) {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				if s.runs[id] == state {
+					state.queued = false
+				}
+				return s.turns.Begin(id, len(sess.Messages()), func(t turns.Turn) bool {
+					_, reserved, _ := interactive.ParseResponse(t.Content)
+					return !reserved && !strings.HasPrefix(t.ID, recoveryRequestPrefix) && s.coalesceChannelTurn(t.Origin)
+				})
+			}()
 			if err != nil {
 				_ = s.turns.Pause(id, true)
 				return
@@ -360,6 +377,7 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 			}
 			if err == nil {
 				recorder, err = runlog.Open(s.runtime.Root(), runlog.Scope{SessionID: id, RoleID: sess.RoleID(), RequestID: root})
+				openRecorder = recorder
 			}
 			if err == nil {
 				agent, err = s.agentForTurn(sess, query, id, func(c *probe.Config) {
@@ -490,6 +508,7 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 				if closeErr := recorder.Close(); closeErr != nil {
 					err = errors.Join(err, closeErr)
 				}
+				openRecorder = nil
 			}
 			status, message := "completed", ""
 			if err != nil || progressErr != nil {
@@ -544,7 +563,10 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 				}
 			}
 			if finishErr := s.turns.FinishWithReasoning(id, root, status, text, reasoning, message, len(sess.Messages()), stats, events); finishErr != nil {
-				_ = s.turns.Pause(id, true)
+				log.Printf("failed to settle turn session=%q: %v", id, finishErr)
+				if err := s.turns.InterruptRunning(id, "生成结果未能完整保存，已暂停队列。", len(sess.Messages())); err != nil {
+					_ = s.turns.Pause(id, true)
+				}
 				return
 			}
 			if status != "completed" {

@@ -319,7 +319,7 @@ func New(c Config) (*Server, error) {
 		mem.Close()
 		return nil, err
 	}
-	turnStore, err := turns.OpenResolved(filepath.Join(path, "turns"), runtimeStore.TurnsPath)
+	turnStore, err := turns.OpenRuntime(filepath.Join(path, "turns"), runtimeStore.Root(), runtimeStore.TurnsPath)
 	if err != nil {
 		runtimeStore.Close()
 		lifeStore.Close()
@@ -687,7 +687,7 @@ func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; media-src 'self' blob:; frame-src blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
 		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api" {
 			w.Header().Set("Cache-Control", "no-store")
 			s.setTransportHeaders(w)
@@ -711,7 +711,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 // version is the service version reported by /api/status.
-const version = "0.7.105"
+const version = "0.7.106"
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	model := s.config.Agent.Model
@@ -972,6 +972,12 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request) {
 	}
 	requestID := hex.EncodeToString(requestBytes[:])
 	s.mu.Lock()
+	if s.sessions[id] != sess {
+		s.mu.Unlock()
+		cancel()
+		fail(w, 409, "会话已经切换存储版本，请刷新后重试")
+		return
+	}
 	if s.closing || s.runs[id] != nil || len(s.runs) >= 4 {
 		closing, busy := s.closing, s.runs[id] != nil
 		s.mu.Unlock()

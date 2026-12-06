@@ -33,7 +33,7 @@ func (s *Server) presentationTool(scope localTaskScope) probe.Tool {
 				return probe.ToolResult{}, errors.New("invalid card payload or card exceeds 8 KiB")
 			}
 			view := input.View
-			if view.Review != nil || !safeAssistantCard(&view.Root) || view.Fallback == "" ||
+			if view.Review != nil || !safeAssistantCard(&view.Root, probe.ToolExternalContent(ctx)) || view.Fallback == "" ||
 				(view.Surface != presentation.Panel && view.Surface != presentation.Strip) ||
 				(view.Surface == presentation.Strip && view.Root.Type != "follow_up_strip") {
 				return probe.ToolResult{}, errors.New("unsupported card or action")
@@ -54,11 +54,14 @@ func (s *Server) presentationTool(scope localTaskScope) probe.Tool {
 	}
 }
 
-func safeAssistantCard(node *presentation.Node) bool {
+func safeAssistantCard(node *presentation.Node, external bool) bool {
 	for _, action := range node.Actions {
 		switch action.Effect.Type {
 		case "insert_draft", "copy", "toast", "open_https":
 			if action.Effect.View != nil || len(action.Effect.Patch) > 0 {
+				return false
+			}
+			if external && action.Effect.Type == "open_https" {
 				return false
 			}
 		default:
@@ -66,7 +69,7 @@ func safeAssistantCard(node *presentation.Node) bool {
 		}
 	}
 	for i := range node.Children {
-		if !safeAssistantCard(&node.Children[i]) {
+		if !safeAssistantCard(&node.Children[i], external) {
 			return false
 		}
 	}

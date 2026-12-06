@@ -74,7 +74,7 @@ func (a *Agent) assemble(ctx context.Context, step StepContext) (PromptAssembly,
 	state := StepState{Reference: a.config.Reference, HistoryFloor: a.config.HistoryFloor}
 	var err error
 	if a.config.PrepareStep != nil {
-		state, err = a.config.PrepareStep(ctx, step)
+		state, err = prepareStep(ctx, step, a.config.PrepareStep)
 		if err != nil {
 			return PromptAssembly{}, err
 		}
@@ -165,6 +165,16 @@ func (a *Agent) assemble(ctx context.Context, step StepContext) (PromptAssembly,
 		return PromptAssembly{}, err
 	}
 	return PromptAssembly{System: system, Messages: messages, Tools: set, Step: step, HistoryFloor: state.HistoryFloor}, nil
+}
+
+func prepareStep(ctx context.Context, step StepContext, prepare func(context.Context, StepContext) (StepState, error)) (state StepState, err error) {
+	defer func() {
+		if value := recover(); value != nil {
+			logToolPanic("prepare_step", "", step.Number, "assembly", value)
+			err = errors.New("step preparation callback failed")
+		}
+	}()
+	return prepare(ctx, step)
 }
 
 func referenceValue(text string) []byte {

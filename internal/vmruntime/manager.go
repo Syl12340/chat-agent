@@ -262,8 +262,28 @@ func (m *Manager) Destroy(ctx context.Context, session, role string) error {
 		e.state = "degraded"
 		return err
 	}
-	delete(m.entries, key)
+	if m.entries[key] == e {
+		delete(m.entries, key)
+	}
 	return nil
+}
+
+// DestroySession also works after the session deletion has been registered and
+// the role can no longer be read through the session API.
+func (m *Manager) DestroySession(ctx context.Context, session string) error {
+	m.mu.Lock()
+	var roles []string
+	for key := range m.entries {
+		if key.session == session {
+			roles = append(roles, key.role)
+		}
+	}
+	m.mu.Unlock()
+	var failures []error
+	for _, role := range roles {
+		failures = append(failures, m.Destroy(ctx, session, role))
+	}
+	return errors.Join(failures...)
 }
 
 // Close stops admission before joining and cleaning up all known guests. Failed

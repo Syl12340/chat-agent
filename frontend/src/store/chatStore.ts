@@ -1608,12 +1608,16 @@ export class ChatStore {
     const sid = this.currentSessionId
     if (!sid) return
     const load = async () => {
-      this.artifactDrawer = { open: true, title: '原作业状态', eyebrow: toolName, loading: true }
+      if (this.currentSessionId !== sid) return
+      this.closeArtifactDrawer()
+      const loading: ArtifactDrawerState = { open: true, title: '原作业状态', eyebrow: toolName, loading: true }
+      this.artifactDrawer = loading
       this.emit()
       try {
         const result = await this.client.json<Record<string, unknown>>(
           `/api/sessions/${encodeURIComponent(sid)}/operations/${encodeURIComponent(toolName)}/${encodeURIComponent(operationId)}`,
         )
+        if (this.artifactDrawer !== loading || this.currentSessionId !== sid) return
         this.artifactDrawer = {
           open: true,
           title: '原作业状态',
@@ -1623,6 +1627,7 @@ export class ChatStore {
           onReload: () => { void load() },
         }
       } catch (error) {
+        if (this.artifactDrawer !== loading || this.currentSessionId !== sid) return
         this.artifactDrawer = {
           open: true,
           title: '原作业状态',

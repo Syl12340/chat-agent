@@ -33,6 +33,16 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "会话正在生成，请先停止")
 		return
 	}
+	deleteID, err := s.runtime.BeginSessionDeletion(id)
+	if err != nil {
+		s.mu.Unlock()
+		if errors.Is(err, os.ErrNotExist) {
+			fail(w, 404, "会话不存在")
+		} else {
+			fail(w, 503, "无法登记会话删除，请稍后重试")
+		}
+		return
+	}
 	sess := s.sessions[id]
 	delete(s.sessions, id)
 	s.mu.Unlock()
@@ -43,10 +53,11 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	deleteID, err := s.runtime.BeginSessionDeletion(id)
-	if err != nil {
-		fail(w, 503, "无法登记会话删除，请稍后重试")
-		return
+	if s.vmManager != nil {
+		if err := s.vmManager.DestroySession(r.Context(), id); err != nil {
+			writeJSON(w, 503, map[string]any{"error": "删除已登记，沙箱实例尚未释放，请再次删除以继续", "delete_id": deleteID})
+			return
+		}
 	}
 	if s.workspaceOperations != nil {
 		if err := s.workspaceOperations.StopSessionOperations(r.Context(), id); err != nil {

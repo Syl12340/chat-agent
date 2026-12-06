@@ -81,7 +81,7 @@ func admissibleWithExternalContent(name string) bool {
 		"web_search", "web_fetch", "web_open", "web_read", "web_script", "courseware_list", "courseware_read",
 		"literature_search", "literature_read",
 		"workspace_env", "workspace_list", "workspace_read", "workspace_search", "workspace_batch_inspect",
-		"local_job_status",
+		"local_job_status", "present_card",
 		"image_health", "image_status", "decide", "read_tool_output", "update_task_plan", requestToolsName:
 		return true
 	}
@@ -173,7 +173,7 @@ func (r *ToolRegistry) resolve(ctx context.Context, step StepContext, requested 
 			continue
 		}
 		if tool.definition.Available != nil {
-			ok, err := tool.definition.Available(ctx, step)
+			ok, err := toolAvailable(ctx, step, tool.definition)
 			if err != nil {
 				return nil, fmt.Errorf("tool availability failed: %s", tool.definition.Name)
 			}
@@ -233,6 +233,16 @@ func (r *ToolRegistry) resolve(ctx context.Context, step StepContext, requested 
 		set.byName[tool.definition.Name] = tool
 	}
 	return set, nil
+}
+
+func toolAvailable(ctx context.Context, step StepContext, tool Tool) (available bool, err error) {
+	defer func() {
+		if value := recover(); value != nil {
+			logToolPanic(tool.Name, "", step.Number, "availability", value)
+			err = errors.New("tool availability callback failed")
+		}
+	}()
+	return tool.Available(ctx, step)
 }
 
 func toolRequest(deferred []string, request func([]string)) (registeredTool, error) {

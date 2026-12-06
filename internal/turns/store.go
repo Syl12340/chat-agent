@@ -92,13 +92,15 @@ type state struct {
 type PathResolver func(sessionID string) (string, error)
 
 type Store struct {
-	mu         sync.Mutex
-	dir, lock  string
-	closed     bool
-	cache      map[string]*state
-	checkpoint map[string]time.Time
-	resolver   PathResolver
-	paths      map[string]string
+	mu          sync.Mutex
+	dir, lock   string
+	closed      bool
+	cache       map[string]*state
+	checkpoint  map[string]time.Time
+	resolver    PathResolver
+	paths       map[string]string
+	archiveRoot string
+	archives    map[string]map[string]record
 }
 
 func Open(dir string) (*Store, error) {
@@ -112,6 +114,17 @@ func OpenResolved(dir string, resolver PathResolver) (*Store, error) {
 	return open(dir, resolver)
 }
 
+// OpenRuntime places archived receipts outside individual generations. They
+// belong to the session and survive a latest-turn rewrite, but are removed
+// with the session itself.
+func OpenRuntime(dir, runtimeRoot string, resolver PathResolver) (*Store, error) {
+	s, err := OpenResolved(dir, resolver)
+	if err == nil {
+		s.archiveRoot = runtimeRoot
+	}
+	return s, err
+}
+
 func open(dir string, resolver PathResolver) (*Store, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
@@ -120,7 +133,7 @@ func open(dir string, resolver PathResolver) (*Store, error) {
 	if err := storage.ClaimLock(lock); err != nil {
 		return nil, err
 	}
-	return &Store{dir: dir, lock: lock, cache: map[string]*state{}, checkpoint: map[string]time.Time{}, resolver: resolver, paths: map[string]string{}}, nil
+	return &Store{dir: dir, lock: lock, cache: map[string]*state{}, checkpoint: map[string]time.Time{}, resolver: resolver, paths: map[string]string{}, archives: map[string]map[string]record{}}, nil
 }
 func clone(st *state) *state {
 	out := *st
@@ -274,7 +287,22 @@ func (s *Store) saveProjection(st *state, purge bool) error {
 		return err
 	}
 	if len(b) > ledgerLimit {
-		return ErrLimit
+		// History and run logs hold the full replies and operation receipts.
+		// Reclaim display payloads from older settled rows before refusing a
+		// write. Keep the newest rows and all live work intact.
+		for i := range st.Items[:max(0, len(st.Items)-8)] {
+			r := &st.Items[i]
+			if r.Status != "running" && r.Status != "queued" {
+				r.Text, r.ReasoningContent, r.Tools = "", "", nil
+			}
+		}
+		b, err = json.Marshal(st)
+		if err != nil {
+			return err
+		}
+		if len(b) > ledgerLimit {
+			return ErrLimit
+		}
 	}
 	path, err := s.path(st.SessionID)
 	if err != nil {
@@ -398,7 +426,19 @@ func (s *Store) enqueue(id, rid, content, mode, model, thinking string, images [
 			pending++
 		}
 	}
-	if pending >= 8 || len(st.Items) >= 2048 {
+	archived, err := s.archived(id)
+	if err != nil {
+		return Turn{}, false, err
+	}
+	if r, ok := archived[rid]; ok {
+		if r.Digest != hash {
+			return Turn{}, false, ErrConflict
+		}
+		turn := r.Turn
+		turn.Content, turn.Images = content, append([]media.Image(nil), images...)
+		return turn, true, nil
+	}
+	if pending >= 8 {
 		return Turn{}, false, ErrLimit
 	}
 	if previous != "" {
@@ -411,6 +451,12 @@ func (s *Store) enqueue(id, rid, content, mode, model, thinking string, images [
 		}
 	}
 	next := clone(st)
+	if err := s.archiveSettled(next, archived); err != nil {
+		return Turn{}, false, err
+	}
+	if len(next.Items) >= 2048 {
+		return Turn{}, false, ErrLimit
+	}
 	if previous != "" {
 		next.Paused = false
 	}
@@ -514,6 +560,13 @@ func (s *Store) Get(id, rid string) (Turn, error) {
 			return cloneTurn(r.Turn), nil
 		}
 	}
+	archived, err := s.archived(id)
+	if err != nil {
+		return Turn{}, err
+	}
+	if r, ok := archived[rid]; ok {
+		return r.Turn, nil
+	}
 	return Turn{}, ErrNotFound
 }
 
@@ -554,12 +607,18 @@ func (s *Store) Delete(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.cache, id)
+	delete(s.archives, id)
 	path, pathErr := s.path(id)
 	if pathErr != nil {
 		return pathErr
 	}
 	delete(s.paths, id)
 	delete(s.checkpoint, id)
+	if s.archiveRoot == "" {
+		if err := os.RemoveAll(s.archiveDir(id)); err != nil {
+			return err
+		}
+	}
 	if err := purgeProjectionBackups(path); err != nil {
 		return err
 	}
@@ -579,6 +638,7 @@ func (s *Store) Forget(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.cache, id)
+	delete(s.archives, id)
 	delete(s.paths, id)
 	delete(s.checkpoint, id)
 }
@@ -800,6 +860,44 @@ func (s *Store) FinishWithReasoning(id, batch, status, text, reasoning, message 
 	}
 	if status != "completed" {
 		next.Paused = true
+	}
+	return s.save(next)
+}
+
+// InterruptRunning is the worker's last settlement path after an unexpected
+// failure. Leave unknown external outcomes in the run log without retrying.
+func (s *Store) InterruptRunning(id, message string, end int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, err := s.load(id)
+	if err != nil {
+		return err
+	}
+	next := clone(st)
+	next.Paused = true
+	for i := range next.Items {
+		item := &next.Items[i]
+		if item.Status != "running" {
+			continue
+		}
+		item.Status, item.Error, item.EndIndex = "interrupted", message, end
+		for j := range item.Tools {
+			tool := &item.Tools[j]
+			if tool.Status == "running" || tool.Approval != nil {
+				tool.Approval = nil
+				tool.Status = "unfinished"
+				tool.Error = "运行中断，请核对作业结果"
+			}
+		}
+	}
+	if err := s.save(next); !errors.Is(err, ErrLimit) {
+		return err
+	}
+	for i := range next.Items {
+		item := &next.Items[i]
+		if item.Status == "interrupted" {
+			item.Text, item.ReasoningContent, item.Tools = "", "", nil
+		}
 	}
 	return s.save(next)
 }

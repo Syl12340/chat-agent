@@ -23,6 +23,7 @@ export function CoursewareView({ roleId, initialDocument, initialOffset = 0 }: S
   const [pdfURL, setPDFURL] = useState('')
   const [original, setOriginal] = useState(false)
   const [readError, setReadError] = useState('')
+  const embeddedPDF = navigator.pdfViewerEnabled === true && !/ChatAgentAndroid\//.test(navigator.userAgent)
   const offset = offsets.at(-1) || 0
   const { msg, setMsg, reload } = useSectionRequest(async (read, signal) => {
     const list = await read<CoursewareItem[]>(`/api/courseware?role_id=${encodeURIComponent(roleId)}`)
@@ -84,8 +85,8 @@ export function CoursewareView({ roleId, initialDocument, initialOffset = 0 }: S
         onClick={() => setOriginal(value => !value)}>{original ? '查看提取文本' : '查看 PDF 原页'}</button>}
       {readError && <p className={css.error} role="alert">{readError}</p>}
       {original && pdfURL && <>
-        <iframe className={css.coursewarePDF} title={selected.name} src={pdfURL + '#page=' + (excerpt?.source_ref.start_page || 1)} sandbox="" />
-        <a href={pdfURL} download={selected.name}>下载 PDF 原件</a>
+        {embeddedPDF && <iframe className={css.coursewarePDF} title={selected.name} src={pdfURL + '#page=' + (excerpt?.source_ref.start_page || 1)} />}
+        <a className={css.btn} href={pdfURL} download={selected.name}>{embeddedPDF ? '下载 PDF 原件' : '下载 PDF 原件后打开'}</a>
       </>}
       {!original && excerpt && <>
         <pre className={css.coursewareText}>{excerpt.excerpt}</pre>

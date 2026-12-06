@@ -29,20 +29,17 @@ func (s *Server) modelUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	byModel := make(map[string]*modelMeasurements)
-	cutoff := time.Now().AddDate(0, 0, -days)
+	cutoff := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
 	for _, entry := range entries {
 		if r.Context().Err() != nil {
 			return
 		}
-		items, _, err := s.turns.List(entry.ID)
+		items, err := s.turns.UsageSince(entry.ID, cutoff)
 		if err != nil {
-			continue
+			fail(w, 503, "部分会话的用量记录暂时不可读")
+			return
 		}
 		for _, turn := range items {
-			if turn.CreatedAt.Before(cutoff) || turn.Stats.Steps == 0 ||
-				(turn.BatchID != "" && turn.BatchID != turn.ID) {
-				continue
-			}
 			model := turn.Model
 			if model == "" {
 				model = "未记录模型"
