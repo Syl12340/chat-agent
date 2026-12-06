@@ -410,7 +410,7 @@ func (p *ChatCompletionsProvider) Stream(ctx context.Context, input ModelRequest
 			if firstToken > 0 {
 				timing.FirstTokenMS = firstToken.Milliseconds()
 			}
-			emit(Event{Type: EventUsage, Usage: &usage, Timing: &timing})
+			emit(Event{Type: EventUsage, Usage: &usage, Timing: &timing, Model: model})
 		}
 		return false, nil
 	}

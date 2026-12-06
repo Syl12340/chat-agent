@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"chat-agent/internal/probe"
+	"chat-agent/internal/turns"
 )
 
 type modelMeasurements struct {
@@ -15,6 +16,46 @@ type modelMeasurements struct {
 	Usage    probe.Usage `json:"usage"`
 	TTFTMS   int64       `json:"ttft_ms"`
 	DecodeMS int64       `json:"decode_ms"`
+}
+
+// accumulate folds one measured call into the row for the model that served it.
+func accumulate(byModel map[string]*modelMeasurements, model string, calls int, usage probe.Usage, ttft, decode int64) {
+	if calls == 0 && usage == (probe.Usage{}) {
+		return
+	}
+	if model == "" {
+		model = "未记录模型"
+	}
+	row := byModel[model]
+	if row == nil {
+		row = &modelMeasurements{Model: model}
+		byModel[model] = row
+	}
+	row.Calls += calls
+	row.Usage.Add(usage)
+	row.TTFTMS += ttft
+	row.DecodeMS += decode
+}
+
+// splitModelUsage attributes one turn to the models that actually served it.
+//
+// A turn that failed a step over to the fallback model carries that step in a row
+// of its own, so the total is not handed to the model the person picked. The rows
+// are a split of the total, so what is left after removing them belongs to the
+// requested model; a turn that failed over on its very first step leaves nothing
+// there and gets no row.
+func splitModelUsage(byModel map[string]*modelMeasurements, turn turns.Turn) {
+	stats := turn.Stats
+	calls, usage := stats.Steps, stats.Usage
+	ttft, decode := stats.TTFTMS, stats.DecodeMS
+	for _, row := range stats.Fallbacks {
+		calls -= row.Steps
+		usage.Sub(row.Usage)
+		ttft -= row.TTFTMS
+		decode -= row.DecodeMS
+		accumulate(byModel, row.Model, row.Steps, row.Usage, row.TTFTMS, row.DecodeMS)
+	}
+	accumulate(byModel, turn.Model, max(0, calls), usage, max(0, ttft), max(0, decode))
 }
 
 func (s *Server) modelUsage(w http.ResponseWriter, r *http.Request) {
@@ -40,19 +81,7 @@ func (s *Server) modelUsage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, turn := range items {
-			model := turn.Model
-			if model == "" {
-				model = "未记录模型"
-			}
-			measurements := byModel[model]
-			if measurements == nil {
-				measurements = &modelMeasurements{Model: model}
-				byModel[model] = measurements
-			}
-			measurements.Calls += turn.Stats.Steps
-			measurements.Usage.Add(turn.Stats.Usage)
-			measurements.TTFTMS += turn.Stats.TTFTMS
-			measurements.DecodeMS += turn.Stats.DecodeMS
+			splitModelUsage(byModel, turn)
 		}
 	}
 	items := make([]*modelMeasurements, 0, len(byModel))

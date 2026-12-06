@@ -471,7 +471,11 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 							if ev.Timing != nil {
 								timing = *ev.Timing
 							}
-							stats = stats.Step(*ev.Usage, timing)
+							// WireModel is the name the provider was actually asked
+							// for; Model can be a display alias for the same route,
+							// and comparing against the alias would read every
+							// normal step as a failover.
+							stats = stats.StepServed(choice.WireModel, ev.Model, *ev.Usage, timing)
 							for _, model := range s.chatModels() {
 								if model.ID == choice.Model {
 									stats.ContextWindow = model.ContextWindow

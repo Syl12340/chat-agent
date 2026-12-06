@@ -61,6 +61,20 @@ func (u *Usage) Add(other Usage) {
 	u.TotalTokens += other.TotalTokens
 }
 
+// Sub removes one part from a running total. It exists so a total accumulated
+// across several models can be split back into the route that produced each part.
+//
+// A part that claims more than the total is inconsistent input, so the result
+// clamps at zero instead of reporting a negative cost that never happened.
+func (u *Usage) Sub(other Usage) {
+	u.InputTokens = max(0, u.InputTokens-other.InputTokens)
+	u.OutputTokens = max(0, u.OutputTokens-other.OutputTokens)
+	u.CacheReadTokens = max(0, u.CacheReadTokens-other.CacheReadTokens)
+	u.CacheWriteTokens = max(0, u.CacheWriteTokens-other.CacheWriteTokens)
+	u.ReasoningTokens = max(0, u.ReasoningTokens-other.ReasoningTokens)
+	u.TotalTokens = max(0, u.TotalTokens-other.TotalTokens)
+}
+
 // CallTiming is when one model call started, produced its first token, and
 // finished.
 //

@@ -21,6 +21,21 @@ type TurnStats struct {
 	DecodeMS int64 `json:"decode_ms,omitempty"`
 	// TTFTMS is the summed time from request to first token, summed over steps.
 	TTFTMS int64 `json:"ttft_ms,omitempty"`
+	// Fallbacks are the steps that ran on a model other than the one the turn was
+	// submitted with, one row per model. Their usage is already inside Usage; these
+	// rows exist so a total can be split back into the routes that produced it. Nil
+	// on the usual turn where every step ran where it was asked to, which keeps such
+	// a record byte-compatible with the format written before this field existed.
+	Fallbacks []ModelUsage `json:"fallbacks,omitempty"`
+}
+
+// ModelUsage is what one model spent on part of a turn.
+type ModelUsage struct {
+	Model    string      `json:"model"`
+	Steps    int         `json:"steps,omitempty"`
+	Usage    probe.Usage `json:"usage"`
+	TTFTMS   int64       `json:"ttft_ms,omitempty"`
+	DecodeMS int64       `json:"decode_ms,omitempty"`
 }
 
 func (s TurnStats) isZero() bool {
@@ -44,6 +59,13 @@ func validTurnStats(s TurnStats) bool {
 	if s.Steps > 0 && usage == (probe.Usage{}) {
 		return false
 	}
+	// Fallback rows are a split of Usage, never an addition to it. A row that
+	// cannot be a real model call means the record was corrupted.
+	for _, row := range s.Fallbacks {
+		if row.Model == "" || row.Steps <= 0 || row.Usage == (probe.Usage{}) || row.DecodeMS < 0 || row.TTFTMS < 0 {
+			return false
+		}
+	}
 	return true
 }
 
@@ -55,6 +77,42 @@ func (s TurnStats) Step(usage probe.Usage, timing probe.CallTiming) TurnStats {
 	s.DecodeMS += timing.DecodeMS()
 	if timing.FirstTokenMS > 0 {
 		s.TTFTMS += timing.FirstTokenMS
+	}
+	return s
+}
+
+// StepServed is Step plus the route that served the call, so a turn whose steps
+// were answered by more than one model can still be attributed correctly.
+//
+// primary is the model the turn was submitted with; served is the one that
+// actually answered this call. A temporary failure can fail a step over to the
+// fallback model, and what the fallback billed belongs to the fallback. The usage
+// stays in Usage, because the total is what the turn cost, and any step on another
+// model is also kept in Fallbacks so that total can be split back into its routes.
+// A turn where every step ran where it was asked to records no rows at all.
+// Callers accumulate one turn on one goroutine, so the rows are appended in place.
+func (s TurnStats) StepServed(primary, served string, usage probe.Usage, timing probe.CallTiming) TurnStats {
+	s = s.Step(usage, timing)
+	if primary == "" || served == "" || served == primary {
+		return s
+	}
+	index := -1
+	for i := range s.Fallbacks {
+		if s.Fallbacks[i].Model == served {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		s.Fallbacks = append(s.Fallbacks, ModelUsage{Model: served})
+		index = len(s.Fallbacks) - 1
+	}
+	row := &s.Fallbacks[index]
+	row.Steps++
+	row.Usage.Add(usage)
+	row.DecodeMS += timing.DecodeMS()
+	if timing.FirstTokenMS > 0 {
+		row.TTFTMS += timing.FirstTokenMS
 	}
 	return s
 }

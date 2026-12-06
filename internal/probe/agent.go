@@ -236,7 +236,12 @@ type Event struct {
 	Usage *Usage
 	// Timing rides with Usage: throughput needs the gap between the first token and
 	// the last, which only the call itself can measure.
-	Timing       *CallTiming
+	Timing *CallTiming
+	// Model names the route that actually served this call. It rides with Usage
+	// because a step that failed over to the fallback model is billed by that
+	// model, not by the one the person picked - and a total attributed to the
+	// wrong model answers no question anyone asked.
+	Model        string
 	Step         int
 	HistoryIndex int
 	TaskPlan     string

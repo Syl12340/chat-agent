@@ -2,6 +2,8 @@ package turns
 
 import (
 	"encoding/json"
+	"reflect"
+	"strings"
 	"testing"
 
 	"chat-agent/internal/probe"
@@ -61,8 +63,73 @@ func TestTurnStatsAccumulateAndPersist(t *testing.T) {
 		t.Fatalf("want one turn, got %d", len(items))
 	}
 	got := items[0].Stats
-	if got != stats {
+	if !reflect.DeepEqual(got, stats) {
 		t.Fatalf("statistics changed across the ledger:\n got %+v\nwant %+v", got, stats)
+	}
+}
+
+// A step answered by the fallback model is billed by the fallback model. Its usage
+// stays in the turn total and is also kept as a row, so the total can be split back
+// into the routes that produced it.
+func TestTurnStatsKeepFallbackInsideTheTotal(t *testing.T) {
+	primary := probe.Usage{InputTokens: 100, OutputTokens: 20}
+	fallback := probe.Usage{InputTokens: 40, OutputTokens: 5}
+	stats := TurnStats{}
+	stats = stats.StepServed("ecnu-max", "ecnu-max", primary, probe.CallTiming{FirstTokenMS: 500, DoneMS: 1500})
+	stats = stats.StepServed("ecnu-max", "ecnu-lite", fallback, probe.CallTiming{FirstTokenMS: 200, DoneMS: 900})
+	// A later step can go back to the main route; the split must not double count it.
+	stats = stats.StepServed("ecnu-max", "ecnu-max", primary, probe.CallTiming{FirstTokenMS: 400, DoneMS: 1200})
+
+	if stats.Steps != 3 || stats.Usage.InputTokens != 240 || stats.Usage.OutputTokens != 45 {
+		t.Fatalf("total = %+v over %d steps, want every step counted once", stats.Usage, stats.Steps)
+	}
+	if len(stats.Fallbacks) != 1 {
+		t.Fatalf("fallbacks = %+v, want one row", stats.Fallbacks)
+	}
+	row := stats.Fallbacks[0]
+	if row.Model != "ecnu-lite" || row.Steps != 1 || row.Usage != fallback {
+		t.Fatalf("fallback row = %+v, want the one failed-over step", row)
+	}
+	if !validTurnStats(stats) {
+		t.Fatal("a turn with a fallback row is a valid measurement")
+	}
+	if split := stats.Usage.InputTokens - row.Usage.InputTokens; split != 200 {
+		t.Fatalf("requested-model share = %d, want 200 after removing the fallback", split)
+	}
+}
+
+// The usual turn records nothing new, which is what keeps its ledger readable by a
+// build that predates the fallback rows.
+func TestTurnStatsRecordNothingWhenEveryStepRanWhereAsked(t *testing.T) {
+	stats := TurnStats{}
+	stats = stats.StepServed("ecnu-max", "ecnu-max", probe.Usage{OutputTokens: 5}, probe.CallTiming{DoneMS: 100})
+	if stats.Fallbacks != nil {
+		t.Fatalf("fallbacks = %+v, want none on a turn that never failed over", stats.Fallbacks)
+	}
+	raw, err := json.Marshal(stats)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "fallbacks") {
+		t.Fatalf("ledger row = %s, want no fallback field", raw)
+	}
+}
+
+// A fallback row that cannot describe a real call means the record is damaged.
+func TestValidTurnStatsRejectsBrokenFallback(t *testing.T) {
+	base := TurnStats{Usage: probe.Usage{OutputTokens: 5}, Steps: 1}
+	broken := base
+	broken.Fallbacks = []ModelUsage{{Steps: 1, Usage: probe.Usage{OutputTokens: 1}}}
+	if validTurnStats(broken) {
+		t.Fatal("a fallback row without a model must be refused")
+	}
+	broken.Fallbacks = []ModelUsage{{Model: "ecnu-lite", Usage: probe.Usage{OutputTokens: 1}}}
+	if validTurnStats(broken) {
+		t.Fatal("a fallback row without steps must be refused")
+	}
+	broken.Fallbacks = []ModelUsage{{Model: "ecnu-lite", Steps: 1}}
+	if validTurnStats(broken) {
+		t.Fatal("a fallback row without usage must be refused")
 	}
 }
 
