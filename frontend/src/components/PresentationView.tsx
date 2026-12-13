@@ -9,20 +9,14 @@ import type {
 import css from './PresentationView.module.css'
 import { EmbeddedInteractive } from './MarkdownView.tsx'
 import { chatStore } from '../store/chatStore.ts'
+import { calculate, snapToStep } from './calculator.ts'
 
 type Grade = { componentID: string; submit: (choice: string) => Promise<string> }
 type DiffAction = (label: string, diff: string, artifactRef?: string) => void
 
-function calculate(formula: string | undefined, values: number[]): number {
-  const [a = 0, b = 0, c = 0] = values
-  if (formula === 'compound_growth') return a * Math.pow(1 + b / 100, c)
-  if (formula === 'quota_matrix') return a * b - c
-  return a * b
-}
-
 function Calculator({ node }: { node: PresentationNode }) {
   const sliders = node.sliders || []
-  const [values, setValues] = useState(() => sliders.map(item => item.default))
+  const [values, setValues] = useState(() => sliders.map(item => snapToStep(item, item.default)))
   const result = calculate(node.formula, values)
   const first = sliders[0]
   const series = first ? Array.from({ length: 17 }, (_, index) =>
@@ -37,7 +31,7 @@ function Calculator({ node }: { node: PresentationNode }) {
       <input type="range" min={slider.min} max={slider.max} step={slider.step} value={values[index]}
         onChange={event => {
           const value = event.currentTarget.valueAsNumber
-          setValues(current => current.map((item, i) => i === index ? value : item))
+          setValues(current => current.map((item, i) => i === index ? snapToStep(slider, value) : item))
         }} />
     </label>)}
     <output className={css.metricValue} aria-label="试算结果">{result.toLocaleString('zh-CN', { maximumFractionDigits: 2 })} {node.unit}</output>
