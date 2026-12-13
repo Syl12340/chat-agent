@@ -859,15 +859,20 @@ export class ChatStore {
     this.isLoading = true
     this.noticeText = ''
     this.emit()
+    let failed = false
     try {
       await this.createSession()
       this.resetSessionPreviews()
       this.pendingSubmission = null
       this.schedulePoll()
     } catch (error) {
+      failed = true
       this.setNotice((error as Error).message || '创建新会话失败。')
     } finally {
       this.isLoading = false
+      // Same reason as selectSession: the previous conversation is still on screen
+      // and must keep refreshing after the switch fails.
+      if (failed) this.schedulePoll()
       this.emit()
     }
   }
@@ -879,6 +884,7 @@ export class ChatStore {
     this.isLoading = true
     this.noticeText = ''
     this.emit()
+    let failed = false
     try {
       const history = await this.client.json<SessionHistoryPayload>(`/api/sessions/${encodeURIComponent(id)}/messages`)
       if (epoch !== this.sessionEpoch || !this.token) return
@@ -896,12 +902,17 @@ export class ChatStore {
       void this.refreshHostTools()
       this.schedulePoll()
     } catch (error) {
+      failed = true
       if (epoch === this.sessionEpoch) {
         this.setNotice((error as Error).message || '读取会话失败。')
       }
     } finally {
       if (epoch === this.sessionEpoch) {
         this.isLoading = false
+        // The poller was stopped before the request. Staying on the previous
+        // conversation with nothing polling it would leave the screen looking live
+        // while it silently stopped updating.
+        if (failed) this.schedulePoll()
         this.emit()
       }
     }
