@@ -954,7 +954,7 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 	messages, offset := sess.MessagesAfter(offset, r.URL.Query().Get("after"))
 	var recovery *turnCheckpoint
 	if paused && !active && (channelValue == nil || channelValue.ConversationKind != "group") {
-		recovery = s.recoverableCheckpoint(r.PathValue("id"), items, offset+len(messages))
+		recovery, _ = s.recoverableCheckpoint(r.PathValue("id"), offset+len(messages))
 	}
 	writeJSON(w, 200, map[string]any{"id": r.PathValue("id"), "messages": visibleMessages(messages), "message_offset": offset, "active": active, "waiting": waiting, "role_id": sess.RoleID(), "summary": sess.Summary(), "turns": items, "queue_paused": paused, "recovery": recovery, "activity": activity, "channel": channelValue, "reply_rhythm": replyRhythm, "ui_context_floor": floor, "protocol_version": remoteProtocolVersion, "generation": s.transportGeneration, "resync": s.transportResync(r)})
 }

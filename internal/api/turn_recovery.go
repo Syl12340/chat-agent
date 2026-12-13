@@ -57,16 +57,18 @@ func (s *Server) resumeReconciledRemote(operation string) {
 	if s.closing || s.runs[task.SessionID] != nil || s.publicChannelSession(task.SessionID) {
 		return
 	}
-	items, paused, err := s.turns.List(task.SessionID)
+	// The batch root is not necessarily the last message: a long turn collects
+	// supplements after it, and the transcript window can start past it.
+	items, paused, err := s.turns.LatestBatch(task.SessionID)
 	if err != nil || !paused || len(items) == 0 {
 		return
 	}
-	last, ok := turns.RecoveryRoot(items)
-	if !ok || last.ID != task.RequestID || last.Status != "interrupted" ||
-		state.HistoryIndex <= last.StartIndex || state.HistoryIndex > len(sess.Messages()) {
+	root, ok := turns.RecoveryRoot(items)
+	if !ok || root.ID != task.RequestID || root.Status != "interrupted" ||
+		state.HistoryIndex <= root.StartIndex || state.HistoryIndex > len(sess.Messages()) {
 		return
 	}
-	if _, err := s.selectChat(last.Model, last.Thinking); err != nil {
+	if _, err := s.selectChat(root.Model, root.Thinking); err != nil {
 		return
 	}
 	if !s.canStartLocked() {
@@ -77,7 +79,7 @@ func (s *Server) resumeReconciledRemote(operation string) {
 		return
 	}
 	message := "远端已补交原操作回执。先用 local_job_status 查询原编号 " + operation + "，根据已有结果继续。禁止重放该操作。"
-	if _, duplicate, err := s.turns.ResumeCheckpoint(task.SessionID, recoveryID(last.ID), last.ID, message, last.Model, last.Thinking); err != nil || duplicate {
+	if _, duplicate, err := s.turns.ResumeCheckpoint(task.SessionID, recoveryID(root.ID), root.ID, message, root.Model, root.Thinking); err != nil || duplicate {
 		return
 	}
 	s.startTurnWorkerLocked(task.SessionID, sess)
@@ -129,19 +131,26 @@ func recoveryID(previous string) string {
 	return fmt.Sprintf("%s%x", recoveryRequestPrefix, sha256.Sum256([]byte(previous)))
 }
 
-func (s *Server) recoverableCheckpoint(id string, items []turns.Turn, historySize int) *turnCheckpoint {
-	if len(items) == 0 {
-		return nil
+// recoverableCheckpoint reports the saved step of the newest batch, together with
+// the batch root it belongs to.
+//
+// The batch is read on its own rather than taken from the transcript window: a long
+// turn collects supplements after its root, and once it has collected enough the
+// window starts past the root, so the batch would look unrecoverable.
+func (s *Server) recoverableCheckpoint(id string, historySize int) (*turnCheckpoint, turns.Turn) {
+	items, _, err := s.turns.LatestBatch(id)
+	if err != nil || len(items) == 0 {
+		return nil, turns.Turn{}
 	}
-	last, ok := turns.RecoveryRoot(items)
+	root, ok := turns.RecoveryRoot(items)
 	if !ok {
-		return nil
+		return nil, turns.Turn{}
 	}
 	point, err := s.readTurnCheckpoint(id)
-	if err != nil || point.RequestID != last.ID || point.Step < 1 || point.HistoryEnd <= last.StartIndex || point.HistoryEnd > historySize {
-		return nil
+	if err != nil || point.RequestID != root.ID || point.Step < 1 || point.HistoryEnd <= root.StartIndex || point.HistoryEnd > historySize {
+		return nil, turns.Turn{}
 	}
-	return &point
+	return &point, root
 }
 
 func (s *Server) recoverTurn(w http.ResponseWriter, r *http.Request) {
@@ -168,7 +177,7 @@ func (s *Server) recoverTurn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	point := s.recoverableCheckpoint(id, items, len(sess.Messages()))
+	point, original := s.recoverableCheckpoint(id, len(sess.Messages()))
 	if !paused || s.runs[id] != nil || point == nil || point.RequestID != previous || s.publicChannelSession(id) {
 		fail(w, 409, "没有可恢复的当前步骤，请刷新会话")
 		return
@@ -177,7 +186,6 @@ func (s *Server) recoverTurn(w http.ResponseWriter, r *http.Request) {
 		fail(w, 429, "同时生成的会话过多")
 		return
 	}
-	original, _ := turns.RecoveryRoot(items)
 	if _, err := s.selectChat(original.Model, original.Thinking); err != nil {
 		fail(w, 409, "原模型已不可用，请选择模型后发送新消息")
 		return

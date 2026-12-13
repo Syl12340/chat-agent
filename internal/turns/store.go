@@ -641,6 +641,42 @@ func (s *Store) List(id string) ([]Turn, bool, error) {
 	}
 	return out, st.Paused, nil
 }
+
+// LatestBatch returns every turn of the newest batch, oldest first.
+//
+// List bounds itself to the transcript window a screen can show. Recovery must not
+// read that window: a long turn collects supplements after its root, so once it has
+// enough of them the window starts past the root and the batch looks like a pile of
+// children with no beginning. This returns the batch itself instead.
+func (s *Store) LatestBatch(id string) ([]Turn, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, err := s.load(id)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(st.Items) == 0 {
+		return nil, st.Paused, nil
+	}
+	last := st.Items[len(st.Items)-1]
+	batch := last.BatchID
+	if batch == "" {
+		batch = last.ID
+	}
+	start := len(st.Items) - 1
+	for start > 0 {
+		item := st.Items[start-1]
+		if item.ID != batch && item.BatchID != batch {
+			break
+		}
+		start--
+	}
+	out := make([]Turn, 0, len(st.Items)-start)
+	for _, r := range st.Items[start:] {
+		out = append(out, cloneTurn(r.Turn))
+	}
+	return out, st.Paused, nil
+}
 func (s *Store) HasQueued(id string) (bool, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
