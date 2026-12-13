@@ -46,6 +46,55 @@ func RenderText(input string) string {
 	return text
 }
 
+// VisibleText is what the reply reads as when it stays one message: the explicit
+// separator becomes the blank line it stands for. The separator only applies
+// outside code fences, where the same three characters are the reply's own
+// content and rewriting them would corrupt whatever the person was shown.
+func VisibleText(input string) string {
+	text := RenderText(input)
+	parts, explicit := explicitBubbles(text)
+	if !explicit {
+		return text
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// explicitBubbles splits on the legacy explicit separator, but only where it is a
+// separator. Inside a fence it is content, and a fence is tracked across lines so a
+// reply that merely mentions the characters is not broken apart.
+func explicitBubbles(text string) ([]string, bool) {
+	var parts, current []string
+	flush := func() {
+		if joined := strings.TrimSpace(strings.Join(current, "\n")); joined != "" {
+			parts = append(parts, joined)
+		}
+		current = current[:0]
+	}
+	explicit, inFence := false, false
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			inFence = !inFence
+			current = append(current, line)
+			continue
+		}
+		if inFence || !strings.Contains(line, "|||") {
+			current = append(current, line)
+			continue
+		}
+		explicit = true
+		for i, piece := range strings.Split(line, "|||") {
+			if i > 0 {
+				flush()
+			}
+			if piece = strings.TrimSpace(piece); piece != "" {
+				current = append(current, piece)
+			}
+		}
+	}
+	flush()
+	return parts, explicit
+}
+
 // RenderBubbles projects a short conversational reply into at most three IM
 // messages. It mirrors the web projection: explicit legacy separators and
 // short blank-line paragraphs may split, while Markdown structures remain one
@@ -56,22 +105,17 @@ func RenderBubbles(input string) []string {
 	if text == "" {
 		return nil
 	}
-	explicit := strings.Contains(text, "|||")
-	visible := strings.ReplaceAll(text, "|||", "\n\n")
+	parts, explicit := explicitBubbles(text)
+	visible := text
+	if explicit {
+		visible = strings.Join(parts, "\n\n")
+	} else {
+		// No marker: short blank-line paragraphs may still split, which is the
+		// shape a conversational reply usually has.
+		parts = blankLineBubbles(text)
+	}
 	if utf8.RuneCountInString(text) > 1200 || structuredReply(visible) {
 		return []string{strings.TrimSpace(visible)}
-	}
-	separator := "\n\n"
-	if explicit {
-		separator = "|||"
-	}
-	raw := strings.Split(text, separator)
-	parts := make([]string, 0, len(raw))
-	for _, item := range raw {
-		item = strings.TrimSpace(item)
-		if item != "" {
-			parts = append(parts, item)
-		}
 	}
 	if len(parts) < 2 || len(parts) > 3 {
 		return []string{strings.TrimSpace(visible)}
@@ -79,6 +123,16 @@ func RenderBubbles(input string) []string {
 	for _, part := range parts {
 		if utf8.RuneCountInString(part) > 600 {
 			return []string{strings.TrimSpace(visible)}
+		}
+	}
+	return parts
+}
+
+func blankLineBubbles(text string) []string {
+	var parts []string
+	for _, item := range strings.Split(text, "\n\n") {
+		if item = strings.TrimSpace(item); item != "" {
+			parts = append(parts, item)
 		}
 	}
 	return parts

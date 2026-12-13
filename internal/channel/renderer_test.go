@@ -22,3 +22,37 @@ func TestRenderBubbles(t *testing.T) {
 		t.Fatalf("structured reply was split: %#v", got)
 	}
 }
+
+// The separator is a marker. Inside a code fence the same three characters are the
+// reply's own content, and rewriting them there corrupts what the person was shown.
+func TestRenderBubblesKeepsSeparatorInsideCodeFence(t *testing.T) {
+	code := "看这段：\n\n```go\nconst sep = \"|||\" // 保留\n```\n\n就是这样。"
+	got := RenderBubbles(code)
+	if len(got) != 1 {
+		t.Fatalf("a reply with one code fence was split into %d parts: %#v", len(got), got)
+	}
+	if !strings.Contains(got[0], `"|||"`) {
+		t.Fatalf("the separator inside the fence was rewritten: %q", got[0])
+	}
+	if visible := VisibleText(code); !strings.Contains(visible, `"|||"`) {
+		t.Fatalf("VisibleText rewrote content inside the fence: %q", visible)
+	}
+}
+
+// Outside a fence the same characters are the marker the reply uses to ask for
+// separate messages, so they still split.
+func TestRenderBubblesSplitsOnSeparatorOutsideFence(t *testing.T) {
+	got := RenderBubbles("第一句。|||第二句。")
+	if len(got) != 2 || got[0] != "第一句。" || got[1] != "第二句。" {
+		t.Fatalf("reply = %#v, want two bubbles", got)
+	}
+}
+
+// A reply that only mentions the characters, with no fence around them, is content
+// too once it is structured Markdown - it just must not be rewritten.
+func TestVisibleTextLeavesContentWithoutFences(t *testing.T) {
+	got := VisibleText("单个回复，没有分隔符。")
+	if got != "单个回复，没有分隔符。" {
+		t.Fatalf("VisibleText = %q", got)
+	}
+}

@@ -25,7 +25,7 @@ func (s *Server) replyBubbles(record channelstore.OutboxRecord) []string {
 	if split {
 		return channelstore.RenderBubbles(record.Text)
 	}
-	text := strings.TrimSpace(strings.ReplaceAll(channelstore.RenderText(record.Text), "|||", "\n\n"))
+	text := strings.TrimSpace(channelstore.VisibleText(record.Text))
 	if text == "" {
 		return nil
 	}
