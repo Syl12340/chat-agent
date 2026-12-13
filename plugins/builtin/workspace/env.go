@@ -45,6 +45,7 @@ type environmentDescription struct {
 	TempDir              string            `json:"temp_dir"`
 	Network              string            `json:"network"`
 	WebBroker            string            `json:"web_broker,omitempty"`
+	BrokerWorkdir        string            `json:"broker_workdir,omitempty"`
 	Filesystem           string            `json:"filesystem"`
 	FileMode             string            `json:"file_mode"`
 	FileEditApproval     bool              `json:"file_edit_approval"`
@@ -59,6 +60,38 @@ type environmentDescription struct {
 // what is expected, so a missing tool shows up as missing instead of as a failure the
 // model has to interpret from a shell error.
 func (p *Plugin) environment(ctx context.Context, raw json.RawMessage) (pluginapi.Result, error) {
+	var query struct {
+		ID string `json:"operation_id"`
+	}
+	if len(raw) > 0 && json.Unmarshal(raw, &query) != nil {
+		return pluginapi.Result{}, os.ErrInvalid
+	}
+	if query.ID != "" {
+		session := probe.ToolSessionID(ctx)
+		if !storage.ValidID(query.ID) || !storage.ValidID(session) {
+			return pluginapi.Result{}, os.ErrInvalid
+		}
+		value, err := probe.AwaitReceipt(ctx, func(ctx context.Context) (string, error) {
+			result, e := p.shellOperation(ctx, session, shellRequest{Workspace: "server", Action: "status", OperationID: query.ID})
+			if e != nil {
+				return "", e
+			}
+			var status struct {
+				ID          string `json:"operation_id"`
+				Status      string `json:"status"`
+				Interactive bool   `json:"interactive,omitempty"`
+				Exit        *int   `json:"exit_code,omitempty"`
+				Stdout      int    `json:"stdout_bytes"`
+				Stderr      int    `json:"stderr_bytes"`
+			}
+			if json.Unmarshal([]byte(result.Output), &status) != nil || status.ID != query.ID || status.Status == "" {
+				return "", os.ErrInvalid
+			}
+			raw, err := json.Marshal(status)
+			return string(raw), err
+		})
+		return pluginapi.Result{Output: value}, err
+	}
 	return encoded(p.describeEnvironment(ctx, probe.ToolSessionID(ctx)))
 }
 
@@ -84,15 +117,31 @@ func (p *Plugin) describeEnvironment(ctx context.Context, session string) enviro
 		FileEditApproval:  !p.readOnly && !p.directEdits,
 	}
 	description.Workdir = p.shellCwd(session)
+	if p.shellWebEnabled() && sandboxReady() {
+		if p.worker != nil {
+			description.BrokerWorkdir = description.Workdir
+		}
+		description.Limits["broker_execution_seconds"] = strconv.Itoa(int(shellShortLimit / time.Second))
+		if shellJobsConfigured() {
+			description.Limits["broker_execution_seconds"] = strconv.Itoa(int(shellJobLimit / time.Second))
+		}
+	}
 	if p.worker != nil {
 		p.describeWorker(ctx, session, &description)
 		return description
+	}
+	if p.wslOffline {
+		description.Notes = append(description.Notes, "The dedicated WSL namespace worker did not pass the startup check. Scoped desktop file tools remain available. Restart the desktop after repairing the worker.")
 	}
 	description.Available = sandboxReady()
 	description.TaskCgroupConfigured = description.Available && shellJobsConfigured()
 	description.Network = "unavailable: no confined shell is enabled here"
 	description.Filesystem = "approved workspace via scoped file tools"
 	if description.Available {
+		description.Limits["max_execution_seconds"] = strconv.Itoa(int(shellShortLimit / time.Second))
+		if description.TaskCgroupConfigured {
+			description.Limits["max_execution_seconds"] = strconv.Itoa(int(shellJobLimit / time.Second))
+		}
 		description.ExecutorState = "local_ready"
 		description.Shell = developmentShell()
 		description.Home = "private to each execution"
@@ -104,15 +153,20 @@ func (p *Plugin) describeEnvironment(ctx context.Context, session string) enviro
 		description.Filesystem = "approved workspace and runtime paths; workspace writes require workspace-write"
 		if description.TaskCgroupConfigured {
 			description.Limits["wait_seconds"] = "2 before returning the active operation"
+			description.Limits["job_capacity"] = strconv.Itoa(shellQueueLimit)
+			description.Limits["read_slots"] = "1"
 			description.Limits["execution_seconds"] = "60 by default, up to 300"
 		} else {
 			description.Limits["execution_seconds"] = "up to 10, synchronous"
 		}
-		description.Limits["capture"] = "64 KiB per stream, paged"
+		description.Limits["capture"] = "2 MiB UTF-8 per stream for recent jobs, then 64 KiB prefix plus diagnostic tail"
 		description.Limits["cgroup"] = "configuration is checked when starting the operation"
 	}
 	description.Programs, description.Missing = discoverShellPrograms(description.Available)
 	description.Sandbox = sandbox.Probe()
+	if !description.Available && description.Sandbox.ABI > 0 && description.Sandbox.ABI < 4 {
+		description.Notes = append(description.Notes, "This shell requires Landlock ABI 4 or higher. The current kernel reports ABI "+strconv.Itoa(description.Sandbox.ABI)+".")
+	}
 	if description.Available {
 		description.Notes = append(description.Notes, "each call starts a fresh process; successful shell commands preserve working directory per conversation. Workspace-write caches persist under .ca-cache. Persist environment settings in workspace scripts and use workspace_share for delivery")
 		description.Notes = append(description.Notes, "programs were found on the runner PATH; start-up can still depend on sandbox policy or runtime dependencies")
@@ -162,6 +216,13 @@ func (p *Plugin) describeWorker(ctx context.Context, session string, description
 	description.Programs, description.Missing = info.Programs, info.Missing
 	info.Workdir, info.Programs, info.Missing = "", nil, nil
 	description.Worker = &info
+	if info.Arch != "" {
+		description.Arch = info.Arch
+	}
+	description.OS = "linux"
+	if _, wsl := p.worker.client.Transport.(wslRoundTrip); wsl {
+		description.ExecutionTarget = "desktop-wsl"
+	}
 	description.Shell = info.Shell
 	if info.FileMode == "read-only" {
 		description.FileMode = info.FileMode
@@ -180,21 +241,33 @@ func (p *Plugin) describeWorker(ctx context.Context, session string, description
 	if info.PersistentHome {
 		description.Home = "/home/agent; persistent per conversation, read-only in read-only mode"
 	}
-	description.Limits["wait_seconds"] = strconv.Itoa(int(shellWait/time.Second)) + " before returning the operation"
-	description.Limits["execution_seconds"] = strconv.Itoa(int(workerDefaultJobTime/time.Second)) + " by default, maximum " + strconv.Itoa(int(workerMaxJobTime/time.Second))
+	description.Limits["capture"] = "2 MiB UTF-8 per stream for recent jobs, 64 KiB prefix and diagnostic tail after expiry. Page by the two returned cursors."
+	if info.JobCapacity > 0 {
+		description.Limits["job_capacity"] = strconv.Itoa(info.JobCapacity)
+	}
+	if info.ReadSlots > 0 {
+		description.Limits["read_slots"] = strconv.Itoa(info.ReadSlots)
+	}
+	if info.LogBytes == 0 {
+		description.Limits["capture"] = "legacy worker, check capture_truncated and tail"
+	}
+	if info.MaxSeconds > 0 {
+		description.Limits["max_execution_seconds"] = strconv.Itoa(info.MaxSeconds)
+		description.Limits["execution_seconds"] = strconv.Itoa(int(workerDefaultJobTime/time.Second)) + " by default, maximum " + strconv.Itoa(info.MaxSeconds)
+	}
 	if info.TaskMemoryBytes != 0 {
 		description.Limits["task_memory_bytes"] = strconv.FormatUint(info.TaskMemoryBytes, 10)
 	}
 	if info.TaskPIDs != 0 {
 		description.Limits["task_pids"] = strconv.FormatUint(info.TaskPIDs, 10)
 	}
-	if p.shellWebEnabled() {
-		description.WebBroker = "For approved public HTTPS use workspace_download or web_access; brokered shell jobs run separately from the worker."
+	if description.Limits["broker_execution_seconds"] != "" {
+		description.WebBroker = "For approved public HTTPS use workspace_download or web_access. Brokered commands have a separate working directory and temporary home. Set cwd explicitly to use a project directory. Worker package proxy and PTY are unavailable in those commands."
 	}
 	description.Notes = []string{"programs were found on the worker PATH; runtime dependencies and sandbox policy still apply", "each run has a fresh shell; the successful working directory is saved per conversation"}
 	if info.PersistentHome {
 		description.Notes = []string{
-			"Use workspace_shell for arbitrary multi-step scripts (up to 32 KiB). Workspace and /home/agent persist; /tmp and processes are private to each operation. Working directory under /workspace survives normal exit, including command failure.",
+			"Use workspace_shell for arbitrary multi-step scripts (up to 32 KiB). Workspace and /home/agent persist; /tmp and processes are private to each operation. Only a successful command saves its next working directory under /workspace.",
 			"Install Python dependencies in a workspace venv (python3 -m venv .venv; .venv/bin/pip install ...); npm install works in the project and npm -g uses ~/.local. Go caches and user caches persist in HOME.",
 			"For environment variables or activation across operations, write ~/.config/chat-agent/env.sh; it is sourced by each shell. A shell export alone does not persist.",
 			"Use background=true for long jobs, then status/input/cancel with the original operation_id. Local servers and clients must run within the same active operation. Never resubmit an operation merely because its response was interrupted.",

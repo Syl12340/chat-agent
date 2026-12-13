@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"chat-agent/internal/pluginapi"
@@ -22,7 +23,7 @@ const NamespaceEntryMarker = "__shell-namespace-entry"
 const workerControlTimeout = 12 * time.Second
 const (
 	workerDefaultJobTime = 15 * time.Minute
-	workerMaxJobTime     = time.Hour
+	workerMaxJobTime     = 24 * time.Hour
 )
 
 func workerRequestTimeout(path string, body any) time.Duration {
@@ -49,6 +50,11 @@ func (p *Plugin) workerScope() string {
 }
 
 type workerInfo struct {
+	Arch            string            `json:"arch,omitempty"`
+	MaxSeconds      int               `json:"max_execution_seconds,omitempty"`
+	JobCapacity     int               `json:"job_capacity,omitempty"`
+	ReadSlots       int               `json:"read_slots,omitempty"`
+	LogBytes        int               `json:"log_bytes,omitempty"`
 	Disk            *shellDiskStatus  `json:"disk,omitempty"`
 	Backend         string            `json:"backend"`
 	Shell           string            `json:"shell"`
@@ -93,6 +99,9 @@ func (p *Plugin) ConfigureWorker(socket string) error {
 	if socket == "" {
 		return nil
 	}
+	if strings.HasPrefix(socket, "wsl:") {
+		return p.configureWSL(strings.TrimPrefix(socket, "wsl:"))
+	}
 	if !filepath.IsAbs(socket) || filepath.Clean(socket) != socket {
 		return errors.New("shell worker socket must be an absolute clean path")
 	}
@@ -105,6 +114,15 @@ func (p *Plugin) ConfigureWorker(socket string) error {
 	p.worker = &shellWorker{client: &http.Client{Transport: transport}, scope: p.workerScope()}
 	return nil
 }
+
+var errWorkerUnreachable = errors.New("worker socket unavailable; command was not dispatched")
+
+type workerRejection struct {
+	code    int
+	message string
+}
+
+func (r *workerRejection) Error() string { return r.message }
 
 func (w *shellWorker) call(ctx context.Context, path string, body any, output any) error {
 	ctx, cancel := context.WithTimeout(ctx, workerRequestTimeout(path, body))
@@ -126,18 +144,61 @@ func (w *shellWorker) call(ctx context.Context, path string, body any, output an
 	req.Header.Set("X-CA-Workspace", w.scope)
 	response, err := w.client.Do(req)
 	if err != nil {
+		var op *net.OpError
+		if errors.As(err, &op) && op.Op == "dial" {
+			return errWorkerUnreachable
+		}
 		return errors.New("shell worker did not respond; query the original operation before retrying")
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		message, _ := io.ReadAll(io.LimitReader(response.Body, 2048))
-		return errors.New(string(message))
+		if response.StatusCode >= 400 && response.StatusCode < 500 {
+			return &workerRejection{code: response.StatusCode, message: string(message)}
+		}
+		return errors.New("shell worker response unavailable")
 	}
-	return json.NewDecoder(io.LimitReader(response.Body, 256<<10)).Decode(output)
+	data, err := io.ReadAll(io.LimitReader(response.Body, (256<<10)+1))
+	if err != nil || len(data) > 256<<10 {
+		return errors.New("incomplete or oversized worker reply")
+	}
+	return json.Unmarshal(data, output)
 }
 
 func (w *shellWorker) execute(ctx context.Context, session, id string, args shellRequest) (pluginapi.Result, error) {
+	if err := ctx.Err(); err != nil {
+		return pluginapi.Result{}, err
+	}
 	var output json.RawMessage
 	err := w.call(ctx, "/v1/shell", workerCall{Session: session, ID: id, Scope: w.scope, Args: args}, &output)
-	return pluginapi.Result{Output: string(output)}, err
+	if id != "" && errors.Is(err, errWorkerUnreachable) {
+		return shellReply(id, args.Cwd, args.Mode, shellResult{Status: "SANDBOX_UNAVAILABLE", Detail: err.Error()}, 0)
+	}
+	var rejected *workerRejection
+	if errors.As(err, &rejected) {
+		return pluginapi.Result{}, err
+	}
+	expected := args.OperationID
+	if id != "" {
+		expected = id
+	}
+	var header struct {
+		Status      string `json:"status"`
+		OperationID string `json:"operation_id"`
+	}
+	if err == nil && json.Unmarshal(output, &header) == nil && header.Status != "" &&
+		(header.OperationID == expected || (header.OperationID == "" && header.Status == "SANDBOX_UNAVAILABLE")) {
+		return pluginapi.Result{Output: string(output)}, nil
+	}
+	// Once submission has started the command may have taken effect, even
+	// when no usable HTTP reply made it back. Do not redispatch or fall back.
+	if id != "" || args.Action == "input" || args.Action == "cancel" {
+		return shellReply(expected, args.Cwd, args.Mode, shellResult{
+			Status: "outcome_unknown", Detail: "Worker receipt not confirmed. Query action=status with this operation_id. Do not repeat the command or terminal input.",
+		}, 0)
+	}
+	if err == nil {
+		err = errors.New("shell worker returned a mismatched receipt")
+	}
+	return pluginapi.Result{}, err
 }

@@ -47,7 +47,7 @@ type surfaceDocument struct {
 	Items     []persistentSurface `json:"items"`
 }
 
-type surfaceStore struct{ dir string }
+type surfaceStore struct{ dir, cardID string }
 
 func (s surfaceStore) put(sessionID, roleID string, view presentation.View, expectedRevision int) (persistentSurface, error) {
 	if !validID(sessionID) || !validID(roleID) || !validID(view.ID) || expectedRevision < 0 {
@@ -57,12 +57,29 @@ func (s surfaceStore) put(sessionID, roleID string, view presentation.View, expe
 	if err != nil {
 		return persistentSurface{}, err
 	}
+	if s.cardID == "" {
+		card := s.forCard(sessionID, view.ID)
+		if view.TurnID != "" {
+			if view.ID != turnCardID(view.Surface, view.TurnID) {
+				return persistentSurface{}, errSurfaceInvalid
+			}
+			for _, old := range doc.Items {
+				if old.ID == view.ID {
+					return persistentSurface{}, errSurfaceConflict
+				}
+			}
+			return card.put(sessionID, roleID, view, expectedRevision)
+		}
+		if _, e := os.Stat(card.path(sessionID)); !os.IsNotExist(e) {
+			return persistentSurface{}, errSurfaceConflict
+		}
+	}
 	now := time.Now().UTC()
 	for index := range doc.Items {
 		if doc.Items[index].ID != view.ID {
 			continue
 		}
-		if expectedRevision == 0 || doc.Items[index].Revision != expectedRevision {
+		if expectedRevision == 0 || doc.Items[index].Revision != expectedRevision || doc.Items[index].View.TurnID != view.TurnID {
 			return persistentSurface{}, errSurfaceConflict
 		}
 		view.Revision = expectedRevision + 1
@@ -80,7 +97,7 @@ func (s surfaceStore) put(sessionID, roleID string, view presentation.View, expe
 	if expectedRevision != 0 {
 		return persistentSurface{}, errSurfaceMissing
 	}
-	if len(doc.Items) >= maxSessionSurfaces {
+	if pinCount(doc) >= maxSessionSurfaces {
 		return persistentSurface{}, errSurfaceLimit
 	}
 	view.Revision = 1
@@ -100,6 +117,9 @@ func (s *Server) surfaceStore() surfaceStore {
 }
 
 func (s surfaceStore) path(sessionID string) string {
+	if s.cardID != "" {
+		return filepath.Join(s.dir, s.cardID+".json")
+	}
 	return filepath.Join(s.dir, sessionID+".json")
 }
 
@@ -109,7 +129,7 @@ func (s surfaceStore) load(sessionID, roleID string) (surfaceDocument, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return doc, nil
 	}
-	if err != nil || len(raw) > 1<<20 {
+	if err != nil || len(raw) > 2<<20 {
 		return surfaceDocument{}, errors.New("cannot read persistent surfaces")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -117,11 +137,14 @@ func (s surfaceStore) load(sessionID, roleID string) (surfaceDocument, error) {
 	if decoder.Decode(&doc) != nil || decoder.Decode(new(any)) != io.EOF || !validSurfaceDocument(doc, sessionID, roleID) {
 		return surfaceDocument{}, errors.New("damaged persistent surfaces")
 	}
+	if s.cardID != "" && (len(doc.Items) != 1 || doc.Items[0].ID != s.cardID || doc.Items[0].View.TurnID == "" || turnCardID(doc.Items[0].View.Surface, doc.Items[0].View.TurnID) != s.cardID) {
+		return surfaceDocument{}, errSurfaceInvalid
+	}
 	return doc, nil
 }
 
 func validSurfaceDocument(doc surfaceDocument, sessionID, roleID string) bool {
-	if doc.Version != surfaceDocumentVersion || doc.SessionID != sessionID || doc.RoleID != roleID || len(doc.Items) > maxSessionSurfaces {
+	if doc.Version != surfaceDocumentVersion || doc.SessionID != sessionID || doc.RoleID != roleID || len(doc.Items) > 2*maxSessionSurfaces || pinCount(doc) > maxSessionSurfaces {
 		return false
 	}
 	seen := make(map[string]bool, len(doc.Items))
@@ -148,6 +171,12 @@ func (s surfaceStore) save(doc surfaceDocument) error {
 	if err != nil {
 		return err
 	}
+	if len(raw) > 2<<20 {
+		return errSurfaceLimit
+	}
+	if s.cardID != "" && len(doc.Items) == 0 {
+		return os.Remove(s.path(doc.SessionID))
+	}
 	if err = os.MkdirAll(s.dir, 0700); err != nil {
 		return err
 	}
@@ -155,6 +184,12 @@ func (s surfaceStore) save(doc surfaceDocument) error {
 }
 
 func (s surfaceStore) removeSession(sessionID string) error {
+	if !validID(sessionID) {
+		return errSurfaceInvalid
+	}
+	if err := os.RemoveAll(s.cardDir(sessionID)); err != nil {
+		return err
+	}
 	err := os.Remove(s.path(sessionID))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -193,12 +228,21 @@ func (s *Server) listSurfaces(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	doc, err := s.surfaceStore().load(sessionID, roleID)
+	var next string
+	if err == nil {
+		var cards []persistentSurface
+		cards, next, err = s.surfaceStore().turnPage(sessionID, roleID, r.URL.Query().Get("before"))
+		if r.URL.Query().Get("before") != "" {
+			doc.Items = doc.Items[:0]
+		}
+		doc.Items = append(doc.Items, cards...)
+	}
 	s.mu.Unlock()
 	if err != nil {
 		surfaceFailure(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"session_id": sessionID, "role_id": roleID, "items": doc.Items})
+	writeJSON(w, http.StatusOK, map[string]any{"session_id": sessionID, "role_id": roleID, "items": doc.Items, "next": next})
 }
 
 func (s *Server) getSurface(w http.ResponseWriter, r *http.Request) {
@@ -212,7 +256,7 @@ func (s *Server) getSurface(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	doc, err := s.surfaceStore().load(sessionID, roleID)
+	_, doc, err := s.surfaceStore().byID(sessionID, roleID, surfaceID)
 	s.mu.Unlock()
 	if err == nil {
 		for i := range doc.Items {
@@ -242,25 +286,12 @@ func (s *Server) createSurface(w http.ResponseWriter, r *http.Request) {
 		surfaceFailure(w, errSurfaceInvalid)
 		return
 	}
-	now := time.Now().UTC()
-	item := persistentSurface{ID: input.View.ID, Revision: 1, View: input.View, CreatedAt: now, UpdatedAt: now}
+	if input.View.TurnID != "" {
+		surfaceFailure(w, errSurfaceInvalid)
+		return
+	}
 	s.mu.Lock()
-	doc, err := s.surfaceStore().load(sessionID, roleID)
-	if err == nil {
-		for i := range doc.Items {
-			if doc.Items[i].ID == item.ID {
-				err = errSurfaceConflict
-				break
-			}
-		}
-		if err == nil && len(doc.Items) >= maxSessionSurfaces {
-			err = errSurfaceLimit
-		}
-	}
-	if err == nil {
-		doc.Items = append(doc.Items, item)
-		err = s.surfaceStore().save(doc)
-	}
+	item, err := s.surfaceStore().put(sessionID, roleID, input.View, 0)
 	s.mu.Unlock()
 	if err != nil {
 		surfaceFailure(w, err)
@@ -297,7 +328,7 @@ func (s *Server) replaceSurface(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	doc, err := s.surfaceStore().load(sessionID, roleID)
+	store, doc, err := s.surfaceStore().byID(sessionID, roleID, surfaceID)
 	var updated persistentSurface
 	if err == nil {
 		found := false
@@ -306,7 +337,7 @@ func (s *Server) replaceSurface(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			found = true
-			if doc.Items[i].Revision != input.ExpectedRevision {
+			if doc.Items[i].Revision != input.ExpectedRevision || input.View.TurnID != doc.Items[i].View.TurnID || input.View.Surface != doc.Items[i].View.Surface {
 				err = errSurfaceConflict
 				break
 			}
@@ -322,7 +353,7 @@ func (s *Server) replaceSurface(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err == nil {
-		err = s.surfaceStore().save(doc)
+		err = store.save(doc)
 	}
 	s.mu.Unlock()
 	if err != nil {
@@ -344,7 +375,7 @@ func (s *Server) deleteSurface(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	doc, err := s.surfaceStore().load(sessionID, roleID)
+	store, doc, err := s.surfaceStore().byID(sessionID, roleID, surfaceID)
 	if err == nil {
 		index := -1
 		for i := range doc.Items {
@@ -361,7 +392,7 @@ func (s *Server) deleteSurface(w http.ResponseWriter, r *http.Request) {
 		}
 		if err == nil {
 			doc.Items = append(doc.Items[:index], doc.Items[index+1:]...)
-			err = s.surfaceStore().save(doc)
+			err = store.save(doc)
 		}
 	}
 	s.mu.Unlock()

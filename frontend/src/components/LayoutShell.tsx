@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { WorkspaceJobDetail } from './WorkspaceJobs.tsx'
 import { AdaptiveMenu } from './AdaptiveMenu.tsx'
 import { ConfirmActionItem } from './ConfirmActionItem.tsx'
 import clsx from 'clsx'
@@ -6,6 +7,7 @@ import type { SessionInfo } from '../types/events.ts'
 import css from './LayoutShell.module.css'
 
 export interface ArtifactDrawerState {
+  shellJob?: { session: string; id: string }
   open: boolean
   title: string
   eyebrow?: string
@@ -47,6 +49,7 @@ export interface LayoutShellProps {
   isDemo?: boolean
   isOffline?: boolean
   navigationLocked?: boolean
+  sessionBusy?: boolean
   showScrollLatest?: boolean
   onScrollLatest?: () => void
   scrollContainerRef?: React.RefObject<HTMLDivElement>
@@ -103,6 +106,7 @@ export function LayoutShell({
   isDemo = false,
   isOffline = false,
   navigationLocked = false,
+  sessionBusy = false,
   showScrollLatest = false,
   onScrollLatest,
   scrollContainerRef,
@@ -237,9 +241,10 @@ export function LayoutShell({
                             onSetMobileDrawerOpen(false)
                           }}
                         >
+                          {(active ? sessionBusy : item.active) && <span className={css.working} role="img" aria-label="运行中" />}
                           {item.title || '新会话'}
                         </button>
-                        <AdaptiveMenu label={`会话操作：${item.title || '新会话'}`} trigger="⋯" disabled={navigationLocked}>
+                        <AdaptiveMenu label={`会话操作：${item.title || '新会话'}`} trigger="⋯" disabled={navigationLocked || (active ? sessionBusy : !!item.active)}>
                           <ConfirmActionItem onConfirm={() => onDeleteSession(item)}>删除会话</ConfirmActionItem>
                         </AdaptiveMenu>
                       </div>
@@ -318,13 +323,16 @@ export function LayoutShell({
                 if (library) { onCloseLibrary(); setDrawerPinned(true); setContextOpen(true) }
                 else if (showDrawer) closeDrawer()
                 else { setDrawerPinned(true); setContextOpen(true) }
-              }}>▤</button>
-            <AdaptiveMenu label="会话更多" trigger="⋯">
+              }}><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M15 4v16" /></svg></button>
+            <button type="button" className={clsx(css.iconBtn, css.mobileMenuBtn)} aria-label="新建对话" disabled={navigationLocked} onClick={onNewChat}>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 4H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3v-7M9 15l1-4 8-8a2.1 2.1 0 0 1 3 3l-8 8-4 1Z" /></svg>
+            </button>
+            <AdaptiveMenu label="会话更多" trigger={<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7" /><circle cx="12" cy="12" r="1.7" /><circle cx="19" cy="12" r="1.7" /></svg>}>
               <button type="button" data-close-menu="true" onClick={onOpenLibrary}>资料与任务</button>
               <button type="button" data-close-menu="true" onClick={onExportChat} disabled={!currentSessionId}>导出 Markdown</button>
-              <button type="button" data-close-menu="true" onClick={onCompactChat} disabled={navigationLocked || !currentSessionId}>整理上下文</button>
+              <button type="button" data-close-menu="true" onClick={onCompactChat} disabled={navigationLocked || sessionBusy || !currentSessionId}>整理上下文</button>
               <button type="button" data-close-menu="true" onClick={onOpenSettings}>设置</button>
-              <ConfirmActionItem disabled={navigationLocked || !currentSessionId} onConfirm={onResetChat}>重置对话上下文</ConfirmActionItem>
+              <ConfirmActionItem disabled={navigationLocked || sessionBusy || !currentSessionId} onConfirm={onResetChat}>重置对话上下文</ConfirmActionItem>
             </AdaptiveMenu>
           </div>
         </header>
@@ -414,6 +422,10 @@ export function LayoutShell({
               <p className={css.drawerMeta}>{artifactDrawer.error}</p>
             ) : (
               <>
+                {artifactDrawer.shellJob && artifactDrawer.shellJob.session === currentSessionId && (
+                  <WorkspaceJobDetail key={`${currentSessionId}/${artifactDrawer.shellJob.id}`}
+                    session={currentSessionId} id={artifactDrawer.shellJob.id} kind="workspace_shell" />
+                )}
                 {artifactDrawer.location && (
                   <p className={css.drawerMeta}>{artifactDrawer.location}</p>
                 )}
@@ -431,7 +443,7 @@ export function LayoutShell({
             ))}
           </div>
 
-          <footer hidden={contextOpen || Boolean(library)} className={css.drawerFooter}>
+          <footer hidden={contextOpen || Boolean(library) || Boolean(artifactDrawer.shellJob)} className={css.drawerFooter}>
             {artifactDrawer.text !== undefined && !artifactDrawer.imageUrl && (
               <button
                 type="button"

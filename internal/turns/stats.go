@@ -1,6 +1,10 @@
 package turns
 
-import "chat-agent/internal/probe"
+import (
+	"slices"
+
+	"chat-agent/internal/probe"
+)
 
 // TurnStats is what one turn cost and how fast it ran, accumulated as each of its
 // model calls finishes.
@@ -90,12 +94,13 @@ func (s TurnStats) Step(usage probe.Usage, timing probe.CallTiming) TurnStats {
 // stays in Usage, because the total is what the turn cost, and any step on another
 // model is also kept in Fallbacks so that total can be split back into its routes.
 // A turn where every step ran where it was asked to records no rows at all.
-// Callers accumulate one turn on one goroutine, so the rows are appended in place.
+// A previous checkpoint may still be read while the next step is running.
 func (s TurnStats) StepServed(primary, served string, usage probe.Usage, timing probe.CallTiming) TurnStats {
 	s = s.Step(usage, timing)
 	if primary == "" || served == "" || served == primary {
 		return s
 	}
+	s.Fallbacks = slices.Clone(s.Fallbacks)
 	index := -1
 	for i := range s.Fallbacks {
 		if s.Fallbacks[i].Model == served {

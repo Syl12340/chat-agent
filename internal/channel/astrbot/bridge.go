@@ -103,15 +103,19 @@ func normalizedMessage(event Event) (channel.Message, bool) {
 				return message, false
 			}
 			text = append(text, part.Text)
-		case "image", "sticker", "voice":
+		case "image", "sticker", "voice", "file":
 			if part.Attachment == nil || part.MessageID != "" || part.Text != "" {
 				return message, false
 			}
 			attachment := *part.Attachment
-			if part.Type == "voice" {
+			switch part.Type {
+			case "voice":
 				attachment.ContentType = "audio"
 				text = append(text, "[语音消息]")
-			} else {
+			case "file":
+				attachment.ContentType = ""
+				text = append(text, "[文件]")
+			default:
 				attachment.ContentType = part.Type
 				text = append(text, "[图片]")
 			}

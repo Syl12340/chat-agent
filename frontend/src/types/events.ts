@@ -41,6 +41,7 @@ export interface DecisionRecord {
 
 export interface ToolEvent {
   id: string
+  operation_id?: string
   name: string
   arguments?: string
   output?: string
@@ -114,6 +115,7 @@ export interface TurnRecord {
   mode: string
   status: TurnStatus | string
   batch_id?: string
+  supplement_id?: string
   start_index: number
   end_index: number
   text?: string
@@ -164,6 +166,7 @@ export interface ChannelInfo {
 }
 
 export interface SessionHistoryPayload {
+  message_offset?: number
   id: string
   messages: ChatMessage[]
   active: boolean
@@ -172,6 +175,7 @@ export interface SessionHistoryPayload {
   turns: TurnRecord[]
   queue_paused?: boolean
   recovery?: RecoveryCheckpoint | null
+  waiting?: { pending_operation_id: string; waiting_tool: string; receipt_status: string; step: number } | null
   activity?: { id: string; title?: string; kind?: string; progress?: string; revision?: number } | null
   channel?: ChannelInfo | null
   reply_rhythm?: string
@@ -187,6 +191,7 @@ export interface SessionInfo {
   updated_at: string
   role_id?: string
   unavailable?: boolean
+  active?: boolean
   channel?: ChannelInfo | null
 }
 

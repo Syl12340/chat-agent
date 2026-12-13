@@ -1,10 +1,10 @@
 # chat-agent
 
-当前源码版本为 **0.7.106**，Android 正式更新版本为 **0.7.106（versionCode 144）**，包名为 `dev.chatagent.ai.debug`。服务器 shell 支持命名空间隔离、会话用户目录与依赖缓存、交互终端、后台操作查询/取消和文件交付。电脑端可直接启动本地 Core、工作区和持续 Harness。每个实例内的已信任设备权限等效，共享会话、记忆、模型和文件。参见[私有实例部署](deploy/README.md#私有-ca-实例)、[电脑本地 Agent](docs/desktop-local-agent.md)和[当前规划](docs/feature-plan.md)。
+当前源码版本为 **[0.7.109](docs/build-0.7.109.md)**，Android 正式构建为 **0.7.109（versionCode 147）**，包名为 `dev.chatagent.ai.debug`。服务器 shell 支持命名空间隔离、会话用户目录与依赖缓存、交互终端、后台操作查询/取消和文件交付。电脑端可直接启动本地 Core、工作区和持续 Harness。每个实例内的已信任设备权限等效，共享会话、记忆、模型和文件。参见[私有实例部署](deploy/README.md#私有-ca-实例)、[电脑本地 Agent](docs/desktop-local-agent.md)和[当前规划](docs/feature-plan.md)。
 
 2026-11-23 的[全面工程评估](docs/project-assessment-2026-11-23.md)核对了最新分页、模型跟随和分类反馈实现，指出正常调用入口与恢复链路的具体缺口。四条主线的实施依赖和验收标准汇总在[当前规划](docs/feature-plan.md)。
 
-0.24.0 以 format index + manifest 选择唯一 runtime 代，聊天/队列规范状态与 attempt/model/tool 运行事实处于同一代。旧 transcript v1/v2、turns v1/v2/v3 只由停机维护命令显式迁移；当前 turns v5 还保存外部消息的来源、发送者与受众，用于合并和回复路由。最新轮/整会话删除先登记再重写或清理，旧代和模型快照不会被读取器自动复活。生产配置仍使用 `ecnu-max`，本地搜索、设备白名单和加密 9992 入口保持不变。
+0.24.0 以 format index + manifest 选择唯一 runtime 代，聊天/队列规范状态与 attempt/model/tool 运行事实处于同一代。旧 transcript v1/v2、turns v1/v2/v3 只由停机维护命令显式迁移；turns 从 v5 起保存外部消息的来源、发送者与受众，v7 增加私聊绑定版本、补充消息关联和等待执行槽标记。最新轮/整会话删除先登记再重写或清理，旧代和模型快照不会被读取器自动复活。生产配置仍使用 `ecnu-max`，本地搜索、设备白名单和加密 9992 入口保持不变。
 
 0.19 引入的最多三张 JPEG/PNG 图片消息、ECNU Max/Plus 选择、关闭/中/高/超高思考强度，以及聊天阅读与输入界面继续保留，后台接收等 0.18 功能也保留。0.24 在 runtime history/turns 中保留这些字段，不静默降级；旧二进制不能直接写当前数据根。[功能与格式说明](docs/chat-0.19.md)、[Harness 规划](docs/dsh-harness-migration-plan.md)。
 

@@ -81,7 +81,7 @@ func admissibleWithExternalContent(name string) bool {
 		"web_search", "web_fetch", "web_open", "web_read", "web_script", "courseware_list", "courseware_read",
 		"literature_search", "literature_read",
 		"workspace_env", "workspace_list", "workspace_read", "workspace_search", "workspace_batch_inspect",
-		"local_job_status", "present_card",
+		"local_job_status", "present_card", "study_surface_save",
 		"image_health", "image_status", "decide", "read_tool_output", "update_task_plan", requestToolsName:
 		return true
 	}
@@ -169,7 +169,7 @@ func (r *ToolRegistry) resolve(ctx context.Context, step StepContext, requested 
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if step.ExternalContent && !admissibleWithExternalContent(tool.definition.Name) {
+		if step.ExternalContent && (!admissibleWithExternalContent(tool.definition.Name) || tool.definition.Name == "study_surface_save" && !tool.definition.ApprovalRequired) {
 			continue
 		}
 		if tool.definition.Available != nil {

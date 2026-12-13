@@ -1,9 +1,11 @@
 package workspace
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,12 +62,60 @@ func (p *Plugin) saveShellCwd(session, cwd string) error {
 	return storage.Replace(filepath.Join(dir, session), []byte(cwd))
 }
 
-// ResetSessionShell resets per-session shell working directory state back to the workspace root.
-func (p *Plugin) ResetSessionShell(session string) error {
-	if !storage.ValidID(session) || p.jobs.dir == "" {
+var ErrShellBusy = errors.New("shell is starting, running or resetting in this session")
+
+// Serialize reset with directory resolution and the running-job handoff. Do
+// not hold the jobs mutex during worker I/O or block unrelated status reads.
+func (j *shellJobs) beginChange(session string, reset bool) (func(), error) {
+	if !storage.ValidID(session) {
+		return nil, os.ErrInvalid
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.closed || j.changing[session] {
+		return nil, ErrShellBusy
+	}
+	for _, job := range j.active {
+		if reset && job.session == session {
+			return nil, ErrShellBusy
+		}
+	}
+	if j.changing == nil {
+		j.changing = make(map[string]bool)
+	}
+	j.changing[session] = true
+	return func() {
+		j.mu.Lock()
+		delete(j.changing, session)
+		j.mu.Unlock()
+	}, nil
+}
+
+// ResetSessionShell also clears the independent worker's saved directory.
+// Workspaces, persistent homes, and receipts are intentionally retained.
+func (p *Plugin) ResetSessionShell(ctx context.Context, session string) error {
+	release, err := p.jobs.beginChange(session, true)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if p.worker != nil {
+		var ack struct {
+			Reset bool `json:"reset"`
+		}
+		err := p.worker.call(ctx, "/v1/operations/reset", map[string]string{"session": session}, &ack)
+		var rejected *workerRejection
+		if errors.As(err, &rejected) && rejected.code == http.StatusConflict {
+			return ErrShellBusy
+		}
+		if err != nil || !ack.Reset {
+			return errors.New("worker directory reset not confirmed")
+		}
+	}
+	if p.jobs.dir == "" {
 		return nil
 	}
-	err := os.Remove(filepath.Join(p.jobs.dir, "cwd", session))
+	err = os.Remove(filepath.Join(p.jobs.dir, "cwd", session))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}

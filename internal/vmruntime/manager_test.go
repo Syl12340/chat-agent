@@ -64,6 +64,9 @@ func TestManagerReusesScopedInstanceAndReservesCapacity(t *testing.T) {
 		if _, err := m.Acquire(t.Context(), "session", "role"); !errors.Is(err, ErrBusy) {
 			t.Fatalf("parallel command: %v", err)
 		}
+		if err := m.DestroyIdle(t.Context(), "session", "role"); !errors.Is(err, ErrBusy) || lease.Context.Err() != nil {
+			t.Fatalf("interactive reset interrupted the active lease: %v", err)
+		}
 		if _, err := m.Acquire(t.Context(), "session", "other-role"); !errors.Is(err, ErrQuota) {
 			t.Fatalf("role leaked or quota bypassed: %v", err)
 		}

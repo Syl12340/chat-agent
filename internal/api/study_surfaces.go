@@ -18,12 +18,13 @@ import (
 
 func (s *Server) studySurfaceTools(scope localTaskScope) []probe.Tool {
 	tool := probe.Tool{
-		Name:        "study_surface_save",
+		Name: "study_surface_save",
+		Risk: probe.RiskMedium, ApprovalRequired: true,
 		Kind:        "edit",
 		Order:       787,
 		Timeout:     4 * time.Second,
 		Description: "Create or revise one persistent courseware study panel in the current conversation. The source must be an exact SourceRef returned by courseware_read. Returns the surface id and revision for later updates.",
-		Usage:       "use after a source-grounded explanation or exercise when a durable study panel would help. Do not publish ordinary chat as a surface. To revise, pass the returned surface_id and expected_revision.",
+		Usage:       "use after a source-grounded explanation or exercise when a durable study panel would help. Do not publish ordinary chat as a surface. Saving requires owner approval for this exact panel. To revise, pass the returned surface_id and expected_revision.",
 		Parameters: json.RawMessage(`{"type":"object","properties":{` +
 			`"surface_id":{"type":"string"},"expected_revision":{"type":"integer","minimum":0},` +
 			`"document_id":{"type":"string"},"document_revision":{"type":"integer","minimum":1},"document_sha256":{"type":"string"},` +
@@ -77,6 +78,9 @@ func (s *Server) saveStudySurface(raw json.RawMessage, scope localTaskScope) (pr
 		return probe.ToolResult{}, errors.New("study progress is invalid")
 	}
 	id := strings.TrimSpace(input.SurfaceID)
+	if id != "" && (!strings.HasPrefix(id, "study_") || input.ExpectedRevision < 1) {
+		return probe.ToolResult{}, errors.New("only an existing study panel can be revised")
+	}
 	if id == "" {
 		var random [10]byte
 		if _, err = rand.Read(random[:]); err != nil {

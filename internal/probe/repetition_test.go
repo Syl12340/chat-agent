@@ -251,3 +251,110 @@ func TestLoopGuardKeepsProgressAndStopsRepeatedWork(t *testing.T) {
 		})
 	}
 }
+
+func TestParkedStatusSurvivesToolDeadline(t *testing.T) {
+	const pending = `{"status":"queued","operation_id":"job"}`
+	parent, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	tool, stop := context.WithTimeout(parent, 100*time.Millisecond)
+	defer stop()
+	marked, reads := 0, 0
+	ctx := context.WithValue(tool, receiptWaitKey{}, receiptWait{pending, func() bool { return false }})
+	ctx = context.WithValue(ctx, monitorKey{}, receiptMonitor{parent: parent, point: Checkpoint{PendingOperationID: "job"}, mark: func(p Checkpoint) { marked++ }, park: func(c context.Context, p Checkpoint, watch func(context.Context) error) error { return watch(c) }})
+	got, err := AwaitReceipt(ctx, func(c context.Context) (string, error) {
+		if c.Err() != nil {
+			return "", c.Err()
+		}
+		reads++
+		if reads < 3 {
+			return pending, nil
+		}
+		return `{"status":"succeeded","operation_id":"job"}`, nil
+	})
+	if err != nil || marked != 1 || reads != 3 || !strings.Contains(got, "succeeded") {
+		t.Fatalf("mark %d reads %d: %v", marked, reads, err)
+	}
+}
+
+func TestReceiptWaitWakesOnProgress(t *testing.T) {
+	const running = `{"status":"running","stdout_bytes":8}`
+	ctx := context.WithValue(t.Context(), receiptWaitKey{}, receiptWait{previous: running, wake: func() bool { return false }})
+	reads := 0
+	next, err := AwaitReceipt(ctx, func(check context.Context) (string, error) {
+		reads++
+		if reads == 1 {
+			return running, nil
+		}
+		if _, ok := check.Deadline(); !ok {
+			t.Fatal("repeat status read is unbounded")
+		}
+		return `{"status":"running","stdout_bytes":12}`, nil
+	})
+	if err != nil || reads != 2 || !strings.Contains(next, "12") {
+		t.Fatalf("reads=%d result=%s err=%v", reads, next, err)
+	}
+}
+
+func TestContinuousAgentParksOnlyMatchingReceipt(t *testing.T) {
+	call := ToolCall{Type: "function", Function: FunctionCall{Name: "job_status", Arguments: `{"operation_id":"task"}`}}
+	provider := &sequenceProvider{calls: []ToolCall{call, call}}
+	cfg := DefaultConfig()
+	cfg.Provider, cfg.Model, cfg.ContinuousRun = provider, "fixture", true
+	reads, parked := 0, 0
+	cfg.ParkReceipt = func(c context.Context, p Checkpoint, f func(context.Context) error) error {
+		if p.PendingOperationID != "task" || p.State != CheckpointWaiting || provider.next != 2 {
+			t.Fatalf("wrong continuation %+v", p)
+		}
+		parked++
+		return f(c)
+	}
+	cfg.Tools = []Tool{{Name: "job_status", PollIDField: "operation_id", Timeout: 300 * time.Millisecond, Parameters: json.RawMessage(`{"type":"object","properties":{"operation_id":{"type":"string"}},"required":["operation_id"],"additionalProperties":false}`),
+		Execute: func(c context.Context, raw json.RawMessage) (ToolResult, error) {
+			v, e := AwaitReceipt(c, func(c context.Context) (string, error) {
+				reads++
+				if reads < 3 {
+					return `{"operation_id":"task","status":"running"}`, nil
+				}
+				return `{"operation_id":"task","status":"succeeded"}`, nil
+			})
+			return ToolResult{Output: v}, e
+		}}}
+	agent, err := New(cfg, NewSession())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	if err := Run(ctx, agent, cfg.Timeout, "wait", nil); err != nil || parked != 1 || reads != 3 || provider.finalOnly {
+		t.Fatalf("reads=%d parks=%d final=%v err=%v", reads, parked, provider.finalOnly, err)
+	}
+}
+
+func TestContinuousRunOutlivesStepBudget(t *testing.T) {
+	provider := &sequenceProvider{}
+	for _, arg := range []string{`{"value":"one"}`, `{"value":"two"}`, `{"value":"three"}`} {
+		provider.calls = append(provider.calls, ToolCall{Type: "function", Function: FunctionCall{Name: "work", Arguments: arg}})
+	}
+	cfg := DefaultConfig()
+	cfg.Provider, cfg.Model, cfg.ContinuousRun, cfg.Timeout = provider, "fixture", true, 180*time.Millisecond
+	cfg.Tools = []Tool{{Name: "work", Parameters: json.RawMessage(`{"type":"object","properties":{"value":{"type":"string"}},"required":["value"],"additionalProperties":false}`), Execute: func(ctx context.Context, raw json.RawMessage) (ToolResult, error) {
+		select {
+		case <-ctx.Done():
+			return ToolResult{}, ctx.Err()
+		case <-time.After(80 * time.Millisecond):
+			return ToolResult{Output: string(raw)}, nil
+		}
+	}}}
+	sess := NewSession()
+	agent, err := New(cfg, sess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(t.Context(), agent, cfg.Timeout, "continue", nil); err != nil {
+		t.Fatal(err)
+	}
+	messages := sess.Messages()
+	if provider.next != 3 || messages[len(messages)-1].Content != "finished" {
+		t.Fatal("long run did not finish")
+	}
+}

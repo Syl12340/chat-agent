@@ -54,19 +54,26 @@ func (s *Server) resumeReconciledRemote(operation string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closing || s.runs[task.SessionID] != nil || len(s.runs) >= 4 || s.publicChannelSession(task.SessionID) {
+	if s.closing || s.runs[task.SessionID] != nil || s.publicChannelSession(task.SessionID) {
 		return
 	}
 	items, paused, err := s.turns.List(task.SessionID)
 	if err != nil || !paused || len(items) == 0 {
 		return
 	}
-	last := items[len(items)-1]
-	if last.ID != task.RequestID || last.Status != "interrupted" || last.Origin.Kind != "" ||
+	last, ok := turns.RecoveryRoot(items)
+	if !ok || last.ID != task.RequestID || last.Status != "interrupted" ||
 		state.HistoryIndex <= last.StartIndex || state.HistoryIndex > len(sess.Messages()) {
 		return
 	}
 	if _, err := s.selectChat(last.Model, last.Thinking); err != nil {
+		return
+	}
+	if !s.canStartLocked() {
+		if s.remoteRecoveries == nil {
+			s.remoteRecoveries = make(map[string]struct{})
+		}
+		s.remoteRecoveries[operation] = struct{}{}
 		return
 	}
 	message := "远端已补交原操作回执。先用 local_job_status 查询原编号 " + operation + "，根据已有结果继续。禁止重放该操作。"
@@ -74,6 +81,36 @@ func (s *Server) resumeReconciledRemote(operation string) {
 		return
 	}
 	s.startTurnWorkerLocked(task.SessionID, sess)
+}
+
+// The completed operation and waiting checkpoint are already on disk when
+// the device receives its ACK. Reconstruct any deferred work after restart.
+func (s *Server) restoreRemoteRecoveries() {
+	s.localQueue.mu.Lock()
+	var completed []string
+	for id, operation := range s.localQueue.operations {
+		if operation.Status == "completed" && operation.ClaimedAt != nil {
+			completed = append(completed, id)
+		}
+	}
+	s.localQueue.mu.Unlock()
+	for _, id := range completed {
+		s.resumeReconciledRemote(id)
+	}
+}
+
+func (s *Server) retryRemoteRecoveries() {
+	s.mu.Lock()
+	if s.closing || !s.canStartLocked() || len(s.remoteRecoveries) == 0 {
+		s.mu.Unlock()
+		return
+	}
+	pending := s.remoteRecoveries
+	s.remoteRecoveries = nil
+	s.mu.Unlock()
+	for operation := range pending {
+		s.resumeReconciledRemote(operation)
+	}
 }
 
 func (s *Server) readTurnCheckpoint(id string) (turnCheckpoint, error) {
@@ -96,8 +133,8 @@ func (s *Server) recoverableCheckpoint(id string, items []turns.Turn, historySiz
 	if len(items) == 0 {
 		return nil
 	}
-	last := items[len(items)-1]
-	if last.Origin.Kind != "" || (last.Status != "interrupted" && last.Status != "failed") {
+	last, ok := turns.RecoveryRoot(items)
+	if !ok {
 		return nil
 	}
 	point, err := s.readTurnCheckpoint(id)
@@ -136,16 +173,24 @@ func (s *Server) recoverTurn(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "没有可恢复的当前步骤，请刷新会话")
 		return
 	}
-	if len(s.runs) >= 4 {
+	if !s.canStartLocked() {
 		fail(w, 429, "同时生成的会话过多")
 		return
 	}
-	original := items[len(items)-1]
+	original, _ := turns.RecoveryRoot(items)
 	if _, err := s.selectChat(original.Model, original.Thinking); err != nil {
 		fail(w, 409, "原模型已不可用，请选择模型后发送新消息")
 		return
 	}
-	turn, _, err := s.turns.ResumeCheckpoint(id, rid, previous, recoveryMessage, original.Model, original.Thinking)
+	message := recoveryMessage
+	var state turnRunState
+	if data, e := os.ReadFile(filepath.Join(s.runtime.Root(), id, "turn-state.json")); e == nil && len(data) <= 8192 && json.Unmarshal(data, &state) == nil && state.RequestID == previous && state.State == probe.CheckpointWaiting && validID(state.PendingOperationID) {
+		switch state.WaitingTool {
+		case "workspace_shell", "workspace_env", "web_script", "local_job_status":
+			message += fmt.Sprintf(" 中断时在等待 %s 原作业 %s。只查询该编号的状态，标准输出和错误输出偏移分别为 %d、%d。", state.WaitingTool, state.PendingOperationID, state.StdoutOffset, state.StderrOffset)
+		}
+	}
+	turn, _, err := s.turns.ResumeCheckpoint(id, rid, previous, message, original.Model, original.Thinking)
 	if err != nil {
 		turnFailure(w, err)
 		return

@@ -16,7 +16,8 @@ type shellGroup struct {
 	path string
 }
 
-func newShellGroup() (*shellGroup, error) {
+func newShellGroup() (*shellGroup, error) { return newShellGroupFor(false) }
+func newShellGroupFor(shared bool) (*shellGroup, error) {
 	base := os.Getenv("CHAT_SHELL_CGROUP_ROOT")
 	if base == "" {
 		return nil, nil
@@ -47,9 +48,17 @@ func newShellGroup() (*shellGroup, error) {
 		}
 		tasks = value
 	}
+	cpu := "200000 100000"
+	if shared {
+		mem, _ := strconv.ParseUint(memory, 10, 64)
+		pids, _ := strconv.ParseUint(tasks, 10, 64)
+		memory = strconv.FormatUint(mem/2, 10)
+		tasks = strconv.FormatUint(pids/2, 10)
+		cpu = "100000 100000"
+	}
 	for name, value := range map[string]string{
 		"memory.max": memory, "memory.swap.max": "0", "memory.oom.group": "1",
-		"pids.max": tasks, "cpu.max": "200000 100000",
+		"pids.max": tasks, "cpu.max": cpu,
 	} {
 		f, err := os.OpenFile(filepath.Join(path, name), os.O_WRONLY, 0)
 		if err == nil {

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -110,9 +111,11 @@ type Config struct {
 }
 
 type runState struct {
-	cancel context.CancelFunc
-	done   chan struct{}
-	queued bool
+	waiting *probe.Checkpoint
+	resume  chan struct{}
+	cancel  context.CancelFunc
+	done    chan struct{}
+	queued  bool
 	// agent is the turn currently running, when there is one. A message that
 	// arrives after the admission window can be handed to it as a supplement
 	// instead of always waiting for the next turn.
@@ -126,19 +129,23 @@ type runState struct {
 	maxWait  time.Duration
 }
 type Server struct {
-	config     Config
-	tokenHash  [32]byte
-	mu         sync.Mutex
-	sessions   map[string]*probe.Session
-	runs       map[string]*runState
-	closing    bool
-	roles      *roles.Manager
-	memory     *memory.Store
-	companion  *companion.Store
-	life       *companion.LifeStore
-	activities *companion.ActivityStore
-	courseware *courseware.Store
-	devices    *deviceauth.Store
+	coordinator      RunCoordinator
+	config           Config
+	tokenHash        [32]byte
+	mu               sync.Mutex
+	sessions         map[string]*probe.Session
+	runs             map[string]*runState
+	remoteRecoveries map[string]struct{}
+	capacityQueue    []string
+	isolatedSessions map[string]bool
+	closing          bool
+	roles            *roles.Manager
+	memory           *memory.Store
+	companion        *companion.Store
+	life             *companion.LifeStore
+	activities       *companion.ActivityStore
+	courseware       *courseware.Store
+	devices          *deviceauth.Store
 	// hostGrants narrows or widens host tooling per conversation at runtime.
 	hostGrants      *hostGrants
 	turns           *turns.Store
@@ -192,6 +199,7 @@ type Server struct {
 	qqofficial        *qqOfficialIntegration
 	astrbot           *astrBotIntegration
 	identities        *channelstore.IdentityStore
+	channelIssues     map[string]string
 	channelAudienceMu sync.Mutex
 	turnObserver      TurnCompletionObserver
 	// transportGeneration identifies this live server process. It is not an
@@ -478,14 +486,6 @@ func New(c Config) (*Server, error) {
 		return nil, errors.Join(err, identities.Close(), coursewareStore.Close(), images.Close(), push.close(), topicStore.Close(), deviceStore.Close(), activityStore.Close(), turnStore.Close(), runtimeStore.Close(), lifeStore.Close(), companionStore.Close(), taskStore.Close(), mem.Close())
 	}
 	s.onebot = onebot
-	if onebot != nil {
-		if _, err := identities.Bind(ownerPrincipalID, "onebot-v11", c.OneBot.AccountID, c.OneBot.OwnerID); err != nil {
-			workCancel()
-			pluginCatalog.StopAll(context.Background())
-			webClient.Close()
-			return nil, errors.Join(err, onebot.Close(context.Background()), identities.Close(), coursewareStore.Close(), images.Close(), push.close(), topicStore.Close(), deviceStore.Close(), activityStore.Close(), turnStore.Close(), runtimeStore.Close(), lifeStore.Close(), companionStore.Close(), taskStore.Close(), mem.Close())
-		}
-	}
 	qqofficial, err := newQQOfficialIntegration(s, c.QQOfficial, filepath.Join(path, "channels", "qq-official"))
 	if err != nil {
 		workCancel()
@@ -542,6 +542,13 @@ func New(c Config) (*Server, error) {
 	s.startScheduler()
 	s.startTopicScheduler()
 	s.startPushScheduler()
+	s.restoreRemoteRecoveries()
+	s.restoreCapacityQueue()
+	if s.qqofficial != nil {
+		s.qqofficial.done = make(chan struct{})
+		go s.qqofficial.run()
+		s.qqofficial.signal()
+	}
 	return s, nil
 }
 
@@ -619,6 +626,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/local-agent/operations/{operation}/cancel", s.cancelLocalOperation)
 	mux.HandleFunc("GET /api/local-agent/artifacts/{operation}/{sha}", s.downloadLocalArtifact)
 	mux.HandleFunc("GET /api/sessions/{id}/turns", s.listTurns)
+	mux.HandleFunc("GET /api/sessions/{id}/turns/{request}", s.getTurnReceipt)
 	mux.HandleFunc("POST /api/sessions/{id}/turns", s.enqueueTurn)
 	mux.HandleFunc("POST /api/sessions/{id}/turns/resume", s.resumeTurns)
 	mux.HandleFunc("POST /api/sessions/{id}/turns/{request}/recover", s.recoverTurn)
@@ -711,7 +719,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 // version is the service version reported by /api/status.
-const version = "0.7.106"
+const version = "0.7.109"
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	model := s.config.Agent.Model
@@ -748,6 +756,9 @@ func (s *Server) session(id string) (*probe.Session, error) {
 	if s.closing {
 		return nil, errors.New("server is shutting down")
 	}
+	if s.isolatedSessions[id] {
+		return nil, errors.New("session ledger unavailable during channel recovery")
+	}
 	if sess := s.sessions[id]; sess != nil {
 		return sess, nil
 	}
@@ -757,6 +768,10 @@ func (s *Server) session(id string) (*probe.Session, error) {
 	}
 	sess, err := probe.OpenRuntimeSession(historyPath)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.turns.RecoverSupplements(id, sess.Messages()); err != nil {
+		_ = sess.Close()
 		return nil, err
 	}
 	s.sessions[id] = sess
@@ -825,6 +840,9 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 		}
 		s.mu.Lock()
 		item.Active = s.runs[entry.ID] != nil
+		if s.isolatedSessions[entry.ID] {
+			item.Title = "会话记录待修复，请检查台账与备份"
+		}
 		s.mu.Unlock()
 		items = append(items, item)
 	}
@@ -899,7 +917,12 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	active := s.runs[r.PathValue("id")] != nil
+	run := s.runs[r.PathValue("id")]
+	active := run != nil
+	var waiting *probe.Checkpoint
+	if active {
+		waiting = run.waiting
+	}
 	s.mu.Unlock()
 	items, paused, err := s.turns.List(r.PathValue("id"))
 	if err != nil {
@@ -924,12 +947,16 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 	if preferences, preferenceErr := s.companion.Get(sess.RoleID()); preferenceErr == nil && preferences.Preferences.ReplyRhythm != "" {
 		replyRhythm = preferences.Preferences.ReplyRhythm
 	}
-	messages := sess.Messages()
+	offset := 0
+	if !s.transportResync(r) {
+		offset, _ = strconv.Atoi(r.URL.Query().Get("count"))
+	}
+	messages, offset := sess.MessagesAfter(offset, r.URL.Query().Get("after"))
 	var recovery *turnCheckpoint
 	if paused && !active && (channelValue == nil || channelValue.ConversationKind != "group") {
-		recovery = s.recoverableCheckpoint(r.PathValue("id"), items, len(messages))
+		recovery = s.recoverableCheckpoint(r.PathValue("id"), items, offset+len(messages))
 	}
-	writeJSON(w, 200, map[string]any{"id": r.PathValue("id"), "messages": visibleMessages(messages), "active": active, "role_id": sess.RoleID(), "summary": sess.Summary(), "turns": items, "queue_paused": paused, "recovery": recovery, "activity": activity, "channel": channelValue, "reply_rhythm": replyRhythm, "ui_context_floor": floor, "protocol_version": remoteProtocolVersion, "generation": s.transportGeneration, "resync": s.transportResync(r)})
+	writeJSON(w, 200, map[string]any{"id": r.PathValue("id"), "messages": visibleMessages(messages), "message_offset": offset, "active": active, "waiting": waiting, "role_id": sess.RoleID(), "summary": sess.Summary(), "turns": items, "queue_paused": paused, "recovery": recovery, "activity": activity, "channel": channelValue, "reply_rhythm": replyRhythm, "ui_context_floor": floor, "protocol_version": remoteProtocolVersion, "generation": s.transportGeneration, "resync": s.transportResync(r)})
 }
 
 func (s *Server) message(w http.ResponseWriter, r *http.Request) {
@@ -978,7 +1005,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "会话已经切换存储版本，请刷新后重试")
 		return
 	}
-	if s.closing || s.runs[id] != nil || len(s.runs) >= 4 {
+	if s.closing || s.runs[id] != nil || !s.canStartLocked() {
 		closing, busy := s.closing, s.runs[id] != nil
 		s.mu.Unlock()
 		cancel()
@@ -1003,6 +1030,8 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	agent, err := s.agentForTurn(sess, []string{input.Content}, id, func(c *probe.Config) {
+		c.ContinuousRun = true
+		c.ParkReceipt = s.parkReceipt(id, state)
 		c.RequestID = requestID
 		c.Recorder = recorder
 	})
@@ -1021,7 +1050,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	var once sync.Once
 	finish := func() {
-		once.Do(func() { cancel(); s.mu.Lock(); delete(s.runs, id); close(state.done); s.mu.Unlock() })
+		once.Do(func() { cancel(); s.releaseRun(id, state) })
 	}
 	defer finish()
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")

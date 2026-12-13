@@ -23,7 +23,20 @@ Windows 构建产物名为 `chat-agent-desktop.exe`。文件名会自动启用�
 
 本机工作区无需按会话绑定或手动打开。模型可以列目录、读取、搜索和请求分享文件；写文件使用读后 hash 校验和同目录原子替换，并且每次仍需用户批准。
 
-Windows 当前没有已验证的强制 shell 沙箱，因此桌面模式不会把任意 PowerShell/cmd 直接交给模型。固定动作与旧远程执行协议仍可用，但不能冒充安全沙箱。后续只有在强制隔离后端可验证时才开放自由命令编排；不可用时继续明确拒绝。
+Windows 默认保留本机文件工作流。不会将宿主 PowerShell 或 cmd 用作命令沙箱。需要隔离命令时，可显式选用专用 WSL 发行版中的 Linux Worker。
+
+### 可选的 WSL 执行端
+
+适用于已经具备独立 Linux Worker 的 WSL2 发行版。建议单独创建用于 CA 的发行版，禁用 Windows 可执行文件互操作和宿主盘自动挂载。Linux 侧需要 Python 3、systemd、cgroup v2 任务委派及通过启动自检的 Bubblewrap 后端。以 `chat-agent` 用户运行同版本 Worker，工作区设置为 `/srv/chat-agent/workspace`，控制套接字使用 `/run/chat-agent-shell/control.sock`。Worker 和 WSL 默认用户须有受控工作区的访问权限，运行记录、用户目录和套接字必须放在工作区外。Windows 使用这个目录的 UNC 路径。
+
+```powershell
+$env:CHAT_SHELL_WORKER_SOCKET = 'wsl:CA-Work'
+.\chat-agent-desktop.exe -workspace '\\wsl.localhost\CA-Work\srv\chat-agent\workspace'
+```
+
+将示例中的 CA-Work 改为专用发行版的实际名称。Core 仅在桌面模式且发行版名和固定根目录匹配时启用这条路径。通过 WSL 标准输入传递一次工作区请求，连接既有 Unix 套接字，无须额外开放 TCP 端口。启动检查核对 Bubblewrap、私有回环、会话 HOME 和资源配额。Worker 未就绪时保留可用的文件工具，修复后重启桌面端再探测。要回到本机目录，关闭桌面端，在未设置上述变量的新终端正常启动。
+
+本次验证了路径约束、Windows 交叉构建和独立 Linux Worker。尚未用装有该 Worker 的专用 WSL 发行版验收 Windows 到 Linux 的完整调用。
 
 ## 与云端的关系
 

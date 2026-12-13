@@ -361,3 +361,13 @@ func TestDeliverHonoursPerChatRhythm(t *testing.T) {
 		t.Fatalf("rhythm switched off sent %d bubbles, want 1: %v", got, single.snapshot())
 	}
 }
+
+func TestArrivalDuringBubbleDelay(t *testing.T) {
+	sender := &recordingSender{}
+	integration := newPacingTestIntegration(sender)
+	record := outboxRecord(threeBubbleReply)
+	integration.waitFor = func(context.Context, time.Duration) bool { integration.markArrival(record.SessionID); return true }
+	if state := integration.deliver(record); state != "unknown" || len(sender.snapshot()) != 1 {
+		t.Fatalf("state=%s sent=%v", state, sender.snapshot())
+	}
+}

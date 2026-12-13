@@ -149,7 +149,12 @@ func (s *Server) purgeTurn(w http.ResponseWriter, r *http.Request, sess *probe.S
 	}
 	s.mu.Lock()
 	s.sessions[id] = newSession
+	cardErr := s.surfaceStore().removeTurns(id, newSession.RoleID(), removedRequests)
 	s.mu.Unlock()
+	if cardErr != nil {
+		fail(w, 503, "记录已删除，但关联互动卡片清理未完成")
+		return
+	}
 	keep, err := s.referencedImages(newSession, id)
 	if err != nil {
 		fail(w, 500, "聊天记录已删除，但无法核对图片引用")

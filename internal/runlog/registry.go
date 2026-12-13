@@ -244,7 +244,12 @@ func (r *Registry) projectionPathLocked(id, name string) (string, error) {
 		return "", err
 	}
 	path := filepath.Join(r.root, id, generationName(entry.Generation), name)
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
+	// The turn store owns restoration. Only allow the manifest-selected
+	// generation and a regular sibling backup; never create a blank ledger.
+	if name == "turns.json" && errors.Is(err, os.ErrNotExist) {
+		info, err = os.Lstat(path + ".bak")
+	}
 	if err != nil || !info.Mode().IsRegular() {
 		return "", errors.Join(ErrMaintenance, err)
 	}

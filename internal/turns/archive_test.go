@@ -3,11 +3,36 @@ package turns
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"chat-agent/internal/probe"
 )
+
+func TestConsecutiveLongRepliesSettle(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	for i := range 4 {
+		id := fmt.Sprintf("turn-%d", i)
+		if _, _, err := store.Enqueue("chat", id, "long reply", "auto"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Begin("chat", i, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Finish("chat", id, "completed", strings.Repeat("a", 4<<20), "", i+1, nil); err != nil {
+			t.Fatalf("settle %s: %v", id, err)
+		}
+	}
+	items, paused, err := store.List("chat")
+	if err != nil || paused || len(items) != 4 || len(items[3].Text) != 4<<20 || items[0].Status != "completed" {
+		t.Fatalf("unexpected ledger after long replies: count=%d paused=%v err=%v", len(items), paused, err)
+	}
+}
 
 func TestArchiveUnblocksFullLedgerAndKeepsReceipts(t *testing.T) {
 	const id = "long-session"
@@ -39,6 +64,9 @@ func TestArchiveUnblocksFullLedgerAndKeepsReceipts(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
+	if turn, err := store.FindSubmission(id, "request-0", "question", "auto", "", "", nil, TurnOrigin{}); err != nil || turn.Status != "completed" {
+		t.Fatalf("read-only lookup after archive: turn=%+v err=%v", turn, err)
+	}
 	if turn, duplicate, err := store.Enqueue(id, "request-0", "question", "auto"); err != nil || !duplicate || turn.Status != "completed" {
 		t.Fatalf("retry after restart: turn=%+v duplicate=%v err=%v", turn, duplicate, err)
 	}

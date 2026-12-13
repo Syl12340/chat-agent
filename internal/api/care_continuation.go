@@ -52,7 +52,7 @@ func (s *Server) chatContinuationSource(id string, sess *probe.Session, now time
 		return "", "", companion.ErrCareBlocked
 	}
 	message := messages[index]
-	if !validID(message.ID) || message.Source != "" || message.Origin != "" {
+	if !validID(message.ID) || message.Source != "" || (message.Origin != "" && message.Origin != "supplement") {
 		return "", "", companion.ErrCareBlocked
 	}
 	subject := continuationSubject(message.Content)
@@ -62,6 +62,21 @@ func (s *Server) chatContinuationSource(id string, sess *probe.Session, now time
 	items, _, err := s.turns.List(id)
 	if err != nil {
 		return "", "", err
+	}
+	if message.Origin == "supplement" {
+		// Only an actually consumed supplement belonging to this completed
+		// private batch can create a new invitation. A newer refusal wins.
+		for _, note := range items {
+			if note.Status != "supplement" || note.BatchID == "" || note.SupplementID != message.ID || note.Content != message.Content || note.Origin.ConversationKind == "group" || now.Sub(note.CreatedAt) < continuationIdle || now.Sub(note.CreatedAt) > continuationAge {
+				continue
+			}
+			for _, root := range items {
+				if root.ID == note.BatchID && root.BatchID == root.ID && root.Status == "completed" && root.Origin.ConversationKind != "group" && root.StartIndex >= floor && root.StartIndex <= index && index < root.EndIndex {
+					return message.ID, subject, nil
+				}
+			}
+		}
+		return "", "", companion.ErrCareBlocked
 	}
 	for i := len(items) - 1; i >= 0; i-- {
 		turn := items[i]

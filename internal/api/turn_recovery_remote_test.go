@@ -71,7 +71,25 @@ func TestRemoteReceiptWakesInterruptedTurnOnce(t *testing.T) {
 	if _, _, err := queue.complete(from, receipt); err != nil {
 		t.Fatal(err)
 	}
+	s.mu.Lock()
+	for _, id := range []string{"busy-1", "busy-2", "busy-3", "busy-4"} {
+		s.runs[id] = &runState{done: make(chan struct{})}
+	}
+	s.mu.Unlock()
 	s.resumeReconciledRemote(op)
+	s.mu.Lock()
+	_, deferred := s.remoteRecoveries[op]
+	busy := s.runs["busy-1"]
+	s.mu.Unlock()
+	if !deferred {
+		t.Fatal("completed receipt was dropped at worker capacity")
+	}
+	s.releaseRun("busy-1", busy)
+	s.mu.Lock()
+	for _, id := range []string{"busy-2", "busy-3", "busy-4"} {
+		delete(s.runs, id)
+	}
+	s.mu.Unlock()
 	s.resumeReconciledRemote(op)
 	items, _, err := s.turns.List(info.ID)
 	if err != nil || len(items) != 2 || items[1].ID != recoveryID(requestID) {

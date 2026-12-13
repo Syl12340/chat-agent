@@ -25,15 +25,16 @@ var ErrLimit = errors.New("turn queue or ledger limit reached")
 var ErrNotFound = errors.New("request not found")
 
 type ToolEvent struct {
-	ID        string                 `json:"id"`
-	Name      string                 `json:"name"`
-	Arguments string                 `json:"arguments,omitempty"`
-	Output    string                 `json:"output,omitempty"`
-	Error     string                 `json:"error,omitempty"`
-	View      *probe.ToolView        `json:"view,omitempty"`
-	Status    string                 `json:"status,omitempty"`
-	ElapsedMS *int64                 `json:"elapsed_ms,omitempty"`
-	Approval  *probe.ApprovalRequest `json:"approval,omitempty"`
+	OperationID string                 `json:"operation_id,omitempty"`
+	ID          string                 `json:"id"`
+	Name        string                 `json:"name"`
+	Arguments   string                 `json:"arguments,omitempty"`
+	Output      string                 `json:"output,omitempty"`
+	Error       string                 `json:"error,omitempty"`
+	View        *probe.ToolView        `json:"view,omitempty"`
+	Status      string                 `json:"status,omitempty"`
+	ElapsedMS   *int64                 `json:"elapsed_ms,omitempty"`
+	Approval    *probe.ApprovalRequest `json:"approval,omitempty"`
 }
 
 // TurnOrigin is the immutable delivery audience captured when a request enters
@@ -41,6 +42,7 @@ type ToolEvent struct {
 // turns persist enough identity to prevent two senders or audiences from being
 // merged merely because they share a CA session.
 type TurnOrigin struct {
+	BindingVersion   int64  `json:"binding_version,omitempty"`
 	Kind             string `json:"kind,omitempty"`
 	Platform         string `json:"platform,omitempty"`
 	AccountID        string `json:"account_id,omitempty"`
@@ -49,24 +51,30 @@ type TurnOrigin struct {
 	SenderID         string `json:"sender_id,omitempty"`
 }
 
+func (t Turn) MatchesChannelReply(text string) bool {
+	return t.ChannelReplyDigest == "" || t.ChannelReplyDigest == digest(text, "channel-reply")
+}
+
 type Turn struct {
-	ID               string        `json:"id"`
-	Sequence         int           `json:"sequence"`
-	Content          string        `json:"content"`
-	Mode             string        `json:"mode"`
-	Status           string        `json:"status"`
-	BatchID          string        `json:"batch_id,omitempty"`
-	StartIndex       int           `json:"start_index"`
-	EndIndex         int           `json:"end_index"`
-	Text             string        `json:"text,omitempty"`
-	ReasoningContent string        `json:"reasoning_content,omitempty"`
-	Tools            []ToolEvent   `json:"tools,omitempty"`
-	Error            string        `json:"error,omitempty"`
-	CreatedAt        time.Time     `json:"created_at"`
-	Model            string        `json:"model,omitempty"`
-	Thinking         string        `json:"thinking,omitempty"`
-	Images           []media.Image `json:"images,omitempty"`
-	Origin           TurnOrigin    `json:"origin,omitzero"`
+	SupplementID       string        `json:"supplement_id,omitempty"`
+	ChannelReplyDigest string        `json:"channel_reply_digest,omitempty"`
+	ID                 string        `json:"id"`
+	Sequence           int           `json:"sequence"`
+	Content            string        `json:"content"`
+	Mode               string        `json:"mode"`
+	Status             string        `json:"status"`
+	BatchID            string        `json:"batch_id,omitempty"`
+	StartIndex         int           `json:"start_index"`
+	EndIndex           int           `json:"end_index"`
+	Text               string        `json:"text,omitempty"`
+	ReasoningContent   string        `json:"reasoning_content,omitempty"`
+	Tools              []ToolEvent   `json:"tools,omitempty"`
+	Error              string        `json:"error,omitempty"`
+	CreatedAt          time.Time     `json:"created_at"`
+	Model              string        `json:"model,omitempty"`
+	Thinking           string        `json:"thinking,omitempty"`
+	Images             []media.Image `json:"images,omitempty"`
+	Origin             TurnOrigin    `json:"origin,omitzero"`
 	// Stats is what this turn cost and how fast it ran: billed tokens, cache split,
 	// step count and timing. It is the zero value on turns that ran before this was
 	// recorded, which is why "no measurement" reads as absent rather than as zero.
@@ -80,10 +88,11 @@ type record struct {
 	Digest string `json:"digest"`
 }
 type state struct {
-	Version   int      `json:"version"`
-	SessionID string   `json:"session_id"`
-	Paused    bool     `json:"paused"`
-	Items     []record `json:"items"`
+	WaitingCapacity bool     `json:"waiting_capacity,omitempty"`
+	Version         int      `json:"version"`
+	SessionID       string   `json:"session_id"`
+	Paused          bool     `json:"paused"`
+	Items           []record `json:"items"`
 }
 
 // PathResolver returns the manifest-selected turns projection for a session.
@@ -156,7 +165,7 @@ func decodeState(id string, b []byte) (*state, bool, error) {
 	if err := d.Decode(&st); err != nil {
 		return nil, false, err
 	}
-	if d.Decode(&extra) != io.EOF || st.Version < 1 || st.Version > 6 || st.SessionID != id || len(st.Items) > 2048 {
+	if d.Decode(&extra) != io.EOF || st.Version < 1 || st.Version > 7 || st.WaitingCapacity && st.Version < 7 || st.SessionID != id || len(st.Items) > 2048 {
 		return nil, false, errors.New("invalid turn ledger")
 	}
 	if st.Version == 1 {
@@ -190,7 +199,7 @@ func decodeState(id string, b []byte) (*state, bool, error) {
 		if !validOptions(t.Model, t.Thinking, t.Images) {
 			return nil, false, errors.New("invalid turn options")
 		}
-		if (st.Version < 5 && t.Origin.Kind != "") || !validOrigin(t.Origin) {
+		if (st.Version < 5 && t.Origin.Kind != "") || st.Version < 7 && t.Origin.BindingVersion != 0 || !validOrigin(t.Origin) {
 			return nil, false, errors.New("invalid turn origin")
 		}
 		// Statistics are v6. A v5 record carrying them would be a ledger that
@@ -206,10 +215,13 @@ func decodeState(id string, b []byte) (*state, bool, error) {
 				return nil, false, errors.New("legacy ledger contains tool view fields")
 			}
 		}
+		if t.SupplementID != "" && (st.Version < 7 || t.Status != "supplement" || t.SupplementID != probe.SupplementMessageID(id, t.ID)) {
+			return nil, false, errors.New("invalid supplement reference")
+		}
 		seen[t.ID] = true
 		switch t.Status {
 		case "queued":
-			if !st.Paused {
+			if !st.Paused && (!st.WaitingCapacity || t.Origin.Kind != "channel") {
 				st.Paused = true
 				changed = true
 			}
@@ -237,6 +249,9 @@ func decodeState(id string, b []byte) (*state, bool, error) {
 			}
 		}
 	}
+	if st.Paused {
+		st.WaitingCapacity = false
+	}
 	return &st, changed, nil
 }
 
@@ -259,6 +274,8 @@ func ExportV3(id string, b []byte) ([]byte, error) {
 	}
 	for i := range st.Items {
 		st.Items[i].Origin = TurnOrigin{}
+		st.Items[i].ChannelReplyDigest = ""
+		st.Items[i].SupplementID = ""
 		// Statistics are a v6 field; an export at v3 must not carry them, or the
 		// reader refuses a ledger that contradicts its own version.
 		st.Items[i].Stats = TurnStats{}
@@ -267,6 +284,7 @@ func ExportV3(id string, b []byte) ([]byte, error) {
 			t.View, t.ElapsedMS, t.Approval, t.Status = nil, nil, nil, ""
 		}
 	}
+	st.WaitingCapacity = false
 	st.Version = 3
 	return json.Marshal(st)
 }
@@ -288,12 +306,26 @@ func (s *Store) saveProjection(st *state, purge bool) error {
 	}
 	if len(b) > ledgerLimit {
 		// History and run logs hold the full replies and operation receipts.
-		// Reclaim display payloads from older settled rows before refusing a
-		// write. Keep the newest rows and all live work intact.
-		for i := range st.Items[:max(0, len(st.Items)-8)] {
+		// Reclaim only as much settled display data as the new write needs,
+		// starting with the oldest rows. Live work retains its progress.
+		remaining := len(b)
+		for i := range st.Items {
 			r := &st.Items[i]
-			if r.Status != "running" && r.Status != "queued" {
-				r.Text, r.ReasoningContent, r.Tools = "", "", nil
+			if r.Status == "running" || r.Status == "queued" || r.Text == "" && r.ReasoningContent == "" && len(r.Tools) == 0 {
+				continue
+			}
+			full, err := json.Marshal(r)
+			if err != nil {
+				return err
+			}
+			r.Text, r.ReasoningContent, r.Tools = "", "", nil
+			small, err := json.Marshal(r)
+			if err != nil {
+				return err
+			}
+			remaining -= len(full) - len(small)
+			if remaining <= ledgerLimit {
+				break
 			}
 		}
 		b, err = json.Marshal(st)
@@ -301,7 +333,30 @@ func (s *Store) saveProjection(st *state, purge bool) error {
 			return err
 		}
 		if len(b) > ledgerLimit {
-			return ErrLimit
+			// JSON escaping and many tool outputs can exceed the projection
+			// budget even when each visible field fits individually. Keep
+			// the active approval, operation identities and the authoritative
+			// journal. Only redundant progress details may be discarded.
+			for i := range st.Items {
+				r := &st.Items[i]
+				if r.Status != "running" {
+					continue
+				}
+				r.Text, r.ReasoningContent = "", ""
+				for j := range r.Tools {
+					tool := &r.Tools[j]
+					if tool.Approval == nil {
+						tool.Output, tool.Arguments, tool.View = "", "", nil
+					}
+				}
+			}
+			b, err = json.Marshal(st)
+			if err != nil {
+				return err
+			}
+			if len(b) > ledgerLimit {
+				return ErrLimit
+			}
 		}
 	}
 	path, err := s.path(st.SessionID)
@@ -403,6 +458,48 @@ func (s *Store) ResumeCheckpoint(id, rid, previous, content, model, thinking str
 	return s.enqueue(id, rid, content, "auto", model, thinking, nil, TurnOrigin{}, previous)
 }
 
+// RecoveryRoot accepts only the uninterrupted suffix belonging to one app
+// request. A queued message or another batch always takes precedence.
+func RecoveryRoot(items []Turn) (Turn, bool) {
+	return recoveryRoot(len(items), func(i int) Turn { return items[i] })
+}
+
+func recoveryRoot(n int, at func(int) Turn) (Turn, bool) {
+	if n == 0 {
+		return Turn{}, false
+	}
+	last := at(n - 1)
+	id := last.BatchID
+	if id == "" {
+		id = last.ID
+	}
+	for i := n - 1; i >= 0; i-- {
+		item := at(i)
+		if item.Origin.Kind != "" || item.ID == "" {
+			break
+		}
+		if item.ID == id {
+			if (item.BatchID != "" && item.BatchID != id) || (item.Status != "failed" && item.Status != "interrupted") {
+				break
+			}
+			for j := i + 1; j < n; j++ {
+				child := at(j)
+				if child.Status == "supplement" && child.SupplementID != "" {
+					continue
+				}
+				if child.Status != item.Status || child.StartIndex != item.StartIndex || child.EndIndex != item.EndIndex {
+					return Turn{}, false
+				}
+			}
+			return item, true
+		}
+		if item.BatchID != id {
+			break
+		}
+	}
+	return Turn{}, false
+}
+
 func (s *Store) enqueue(id, rid, content, mode, model, thinking string, images []media.Image, origin TurnOrigin, previous string) (Turn, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -414,14 +511,12 @@ func (s *Store) enqueue(id, rid, content, mode, model, thinking string, images [
 		return Turn{}, false, err
 	}
 	hash := optionsDigest(content, mode, model, thinking, images, origin)
+	existing, err := s.lookupSubmission(st, rid, hash, content, images)
+	if !errors.Is(err, ErrNotFound) {
+		return existing, err == nil, err
+	}
 	pending := 0
 	for _, r := range st.Items {
-		if r.ID == rid {
-			if r.Digest != hash {
-				return Turn{}, false, ErrConflict
-			}
-			return cloneTurn(r.Turn), true, nil
-		}
 		if r.Status == "queued" {
 			pending++
 		}
@@ -430,23 +525,12 @@ func (s *Store) enqueue(id, rid, content, mode, model, thinking string, images [
 	if err != nil {
 		return Turn{}, false, err
 	}
-	if r, ok := archived[rid]; ok {
-		if r.Digest != hash {
-			return Turn{}, false, ErrConflict
-		}
-		turn := r.Turn
-		turn.Content, turn.Images = content, append([]media.Image(nil), images...)
-		return turn, true, nil
-	}
 	if pending >= 8 {
 		return Turn{}, false, ErrLimit
 	}
 	if previous != "" {
-		if !st.Paused || len(st.Items) == 0 || st.Items[len(st.Items)-1].ID != previous {
-			return Turn{}, false, ErrConflict
-		}
-		last := st.Items[len(st.Items)-1]
-		if (last.Status != "interrupted" && last.Status != "failed") || last.Origin.Kind != "" {
+		root, ok := recoveryRoot(len(st.Items), func(i int) Turn { return st.Items[i].Turn })
+		if !st.Paused || !ok || root.ID != previous {
 			return Turn{}, false, ErrConflict
 		}
 	}
@@ -466,11 +550,14 @@ func (s *Store) enqueue(id, rid, content, mode, model, thinking string, images [
 	}
 	if origin.Kind != "" {
 		next.Version = max(next.Version, 5)
+		if origin.BindingVersion != 0 {
+			next.Version = max(next.Version, 7)
+		}
 	}
 	next.Items = append(next.Items, record{Turn: turn, Digest: hash})
 	// Retain request digests for the entire bounded ledger; compact only payloads.
 	for i := 0; i < len(next.Items)-32; i++ {
-		if next.Items[i].Status != "queued" && next.Items[i].Status != "running" {
+		if next.Items[i].Status != "queued" && next.Items[i].Status != "running" && next.Items[i].Status != "supplement" {
 			next.Items[i].Content = ""
 			next.Items[i].Text = ""
 			next.Items[i].ReasoningContent = ""
@@ -481,6 +568,42 @@ func (s *Store) enqueue(id, rid, content, mode, model, thinking string, images [
 		return Turn{}, false, err
 	}
 	return cloneTurn(turn), false, nil
+}
+
+// FindSubmission checks an existing request without admitting new work.
+func (s *Store) FindSubmission(id, rid, content, mode, model, thinking string, images []media.Image, origin TurnOrigin) (Turn, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, err := s.load(id)
+	if err != nil {
+		return Turn{}, err
+	}
+	return s.lookupSubmission(st, rid, optionsDigest(content, mode, model, thinking, images, origin), content, images)
+}
+
+func (s *Store) lookupSubmission(st *state, rid, hash, content string, images []media.Image) (Turn, error) {
+	for _, r := range st.Items {
+		if r.ID == rid {
+			if r.Digest != hash {
+				return Turn{}, ErrConflict
+			}
+			return cloneTurn(r.Turn), nil
+		}
+	}
+	archived, err := s.archived(st.SessionID)
+	if err != nil {
+		return Turn{}, err
+	}
+	r, ok := archived[rid]
+	if !ok {
+		return Turn{}, ErrNotFound
+	}
+	if r.Digest != hash {
+		return Turn{}, ErrConflict
+	}
+	turn := cloneTurn(r.Turn)
+	turn.Content, turn.Images = content, append([]media.Image(nil), images...)
+	return turn, nil
 }
 
 // LastModel reports the model this session last ran a turn with. Paths that do
@@ -544,6 +667,7 @@ func (s *Store) Pause(id string, paused bool) error {
 	}
 	next := clone(st)
 	next.Paused = paused
+	next.WaitingCapacity = false
 	return s.save(next)
 }
 
@@ -690,6 +814,14 @@ func (s *Store) MarkSupplement(id, rid string) (Turn, error) {
 			return cloneTurn(r.Turn), nil
 		case "queued":
 			r.Status = "supplement"
+			next.Version = max(next.Version, 7)
+			r.SupplementID = probe.SupplementMessageID(id, rid)
+			for _, parent := range next.Items {
+				if parent.Status == "running" {
+					r.BatchID = parent.BatchID
+					break
+				}
+			}
 			if err = s.save(next); err != nil {
 				return Turn{}, err
 			}
@@ -721,6 +853,7 @@ func (s *Store) UnmarkSupplement(id, rid string) error {
 			return ErrConflict
 		}
 		r.Status = "queued"
+		r.BatchID, r.SupplementID = "", ""
 		return s.save(next)
 	}
 	return ErrNotFound
@@ -764,6 +897,7 @@ func (s *Store) Begin(id string, start int, merge func(Turn) bool) ([]Turn, erro
 	if len(out) == 0 {
 		return nil, nil
 	}
+	next.WaitingCapacity = false
 	if err = s.save(next); err != nil {
 		return nil, err
 	}
@@ -824,7 +958,13 @@ func (s *Store) Finish(id, batch, status, text, message string, end int, tools [
 func (s *Store) FinishWithReasoning(id, batch, status, text, reasoning, message string, end int, stats TurnStats, tools []ToolEvent) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(text) > 4<<20 || len(reasoning) > 1<<20 {
+	fullText := text
+	// A large reply can be read by transcript indices. A truncated copy
+	// would make channel reconciliation send an incomplete answer.
+	if len(text) > 4<<20 {
+		text = ""
+	}
+	if len(reasoning) > 1<<20 {
 		return ErrLimit
 	}
 	st, err := s.load(id)
@@ -852,6 +992,9 @@ func (s *Store) FinishWithReasoning(id, batch, status, text, reasoning, message 
 			r.Error = message
 			if r.ID == batch {
 				r.Text = text
+				if status == "completed" && r.Origin.Kind == "channel" {
+					r.ChannelReplyDigest = digest(fullText, "channel-reply")
+				}
 				r.ReasoningContent = reasoning
 				r.Stats = stats
 				r.Tools = append([]ToolEvent(nil), tools...)
@@ -910,9 +1053,11 @@ func (s *Store) Reset(id string) error {
 	}
 	next := clone(st)
 	next.Paused = false
+	next.WaitingCapacity = false
 	for i := range next.Items {
 		r := &next.Items[i]
 		r.Status = "withdrawn"
+		r.SupplementID = ""
 		r.Content = ""
 		r.Text = ""
 		r.ReasoningContent = ""

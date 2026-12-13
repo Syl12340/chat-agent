@@ -189,6 +189,8 @@ interface ChatUIDef {
   props: Record<string, unknown>
 }
 
+import { InteractiveChart } from './InteractiveCharts.tsx'
+
 const CHAT_UI_NAMES: Record<string, string> = {
   'quiz.single_choice': '单选练习',
   'quiz.fill_blank': '简短填空',
@@ -196,6 +198,7 @@ const CHAT_UI_NAMES: Record<string, string> = {
   'chart.bar': '柱状图',
   'chart.line': '折线图',
   'diagram.flow': '流程与关系',
+  'diagram.vector': '向量图',
 }
 
 function parseChatUIDef(source: string): ChatUIDef | null {
@@ -215,7 +218,7 @@ function parseChatUIDef(source: string): ChatUIDef | null {
       typeof val.type !== 'string' ||
       !val.props ||
       typeof val.props !== 'object' ||
-      !(val.type in CHAT_UI_NAMES)
+      !Object.prototype.hasOwnProperty.call(CHAT_UI_NAMES, val.type)
     ) {
       return null
     }
@@ -380,58 +383,18 @@ function ChatUIBlockView({
     )
   }
 
-  if (def.type === 'chart.bar') {
-    const categories = Array.isArray(props.categories) ? (props.categories as string[]) : []
-    const series = Array.isArray(props.series)
-      ? (props.series as Array<{ name?: string; values?: number[] }>)
-      : []
-    const first = series[0]
-    const values = Array.isArray(first?.values) ? first.values : []
-    const maxVal = Math.max(1, ...values.map(v => (Number.isFinite(v) ? Math.abs(v) : 0)))
-    return (
-      <section className={css.chatUiCard}>
-        <div className={css.chatUiHeader}>
-          <span className={css.chatUiTitle}>{title}</span>
-          <span className={css.chatUiBadge}>柱状图</span>
-        </div>
-        <div className={css.chatUiBars}>
-          {categories.map((cat, idx) => {
-            const v = Number(values[idx] ?? 0)
-            const pct = Math.max(0, Math.min(100, (Math.abs(v) / maxVal) * 100))
-            return (
-              <div key={idx} className={css.chatUiBarRow}>
-                <span>{cat}</span>
-                <div className={css.chatUiBarTrack}>
-                  <div className={css.chatUiBarFill} style={{ width: `${pct}%` }} />
-                </div>
-                <span>{String(v)}</span>
-              </div>
-            )
-          })}
-        </div>
-      </section>
-    )
-  }
-
   return (
     <section className={css.chatUiCard}>
       <div className={css.chatUiHeader}>
         <span className={css.chatUiTitle}>{title}</span>
-        <button
-          type="button"
-          className={css.codeBtn}
-          onClick={() => {
-            onCopy?.(rawSource)
-            setCopied(true)
-            setTimeout(() => setCopied(false), 1500)
-          }}
-        >
-          {copied ? '已复制' : '复制数据'}
-        </button>
+        {onCopy && <button type="button" className={css.codeBtn} onClick={async () => {
+          const ok: unknown = await onCopy(rawSource)
+          if (ok === false) return
+          setCopied(true)
+          setTimeout(() => setCopied(false), 1500)
+        }}>{copied ? '已复制' : '复制数据'}</button>}
       </div>
-      <pre className={css.codePre}>
-        <code>{rawSource}</code>
-      </pre>
+      <InteractiveChart key={rawSource} type={def.type} title={title} props={props} source={rawSource} />
     </section>
   )
 }
@@ -440,9 +403,10 @@ export function EmbeddedInteractive({ component, onFillDraft, grade }: {
   component: unknown; onFillDraft: (text: string) => void
   grade?: { componentID: string; submit: (choice: string) => Promise<string> } | undefined
 }) {
-  const def = useMemo(() => parseChatUIDef(JSON.stringify(component) || ''), [component])
-  return def ? <ChatUIBlockView def={def} rawSource="" onFillDraft={onFillDraft}
-    onGrade={grade?.componentID === def.id ? grade.submit : undefined} /> : null
+  const raw = useMemo(() => JSON.stringify(component) || '', [component])
+  const def = useMemo(() => parseChatUIDef(raw), [raw])
+  return def ? <ChatUIBlockView def={def} rawSource={raw} onFillDraft={onFillDraft}
+    onGrade={grade?.componentID === def.id ? grade.submit : undefined} /> : <p>这张互动卡片暂时无法显示。</p>
 }
 
 function CodeBlockView({

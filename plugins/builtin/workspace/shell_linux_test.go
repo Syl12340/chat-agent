@@ -5,11 +5,14 @@ package workspace
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -18,9 +21,49 @@ import (
 	"chat-agent/internal/webtools"
 )
 
+// Exercise the Linux terminal pump on hosts without a delegated cgroup.
+// Only the fixed read/printf fixture runs here, never a user command.
+func TestShellPTY(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	job := &liveShellJob{}
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", `read line; printf "received=%s" "$line"`)
+	cmd.Stdout = job.writer(false)
+	cmd.SysProcAttr = &syscall.SysProcAttr{}
+	group := &shellGroup{path: t.TempDir()}
+	done := make(chan error, 1)
+	go func() { done <- runPTY(cmd, group, job) }()
+	for {
+		job.mu.Lock()
+		send := job.input
+		job.mu.Unlock()
+		if send != nil {
+			if err := send("hello\n"); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("PTY exited before input: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	var received shellResult
+	job.addOutput(&received)
+	if !strings.Contains(received.Stdout, "received=hello") || job.input != nil {
+		t.Fatalf("lost terminal input or retained stale handle: %q", received.Stdout)
+	}
+}
+
 func TestShellRetainsWorkspaceCwd(t *testing.T) {
 	if !sandboxReady() {
-		t.Skip("requires non-root Linux with Landlock")
+		t.Skipf("requires non-root Linux with Landlock ABI >= 4, got %+v", sandbox.Probe())
 	}
 	p, root := open(t)
 	if err := os.Mkdir(filepath.Join(root, "build"), 0700); err != nil {
@@ -42,6 +85,16 @@ func TestShellRetainsWorkspaceCwd(t *testing.T) {
 }
 
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == NamespaceEntryMarker {
+		os.Exit(RunNamespaceEntry(os.Args[2:]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == WorkerMarker {
+		if err := RunShellWorker(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	if len(os.Args) > 1 && os.Args[1] == sandbox.Marker {
 		policy, argv, err := sandbox.ParseArgs(os.Args[2:])
 		if err == nil {
@@ -53,6 +106,115 @@ func TestMain(m *testing.M) {
 		}
 	}
 	os.Exit(m.Run())
+}
+
+// Opt-in smoke test for a dedicated delegated test cgroup. No production
+// socket, workspace, package hosts or persisted home is used.
+func TestIsolatedShellWorker(t *testing.T) {
+	if os.Getenv("CA_TEST_ISOLATED_WORKER") != "1" || !shellJobsConfigured() {
+		t.Skip("needs delegated temporary service")
+	}
+	p, root := open(t)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "control.sock")
+	cmd := exec.CommandContext(t.Context(), self, WorkerMarker)
+	cmd.Env = []string{"PATH=" + shellPATH, "CHAT_WORKSPACE_ROOT=" + root, "CHAT_SHELL_WORKER_STATE=" + filepath.Join(dir, "state"),
+		"CHAT_SHELL_WORKER_LISTEN=" + socket, "CHAT_SHELL_BACKEND=bubblewrap", "CHAT_SHELL_BWRAP=" + os.Getenv("CHAT_SHELL_BWRAP"),
+		"CHAT_SHELL_CGROUP_ROOT=" + os.Getenv("CHAT_SHELL_CGROUP_ROOT"), "CHAT_SHELL_TASK_MEMORY_BYTES=134217728"}
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		if err := cmd.Wait(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := p.ConfigureWorker(socket); err != nil {
+		t.Fatal(err)
+	}
+	const sid = "worker-session"
+	for deadline := time.Now().Add(8 * time.Second); ; {
+		if _, err := p.worker.info(t.Context(), sid); err == nil {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	call := func(id string, request shellRequest) shellResult {
+		t.Helper()
+		request.Workspace = "server"
+		ctx := probe.ToolContext(t.Context(), sid, "role", id, id)
+		raw, _ := json.Marshal(request)
+		res, err := p.shell(ctx, raw)
+		var got shellResult
+		if err != nil || json.Unmarshal([]byte(res.Output), &got) != nil {
+			t.Fatalf("operation %s: %v %s", id, err, res.Output)
+		}
+		return got
+	}
+	if got := call("enter", shellRequest{Command: "mkdir work && cd work"}); got.Status != "succeeded" || got.NextCwd != "work" {
+		t.Fatalf("enter: %+v", got)
+	}
+	if got := call("fail", shellRequest{Command: "cd .. && false"}); got.Status != "failed" {
+		t.Fatalf("failure: %+v", got)
+	}
+	if info, err := p.worker.info(t.Context(), sid); err != nil || info.Workdir != "work" {
+		t.Fatalf("cwd changed after failure: %s, %v", info.Workdir, err)
+	}
+	if got := call("wait", shellRequest{Command: "sleep 25", Background: true}); got.Status != "running" {
+		t.Fatalf("background: %+v", got)
+	}
+	if err := p.ResetSessionShell(t.Context(), sid); !errors.Is(err, ErrShellBusy) {
+		t.Fatalf("active reset: %v", err)
+	}
+	if queued := call("next", shellRequest{Command: "pwd; printf '%070000d' 0; printf FINISHED", TimeoutSeconds: 3900}); queued.Status != "queued" {
+		t.Fatalf("queue: %+v", queued)
+	}
+	if queued := call("skip", shellRequest{Command: "touch SHOULD_NOT_EXIST"}); queued.Status != "queued" {
+		t.Fatal("queue bypassed")
+	}
+	call("skip-cancel", shellRequest{Action: "cancel", OperationID: "skip"})
+	got := call("stop", shellRequest{Action: "cancel", OperationID: "wait"})
+	for deadline := time.Now().Add(4 * time.Second); got.Status == "cancel_requested" && time.Now().Before(deadline); {
+		time.Sleep(40 * time.Millisecond)
+		got = call("check", shellRequest{Action: "status", OperationID: "wait"})
+	}
+	if got.Status != "canceled" {
+		t.Fatalf("cancel: %+v", got)
+	}
+	for _, id := range []string{"skip", "next"} {
+		for deadline := time.Now().Add(5 * time.Second); ; {
+			res := call("lookup", shellRequest{Action: "status", OperationID: id})
+			if res.Status == "queued" || res.Status == "running" || res.Status == "cancel_requested" {
+				if time.Now().After(deadline) {
+					t.Fatal("stuck in queue", id)
+				}
+				time.Sleep(30 * time.Millisecond)
+				continue
+			}
+			if id == "skip" && res.Status != "canceled" || id == "next" && (res.Status != "succeeded" || !strings.HasPrefix(res.Stdout, "/workspace/work")) {
+				t.Fatal("incorrect queued job", id, res.Status)
+			}
+			break
+		}
+	}
+	if page := call("long-log", shellRequest{Action: "status", OperationID: "next", Offset: 69999}); !strings.HasSuffix(page.Stdout, "FINISHED") || page.Truncated {
+		t.Fatal("long log inaccessible", page.Status)
+	}
+
+	if err := p.ResetSessionShell(t.Context(), sid); err != nil {
+		t.Fatal(err)
+	}
+	if got := call("verify", shellRequest{Command: "pwd && test -d work && test ! -f work/SHOULD_NOT_EXIST", Mode: "read-only"}); got.Status != "succeeded" || strings.TrimSpace(got.Stdout) != "/workspace" {
+		t.Fatalf("reset: %+v", got)
+	}
 }
 
 func TestConfinedShellUsesActualEnvironmentAndPersistsResult(t *testing.T) {
@@ -92,6 +254,11 @@ func TestConfinedShellUsesActualEnvironmentAndPersistsResult(t *testing.T) {
 	out, err = p.shell(foreign, json.RawMessage(`{"workspace":"server","action":"status","operation_id":"shell-check"}`))
 	if other := read(out.Output, err); other.Status != "outcome_unknown" || other.Stdout != "" {
 		t.Fatalf("a different conversation saw the receipt: %+v", other)
+	}
+	timed := probe.ToolContext(t.Context(), "shell-session", "test-role", "time-limit", "timed-shell")
+	out, err = p.shell(timed, json.RawMessage(`{"workspace":"server","command":"sleep 20","timeout_seconds":1}`))
+	if got := read(out.Output, err); got.Status != "timed_out" {
+		t.Fatalf("deadline did not settle the job: %+v", got)
 	}
 	if os.Getenv("CA_SHELL_LIVE_CHECK") == "1" {
 		client, err := webtools.New(webtools.Config{Enabled: true, AllowHTTP: true, AllowedHosts: []string{"example.com"}})
@@ -189,7 +356,7 @@ grep -q WEB_BUDGET_EXHAUSTED "$TMPDIR/response"
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
 		out, err = p.shell(ctx, json.RawMessage(`{"workspace":"server","action":"status","operation_id":"shell-background"}`))
-		if terminal := read(out.Output, err); terminal.Status != "running" {
+		if terminal := read(out.Output, err); terminal.Status != "running" && terminal.Status != "cancel_requested" {
 			if terminal.Status != "canceled" || terminal.ResourceScope != "task_cgroup" {
 				t.Fatalf("unexpected terminal result: %+v", terminal)
 			}

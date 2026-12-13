@@ -241,6 +241,7 @@ export function parseWorkspaceFileOutput(data: ToolEvent): WorkspaceFileLink | n
 
 export function extractOperationId(data: ToolEvent): string | null {
   if ((data.name !== 'workspace_shell' && data.name !== 'web_script') || data.error) return null
+  if (data.operation_id && /^[a-z0-9_-]{1,128}$/i.test(data.operation_id)) return data.operation_id
   for (const raw of [data.receipt, data.output]) {
     if (!raw) continue
     try {

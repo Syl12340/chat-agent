@@ -35,7 +35,8 @@ type OneBotConfig struct {
 	MaxBodyBytes  int64
 	// GroupIDs are the groups this deployment answers in. Empty means private chat
 	// only, which stays the default: joining a group is not consent to speak in it.
-	GroupIDs []string
+	GroupIDs      []string
+	ReactionEmoji string
 }
 
 type multiCompletionObserver []TurnCompletionObserver
@@ -92,7 +93,8 @@ type oneBotIntegration struct {
 	// stickers is the character's own reaction images. Nil sends no stickers.
 	stickers *companion.StickerVault
 	// gate decides whether an un-addressed group message deserves an answer.
-	gate *channelstore.ReplyGate
+	gate       *channelstore.ReplyGate
+	background map[string][]groupLine
 	// repliedAt records the last time the character spoke in a chat, which the gate
 	// reads as a cooldown so it does not answer twice in a row.
 	repliedMu sync.Mutex
@@ -136,7 +138,10 @@ func newOneBotIntegration(server *Server, cfg OneBotConfig, dir string) (_ *oneB
 	}
 	store, err := channelstore.OpenStore(dir)
 	if err != nil {
-		return nil, err
+		return nil, server.isolateArchive("onebot-v11", err)
+	}
+	if _, err = server.identities.Bind(ownerPrincipalID, "onebot-v11", cfg.AccountID, cfg.OwnerID); err != nil {
+		return nil, errors.Join(err, store.Close())
 	}
 	ctx, cancel := context.WithCancel(server.workCtx)
 	// Per-chat habits live beside the channel store. A failure here is not fatal:
@@ -221,7 +226,7 @@ func (o *oneBotIntegration) TurnCompleted(_ context.Context, item TurnCompletion
 	if text == "" {
 		text = "[回复只包含当前消息渠道无法展示的内容，请在 chat-agent 网页中查看。]"
 	}
-	if _, _, err := o.store.SettleCompletion(item.SessionID, item.RequestID, mapping.Key.ConversationID, text, item.RequestIDs); err != nil {
+	if _, _, err := o.store.SettleDelivery(channelstore.DeliveryIntent{Platform: mapping.Key.Platform, AccountID: mapping.Key.AccountID, ConversationKind: mapping.Key.ConversationKind, SessionID: item.SessionID, RequestID: item.RequestID, TargetID: mapping.Key.ConversationID, Text: text}, item.RequestIDs); err != nil {
 		return err
 	}
 	o.signal()
@@ -229,56 +234,30 @@ func (o *oneBotIntegration) TurnCompleted(_ context.Context, item TurnCompletion
 }
 
 func (o *oneBotIntegration) reconcile() error {
-	seen := map[string]bool{}
-	for _, inbox := range o.store.QueuedInbox() {
-		items, _, err := o.server.turns.List(inbox.SessionID)
-		if err != nil {
-			return err
-		}
-		var current *turns.Turn
-		for i := range items {
-			if items[i].ID == inbox.RequestID {
-				current = &items[i]
-				break
-			}
-		}
-		if current == nil {
-			if err := o.store.SetInboxState(inbox.EventID, "needs_attention", inbox.SessionID); err != nil {
-				return err
-			}
-			continue
-		}
-		switch current.Status {
-		case "completed":
-			root := current.BatchID
-			if root == "" {
-				root = current.ID
-			}
-			groupKey := inbox.SessionID + ":" + root
-			if seen[groupKey] {
-				continue
-			}
-			seen[groupKey] = true
-			requestIDs := []string{}
-			text := ""
-			for _, item := range items {
-				if item.BatchID == root && item.Status == "completed" {
-					requestIDs = append(requestIDs, item.ID)
-				}
-				if item.ID == root {
-					text = item.Text
-				}
-			}
-			if err := o.TurnCompleted(context.Background(), TurnCompletion{SessionID: inbox.SessionID, RequestID: root, RequestIDs: requestIDs, Text: text, Origin: current.Origin, CompletedAt: time.Now().UTC()}); err != nil {
-				return err
-			}
-		case "failed", "canceled", "interrupted", "withdrawn":
-			if err := o.store.FailRequests(inbox.SessionID, []string{inbox.RequestID}); err != nil {
-				return err
-			}
+	return o.server.reconcileChannel(o.store, o)
+}
+
+// Display compaction can remove the duplicated answer from an old turn before
+// a channel reconciles it. The settled transcript remains the source of text.
+func (s *Server) channelTurnText(sessionID string, turn turns.Turn) string {
+	if turn.Text != "" || turn.EndIndex <= turn.StartIndex {
+		return turn.Text
+	}
+	sess, err := s.session(sessionID)
+	if err != nil {
+		return ""
+	}
+	messages := sess.Messages()
+	if turn.StartIndex < 0 || turn.EndIndex > len(messages) {
+		return ""
+	}
+	var text strings.Builder
+	for _, message := range messages[turn.StartIndex:turn.EndIndex] {
+		if message.Role == "assistant" && message.Origin == "" {
+			text.WriteString(message.Content)
 		}
 	}
-	return nil
+	return text.String()
 }
 
 func (o *oneBotIntegration) dispatch() {
@@ -326,6 +305,15 @@ func (o *oneBotIntegration) deliver(record channelstore.OutboxRecord) string {
 			if !o.wait(o.ctx, pace.Delays[i]) {
 				return "unknown"
 			}
+			if o.superseded(record) {
+				return "unknown"
+			}
+		}
+		if o.server != nil && !o.server.deliveryAllowed(o.store, record) {
+			if sent > 0 {
+				return "unknown"
+			}
+			return "failed"
 		}
 		if err := o.sendBubble(record, bubble, i == 0); err != nil {
 			// A rejected first bubble is a real failure; anything later means the
@@ -336,6 +324,11 @@ func (o *oneBotIntegration) deliver(record channelstore.OutboxRecord) string {
 			return "unknown"
 		}
 		sent++
+		if o.store != nil && record.DeliveryID != "" && len(pace.Bubbles) > 1 {
+			if err := o.store.RecordProgress(record.DeliveryID, sent, len(pace.Bubbles)); err != nil {
+				return "unknown"
+			}
+		}
 	}
 	return "sent"
 }
@@ -386,6 +379,9 @@ func (o *oneBotIntegration) sendWords(record channelstore.OutboxRecord, text str
 		SendGroupReply(context.Context, string, string, string, string) error
 	}); ok && first && record.Conversation == "group" && o.store != nil {
 		inbox, found := o.store.InboxForRequest(record.SessionID, record.RequestID)
+		if found && inbox.TargetID == record.TargetID && inbox.ExternalID != "" && inbox.RecipientID != "" {
+			return group.SendGroupReply(o.ctx, record.TargetID, inbox.ExternalID, inbox.RecipientID, text)
+		}
 		if found && inbox.Envelope != nil && inbox.Envelope.Conversation.ID == record.TargetID {
 			return group.SendGroupReply(o.ctx, record.TargetID, inbox.Envelope.Message.ID, inbox.Envelope.Sender.ID, text)
 		}
@@ -412,6 +408,9 @@ func (o *oneBotIntegration) markReplied(chatID string) {
 		return
 	}
 	o.repliedMu.Lock()
+	if o.repliedAt == nil {
+		o.repliedAt = map[string]time.Time{}
+	}
 	o.repliedAt[chatID] = time.Now()
 	o.repliedMu.Unlock()
 }
@@ -447,6 +446,9 @@ func (o *oneBotIntegration) wait(ctx context.Context, delay time.Duration) bool 
 
 // superseded reports whether the person wrote again after this reply was created.
 func (o *oneBotIntegration) superseded(record channelstore.OutboxRecord) bool {
+	if o.server != nil && o.server.interruptedDelivery(o.store, record) {
+		return true
+	}
 	o.arrivalMu.Lock()
 	defer o.arrivalMu.Unlock()
 	at, ok := o.lastArrival[record.SessionID]
@@ -498,27 +500,45 @@ func (s *Server) oneBotWebhook(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "OneBot 事件无效")
 		return
 	}
+	var bindingVersion int64
+	if envelope.Conversation.Kind == "private" {
+		identity, bound, bindErr := s.bindChannelIdentity(envelope)
+		if bindErr != nil || !bound || identity.PrincipalID != ownerPrincipalID {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if _, command := linkCommand(envelope.Message.Text); command {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		bindingVersion = identity.VerifiedAt.UnixNano()
+	}
 	// In a group the character speaks only when the gate says so: being addressed
 	// always wins, and anything else has to clear the attention gate.
-	if rich.Scope == "group" && !rich.Mentioned {
+	if rich.Scope == "group" && s.onebot.gate != nil {
+		var recent []string
+		if s.onebot.gate.Scorer != nil {
+			recent = s.onebot.recentGroup(rich.ChatID, envelope.EventID, rich.Text(), time.Now())
+		}
 		verdict := s.onebot.gate.Decide(r.Context(), channelstore.Attention{
 			Scope:      "group",
-			Addressed:  false,
+			Addressed:  rich.Mentioned,
+			Recent:     recent,
 			InCooldown: s.onebot.inCooldown(rich.ChatID),
 			Text:       rich.Text(),
 		})
 		if verdict.Action != channelstore.ActionReply {
-			// A reaction needs an emoji the deployment has not chosen yet, so it is
-			// recorded rather than sent: a guess would put a wrong face on a joke.
 			if verdict.Action == channelstore.ActionReact {
-				log.Printf("OneBot attention: reaction wanted in group %s (%s)", rich.ChatID, verdict.Reason)
+				s.onebot.react(r.Context(), rich.ChatID, envelope.Message.ID)
 			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		s.onebot.markReplied(rich.ChatID)
+	} else if rich.Scope == "group" && !rich.Mentioned {
+		w.WriteHeader(http.StatusNoContent)
+		return
 	}
-	inbox, duplicate, err := s.onebot.store.Accept(envelope, envelope.EventID)
+	inbox, duplicate, err := s.onebot.store.AcceptBound(envelope, envelope.EventID, bindingVersion)
 	if err != nil {
 		if errors.Is(err, channelstore.ErrConflict) {
 			fail(w, http.StatusConflict, "OneBot 事件标识冲突")
@@ -556,21 +576,15 @@ func (s *Server) oneBotWebhook(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	origin := turns.TurnOrigin{Kind: "channel", Platform: envelope.Platform, AccountID: envelope.AccountID, ConversationKind: envelope.Conversation.Kind, ConversationID: envelope.Conversation.ID, SenderID: envelope.Sender.ID}
-	_, _, err = s.SubmitTurn(r.Context(), TurnSubmission{SessionID: mapping.SessionID, RequestID: envelope.EventID, Content: envelope.Message.Text, Mode: "auto", Origin: origin, DeferStart: true})
+	origin := turns.TurnOrigin{BindingVersion: bindingVersion, Kind: "channel", Platform: envelope.Platform, AccountID: envelope.AccountID, ConversationKind: envelope.Conversation.Kind, ConversationID: envelope.Conversation.ID, SenderID: envelope.Sender.ID}
+	_, _, err = s.SubmitTurn(r.Context(), TurnSubmission{SessionID: mapping.SessionID, RequestID: envelope.EventID, Content: envelope.Message.Text, Mode: "auto", Origin: origin, inbox: s.onebot.store})
 	if err != nil {
 		_ = s.onebot.store.SetInboxState(envelope.EventID, "needs_attention", mapping.SessionID)
 		turnSubmissionFailure(w, err)
 		return
 	}
-	if err := s.onebot.store.SetInboxState(envelope.EventID, "queued", mapping.SessionID); err != nil {
-		fail(w, http.StatusServiceUnavailable, "OneBot Inbox 暂时不可用")
-		return
-	}
-	if err := s.startSubmittedTurn(mapping.SessionID, sess); err != nil {
-		_ = s.onebot.store.SetInboxState(envelope.EventID, "needs_attention", mapping.SessionID)
-		fail(w, http.StatusServiceUnavailable, "OneBot 队列等待显式继续")
-		return
+	if rich.Scope == "group" {
+		s.onebot.markReplied(rich.ChatID)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -619,7 +633,7 @@ func (s *Server) resumeOneBotSession(sessionID string, sess *probe.Session) erro
 	if s.runs[sessionID] != nil {
 		return nil
 	}
-	if len(s.runs) >= 4 {
+	if !s.canStartLocked() {
 		return errors.New("model worker limit reached")
 	}
 	if err := s.turns.Pause(sessionID, false); err != nil {

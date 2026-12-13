@@ -22,6 +22,7 @@ import { collectSources, sourceLocation, sourceURL } from './sources.ts'
 import { setDeviceLoginPaused } from './deviceAuth.ts'
 import {
   adoptTransportInfo,
+  ApiError,
   createTransportState,
   SSEClient,
   type TransportState,
@@ -75,6 +76,17 @@ export interface PendingSubmission {
   thinking?: string
   image_ids?: string[]
   supplement?: boolean
+  regenerate_from?: string
+  source_message_id?: string
+  preserveDraft?: boolean
+}
+
+function submissionBody(item: PendingSubmission): string {
+  const { request_id, model, thinking, mode, content, image_ids, supplement, regenerate_from, source_message_id } = item
+  return JSON.stringify({
+    request_id, model, thinking,
+    ...(regenerate_from ? { regenerate_from, source_message_id } : { content, mode, image_ids, supplement }),
+  })
 }
 
 export interface ApprovalRecordState {
@@ -121,6 +133,7 @@ export interface ChatSnapshot {
   pendingSubmission: PendingSubmission | null
   pendingMemoryCount: number
   surfaces: PersistentSurfaceItem[]
+  moreSurfaces: boolean
   artifactDrawer: ArtifactDrawerState
   previewImageUrl: string
 }
@@ -292,6 +305,36 @@ export class ChatStore {
   private prefs: StoredComposerPrefs = { version: 2, current_model: '', levels: {} }
   private hostTools: HostToolsState | null = null
   private draftText = ''
+  private readonly sessionDrafts = new Map<string, string>()
+
+  private readonly parkedImages = new Map<string, ImageDraft[]>()
+  private surfaceRequest = 0
+  private contractRequest = 0
+
+  private clearParkedDrafts(): void {
+    this.sessionDrafts.clear()
+    for (const drafts of this.parkedImages.values()) drafts.forEach(d => URL.revokeObjectURL(d.url))
+    this.parkedImages.clear()
+    this.clearImageDrafts(false)
+  }
+
+  private switchDraft(next: string): void {
+    const current = this.currentSessionId
+    if (current === next) return
+    if (current) {
+      if (this.history?.id === current) {
+        const active = this.history.active
+        this.sessions = this.sessions.map(item => item.id === current ? { ...item, active } : item)
+      }
+      if (this.draftImages.length) this.parkedImages.set(current, this.draftImages)
+      if (this.draftText) this.sessionDrafts.set(current, this.draftText)
+      else this.sessionDrafts.delete(current)
+    }
+    this.draftImages = this.parkedImages.get(next) || []
+    this.parkedImages.delete(next)
+    this.draftText = this.sessionDrafts.get(next) ?? ''
+    this.sessionDrafts.delete(next)
+  }
   private draftImages: ImageDraft[] = []
   private imageBusy = false
   private isLoading = false
@@ -301,6 +344,7 @@ export class ChatStore {
   private pendingSubmission: PendingSubmission | null = null
   private pendingMemoryCount = 0
   private surfaces: PersistentSurfaceItem[] = []
+  private surfaceCursor = ''
   private liveOverlay: LiveStreamOverlay | null = null
   private approvalStates = new Map<string, ApprovalRecordState>()
   private imageBlobCache = new Map<string, Promise<string>>()
@@ -310,6 +354,7 @@ export class ChatStore {
   private pollTimer: ReturnType<typeof setTimeout> | null = null
   private pollAbort: AbortController | null = null
   private authEpoch = 0
+  private sessionListRequest = 0
   private sessionEpoch = 0
   private pollFailures = 0
   private renewHandler: (() => Promise<string>) | null = null
@@ -324,6 +369,7 @@ export class ChatStore {
     this.transport = createTransportState(nativeShell ? 'securewire' : 'http')
     this.client = new SSEClient({
       getToken: () => this.token,
+      getAuthEpoch: () => this.authEpoch,
       getTransport: () => this.transport,
       onTransportUpdate: resync => {
         if (resync && this.token) {
@@ -335,7 +381,8 @@ export class ChatStore {
       },
       onRenewToken: async () => {
         const renew = this.renewHandler
-        if (!renew || this.authKind !== 'device') throw new Error('请重新登录')
+        if (this.authKind !== 'device') throw new ApiError('请重新登录', 401, 'owner_login_required')
+        if (!renew) throw new Error('设备续签未就绪')
         if (this.deviceRenewal) return this.deviceRenewal
         const epoch = this.authEpoch
         const pending = (async () => {
@@ -390,7 +437,7 @@ export class ChatStore {
       roles: this.roles,
       roleID: this.roleID,
       history: this.history,
-      turns: this.buildTurnModels(),
+      turns: this.cachedTurnModels(),
       modelState: {
         models: this.modelOptions?.models || [],
         model: this.selectedModel,
@@ -413,6 +460,7 @@ export class ChatStore {
       pendingSubmission: this.pendingSubmission,
       pendingMemoryCount: this.pendingMemoryCount,
       surfaces: this.surfaces,
+      moreSurfaces: !!this.surfaceCursor,
       artifactDrawer: this.artifactDrawer,
       previewImageUrl: this.previewImageUrl,
     }
@@ -473,11 +521,9 @@ export class ChatStore {
     const waiting =
       Boolean(this.history?.active) ||
       (!this.history?.queue_paused && Boolean(this.history?.turns?.some(t => t.status === 'queued'))) ||
-      Boolean(this.pendingSubmission)
-    const sharedQQ =
-      this.history?.channel?.platform === 'qq-official' &&
-      this.history.channel.conversation_kind === 'private'
-    if (waiting || sharedQQ) {
+      this.pendingSubmission?.phase === 'uncertain'
+    const sharedChannel = this.history?.channel?.conversation_kind === 'private'
+    if (waiting || sharedChannel) {
       const interval = waiting ? (this.pendingSubmission && !this.history?.active ? 1500 : 600) : 4500
       const delay = this.pollFailures ? Math.max(interval, Math.min(5000, 1000 * this.pollFailures)) : interval
       this.pollTimer = setTimeout(() => {
@@ -493,6 +539,10 @@ export class ChatStore {
     const status = await connection.json<ServerConfig>('/api/status')
     if (epoch !== this.authEpoch) return
     this.cancelPoll()
+    if (this.token && this.token !== token) {
+      this.draftText = ''
+      this.clearParkedDrafts()
+    }
     this.token = token
     this.authKind = authKind
     this.config = status
@@ -547,17 +597,22 @@ export class ChatStore {
     this.currentSessionId = null
     this.history = null
     this.surfaces = []
+    this.surfaceCursor = ''
     this.liveOverlay = null
     this.contracts.clear()
     this.approvalStates.clear()
     this.hostTools = null
     this.pendingSubmission = null
-    this.clearImageDrafts(false)
+    this.draftText = ''
+    this.clearParkedDrafts()
     this.clearImageBlobCache()
+    this.previewImageUrl = ''
     this.closeArtifactDrawer()
     removeSessionStorage(TOKEN_KEY)
-    removeSessionStorage(SESSION_KEY)
-    removeSessionStorage(UNCONFIRMED_KEY)
+    if (explicit) {
+      removeSessionStorage(SESSION_KEY)
+      removeSessionStorage(UNCONFIRMED_KEY)
+    }
     const nativeShell = typeof navigator !== 'undefined' && /ChatAgentAndroid\//.test(navigator.userAgent)
     if (explicit) setDeviceLoginPaused(true)
     if (explicit && token.startsWith('dvc1_')) {
@@ -582,18 +637,25 @@ export class ChatStore {
     this.emit()
   }
 
-  async refreshSurfaces(sessionId = this.currentSessionId): Promise<void> {
+  async refreshSurfaces(sessionId = this.currentSessionId, earlier = false): Promise<void> {
+    const request = ++this.surfaceRequest
     if (!sessionId || !this.token) {
       this.surfaces = []
+      this.surfaceCursor = ''
       this.emit()
       return
     }
     try {
-      const res = await this.client.json<{ items?: PersistentSurfaceItem[] }>(
-        `/api/sessions/${encodeURIComponent(sessionId)}/surfaces`,
+      const before = earlier ? this.surfaceCursor : ''
+      const res = await this.client.json<{ items?: PersistentSurfaceItem[]; next?: string }>(
+        `/api/sessions/${encodeURIComponent(sessionId)}/surfaces` + (before ? '?before=' + encodeURIComponent(before) : ''),
       )
-      if (sessionId !== this.currentSessionId) return
-      this.surfaces = Array.isArray(res?.items) ? res.items : []
+      if (request !== this.surfaceRequest || sessionId !== this.currentSessionId) return
+      const items = Array.isArray(res?.items) ? res.items : []
+      const existing = new Set(items.map(item => item.id))
+      this.surfaces = [...items, ...this.surfaces.filter(item =>
+        !existing.has(item.id) && (earlier || (res.next && item.view.turn_id && this.history?.turns.some(t => t.id === item.view.turn_id))))]
+      this.surfaceCursor = res.next || ''
       this.emit()
     } catch {
       // Non-fatal: keep last confirmed surfaces while connection recovers
@@ -623,7 +685,12 @@ export class ChatStore {
 
   async refreshSessions(): Promise<void> {
     if (!this.token) return
-    this.sessions = await this.client.json<SessionInfo[]>('/api/sessions')
+    const epoch = this.authEpoch
+    const sequence = ++this.sessionListRequest
+    const before = this.sessions
+    const sessions = await this.client.json<SessionInfo[]>('/api/sessions')
+    if (epoch !== this.authEpoch || sequence !== this.sessionListRequest || before !== this.sessions) return
+    this.sessions = sessions
     this.emit()
   }
 
@@ -762,10 +829,13 @@ export class ChatStore {
   }
 
   async createSession(): Promise<SessionInfo> {
+    const epoch = this.authEpoch
     const item = await this.client.json<SessionInfo>('/api/sessions', {
       method: 'POST',
       body: JSON.stringify({ role_id: 'companion' }),
     })
+    if (epoch !== this.authEpoch) throw new Error('登录状态已变化')
+    if (this.currentSessionId) this.switchDraft(item.id)
     this.roleID = item.role_id || 'companion'
     this.currentSessionId = item.id
     writeSessionStorage(SESSION_KEY, item.id)
@@ -783,16 +853,15 @@ export class ChatStore {
   }
 
   async newChat(): Promise<void> {
-    if (this.isLoading || this.isSubmitting || this.history?.active) return
+    if (this.isLoading || this.isSubmitting || this.isCompacting || this.imageBusy) return
     this.cancelPoll()
     this.sessionEpoch++
-    this.clearImageDrafts(true)
-    this.surfaces = []
     this.isLoading = true
     this.noticeText = ''
     this.emit()
     try {
       await this.createSession()
+      this.resetSessionPreviews()
       this.pendingSubmission = null
       this.schedulePoll()
     } catch (error) {
@@ -804,17 +873,19 @@ export class ChatStore {
   }
 
   async selectSession(id: string): Promise<void> {
-    if (this.isSubmitting || this.isCompacting) return
+    if (this.isSubmitting || this.isCompacting || this.imageBusy) return
     const epoch = ++this.sessionEpoch
     this.cancelPoll()
-    this.clearImageDrafts(true)
-    this.surfaces = []
     this.isLoading = true
     this.noticeText = ''
     this.emit()
     try {
       const history = await this.client.json<SessionHistoryPayload>(`/api/sessions/${encodeURIComponent(id)}/messages`)
       if (epoch !== this.sessionEpoch || !this.token) return
+      if (id !== this.currentSessionId) {
+        this.switchDraft(id)
+        this.resetSessionPreviews()
+      }
       this.currentSessionId = id
       this.roleID = history.role_id || 'companion'
       writeSessionStorage(SESSION_KEY, id)
@@ -840,11 +911,19 @@ export class ChatStore {
     try {
       await this.client.json(`/api/sessions/${encodeURIComponent(item.id)}`, { method: 'DELETE' })
       this.sessions = this.sessions.filter(s => s.id !== item.id)
+      this.sessionDrafts.delete(item.id)
+      this.parkedImages.get(item.id)?.forEach(d => URL.revokeObjectURL(d.url))
+      this.parkedImages.delete(item.id)
       if (this.currentSessionId === item.id) {
+        this.draftText = ''
+        this.clearImageDrafts(false)
+        this.savePendingSubmission(null)
+        this.resetSessionPreviews()
         this.cancelPoll()
         this.currentSessionId = null
         this.history = null
         this.surfaces = []
+        this.surfaceCursor = ''
         removeSessionStorage(SESSION_KEY)
         const next = this.sessions.find(s => !s.unavailable)
         if (next) await this.selectSession(next.id)
@@ -897,16 +976,51 @@ export class ChatStore {
     this.pollAbort = controller
     const epoch = this.sessionEpoch
     try {
+      const prefix = this.history?.id === sid ? this.history.messages ?? [] : []
+      const after = prefix.at(-1)?.id
+      const cursor = after && this.history?.generation === this.transport.generation
+        ? `?count=${prefix.length}&after=${encodeURIComponent(after)}` : ''
       const value = await this.client.json<SessionHistoryPayload>(
-        `/api/sessions/${encodeURIComponent(sid)}/messages`,
+        `/api/sessions/${encodeURIComponent(sid)}/messages${cursor}`,
         { signal: controller.signal },
       )
-      if (epoch !== this.sessionEpoch || sid !== this.currentSessionId) return
+      if (controller.signal.aborted || epoch !== this.sessionEpoch || sid !== this.currentSessionId) return
+      if (value.message_offset) {
+        if (!cursor || value.message_offset !== prefix.length || value.generation !== this.transport.generation) {
+          this.transport.generation = ''
+          throw new Error('会话历史已变化，正在重新同步。')
+        }
+        value.messages = value.messages?.length ? prefix.concat(value.messages) : prefix
+      } else {
+        value.messages ??= []
+      }
       this.pollFailures = 0
-      const prevActive = Boolean(this.history?.active)
+      const previous = this.history
+      const prevActive = Boolean(previous?.active)
+      const previousTurn = previous?.turns.at(-1)
+      const nextTurn = value.turns.at(-1)
+      const toolStates = (turn?: TurnRecord) => turn?.tools?.map(tool => `${tool.id}:${tool.status}`).join(',') || ''
+      const relatedChanged = previous?.messages.length !== value.messages.length ||
+        prevActive !== Boolean(value.active) || previousTurn?.id !== nextTurn?.id ||
+        previousTurn?.status !== nextTurn?.status || toolStates(previousTurn) !== toolStates(nextTurn)
       this.applyHistory(value)
-      void this.syncContracts(sid)
-      void this.refreshSurfaces(sid)
+      if (relatedChanged) {
+        void this.syncContracts(sid)
+        void this.refreshSurfaces(sid)
+      }
+      const pending = this.pendingSubmission
+      if (pending?.phase === 'uncertain') {
+        try {
+          const receipt = await this.client.json<{ id: string }>(`/api/sessions/${encodeURIComponent(sid)}/turns/${encodeURIComponent(pending.request_id)}`, { signal: controller.signal })
+          if (receipt.id === pending.request_id && epoch === this.sessionEpoch && this.pendingSubmission === pending) {
+            this.savePendingSubmission(null)
+            if (!pending.preserveDraft) this.clearImageDrafts(false)
+            this.setNotice('已确认上一条消息送达。')
+          }
+        } catch {
+          // Keep the original request ID until it is found or the user retries.
+        }
+      }
       if (prevActive && !value.active) {
         void Promise.allSettled([this.refreshSessions(), this.refreshMemoryCount()])
       }
@@ -931,12 +1045,12 @@ export class ChatStore {
       const matched = turns.some(
         item =>
           item.id === pending.request_id &&
-          item.content === pending.content &&
+          (!!pending.regenerate_from || item.content === pending.content) &&
           item.mode === pending.mode,
       )
       if (matched) {
-        this.pendingSubmission = null
-        removeSessionStorage(UNCONFIRMED_KEY)
+        this.savePendingSubmission(null)
+        if (!pending.preserveDraft) this.clearImageDrafts(false)
         this.noticeText = ''
       }
     }
@@ -944,11 +1058,12 @@ export class ChatStore {
   }
 
   private async syncContracts(sid: string): Promise<void> {
+    const request = ++this.contractRequest
     try {
       const tasks = await this.client.json<Array<{ id: string; runs?: Array<{ operations?: Array<{ artifacts?: ArtifactItem[] }> }> }>>(
         `/api/sessions/${encodeURIComponent(sid)}/tasks`,
       )
-      if (sid !== this.currentSessionId) return
+      if (request !== this.contractRequest || sid !== this.currentSessionId) return
       const next = new Map<string, { artifacts: ArtifactItem[] }>()
       for (const task of Array.isArray(tasks) ? tasks : []) {
         const artifacts: ArtifactItem[] = []
@@ -1023,36 +1138,52 @@ export class ChatStore {
     this.draftImages = []
   }
 
-  private restorePendingSubmission(sid: string): PendingSubmission | null {
+  private storedSubmissions(): PendingSubmission[] {
     try {
-      const value = JSON.parse(readSessionStorage(UNCONFIRMED_KEY) || 'null') as PendingSubmission | null
-      if (
-        !value ||
-        value.session !== sid ||
-        !SAFE_ID.test(value.request_id) ||
-        typeof value.content !== 'string'
-      ) {
-        return null
-      }
-      return value
+      const value = JSON.parse(readSessionStorage(UNCONFIRMED_KEY) || 'null')
+      return (Array.isArray(value) ? value : [value]).filter(
+        item => item && typeof item.session === 'string' && typeof item.request_id === 'string' &&
+          SAFE_ID.test(item.session) && SAFE_ID.test(item.request_id) && typeof item.content === 'string',
+      )
     } catch {
-      return null
+      return []
     }
+  }
+
+  private restorePendingSubmission(sid: string): PendingSubmission | null {
+    const item = this.storedSubmissions().find(entry => entry.session === sid)
+    return item?.phase === 'submitting' ? { ...item, phase: 'uncertain' } : item || null
   }
 
   private savePendingSubmission(item: PendingSubmission | null): void {
+    const sid = item?.session ?? this.pendingSubmission?.session ?? this.currentSessionId
+    if (!sid) return
+    const stored = this.storedSubmissions().filter(entry => entry.session !== sid)
+    if (item) stored.push(item)
     this.pendingSubmission = item
-    if (item) writeSessionStorage(UNCONFIRMED_KEY, JSON.stringify(item))
+    if (stored.length) writeSessionStorage(UNCONFIRMED_KEY, JSON.stringify(stored))
     else removeSessionStorage(UNCONFIRMED_KEY)
   }
 
-  async sendTurn(options: { supplement?: boolean; contentOverride?: string } = {}): Promise<boolean> {
-    const text = (options.contentOverride ?? this.draftText).trim()
+  async regenerateTurn(root: string, anchor: string): Promise<boolean> {
+    if (!root || !anchor || !this.currentSessionId || this.history?.active || this.history?.queue_paused) return false
+    return this.sendTurn({ regenerate: { root, anchor } })
+  }
+
+  async sendTurn(options: { supplement?: boolean; contentOverride?: string; regenerate?: { root: string; anchor: string } } = {}): Promise<boolean> {
+    const source = options.regenerate
+    const useDraft = !source && options.contentOverride === undefined
+    const draftAtSend = this.draftText
+    const text = source ? '重新生成原回答' : (options.contentOverride ?? draftAtSend).trim()
     const isSupplement = Boolean(options.supplement)
-    if ((!text && !this.draftImages.length) || !this.token || this.isLoading || this.isCompacting || this.isSubmitting) {
+    if ((!text && (!useDraft || !this.draftImages.length)) || this.imageBusy || !this.token || this.isLoading || this.isCompacting || this.isSubmitting) {
       return false
     }
-    if (isSupplement && (!this.history?.active || !text || this.draftImages.length)) {
+    if (this.pendingSubmission) {
+      this.setNotice('请先确认这段聊天中上一条消息的发送结果。')
+      return false
+    }
+    if (isSupplement && (!this.history?.active || !text || (useDraft && this.draftImages.length))) {
       return false
     }
     if (new TextEncoder().encode(text).length > 65536) {
@@ -1063,6 +1194,8 @@ export class ChatStore {
     this.isSubmitting = true
     this.noticeText = ''
     this.emit()
+    const epoch = this.authEpoch
+    let submitted: PendingSubmission | undefined
 
     try {
       let sid = this.currentSessionId
@@ -1072,7 +1205,7 @@ export class ChatStore {
       }
 
       const imageIds: string[] = []
-      if (this.draftImages.length > 0) {
+      if (useDraft && this.draftImages.length > 0) {
         const chosen = this.modelOptions?.models.find(m => m.id === this.selectedModel)
         if (!chosen?.vision) {
           throw new Error('当前所选模型不支持图片，请切换支持读图的模型或移除图片。')
@@ -1090,6 +1223,7 @@ export class ChatStore {
                   headers: { 'Content-Type': draft.blob.type },
                 },
               )
+              if (epoch !== this.authEpoch || sid !== this.currentSessionId) return false
               draft.remoteId = res.id
               draft.sessionId = sid
             }
@@ -1106,7 +1240,9 @@ export class ChatStore {
 
       const payload: PendingSubmission = {
         session: sid,
-        request_id: requestId,
+        request_id: source ? 'regenerate-' + requestId : requestId,
+        ...(!useDraft ? { preserveDraft: true } : {}),
+        ...(source ? { regenerate_from: source.root, source_message_id: source.anchor } : {}),
         content: text,
         mode: 'auto',
         phase: 'submitting',
@@ -1114,8 +1250,9 @@ export class ChatStore {
         ...(imageIds.length ? { image_ids: imageIds } : {}),
         ...(isSupplement ? { supplement: true } : {}),
       }
+      submitted = payload
       this.savePendingSubmission(payload)
-      if (options.contentOverride === undefined) {
+      if (useDraft && this.draftText === draftAtSend) {
         this.draftText = ''
       }
       this.emit()
@@ -1124,21 +1261,15 @@ export class ChatStore {
         `/api/sessions/${encodeURIComponent(sid)}/turns`,
         {
           method: 'POST',
-          body: JSON.stringify({
-            request_id: payload.request_id,
-            content: payload.content,
-            mode: payload.mode,
-            ...(payload.model ? { model: payload.model, thinking: payload.thinking } : {}),
-            ...(payload.image_ids ? { image_ids: payload.image_ids } : {}),
-            ...(payload.supplement ? { supplement: true } : {}),
-          }),
+          body: submissionBody(payload),
         },
       )
 
+      if (epoch !== this.authEpoch || sid !== this.currentSessionId || this.pendingSubmission !== payload) return false
       this.savePendingSubmission(null)
-      this.clearImageDrafts(false)
+      if (useDraft) this.clearImageDrafts(false)
       if (accepted.queue_disposition === 'current_task') {
-        this.setNotice('已补充提示到当前任务，模型将在下一步读取。')
+        this.setNotice('已收到补充，当前任务结束时尚未读取的内容会排入下一轮。')
       } else if (accepted.queue_disposition === 'merge_window') {
         this.setNotice('已收到，会和刚才连发的内容一起理解。')
       } else if (accepted.queue_disposition === 'next_turn') {
@@ -1159,13 +1290,9 @@ export class ChatStore {
       await this.refreshHistory()
       return true
     } catch (error) {
-      const status = (error as { status?: number })?.status ?? null
-      if (this.pendingSubmission) {
-        this.savePendingSubmission({
-          ...this.pendingSubmission,
-          phase: status && status < 500 ? 'rejected' : 'uncertain',
-          status,
-        })
+      if (epoch !== this.authEpoch) return false
+      if (submitted && this.restorePendingSubmission(submitted.session)?.request_id === submitted.request_id) {
+        this.savePendingSubmission(this.submissionFailure(submitted, error))
       }
       this.setNotice((error as Error).message || '发送失败，请重试。')
       return false
@@ -1265,36 +1392,63 @@ export class ChatStore {
     }
   }
 
+  private submissionFailure(pending: PendingSubmission, error: unknown): PendingSubmission {
+    const status = (error as { status?: number } | null)?.status ?? null
+    const rejected = status !== null && status >= 400 && status < 500 && ![401, 408, 425].includes(status)
+    return { ...pending, phase: rejected ? 'rejected' : 'uncertain', status }
+  }
+
   async retryPendingSubmission(): Promise<void> {
     const pending = this.pendingSubmission
-    if (!pending || !this.currentSessionId || this.isSubmitting) return
+    if (!pending || pending.session !== this.currentSessionId || this.isSubmitting) return
+    const epoch = this.authEpoch
+    const stillPending = () => epoch === this.authEpoch && pending === this.pendingSubmission && pending.session === this.currentSessionId
     this.isSubmitting = true
     this.emit()
     try {
       await this.client.json(`/api/sessions/${encodeURIComponent(pending.session)}/turns`, {
         method: 'POST',
-        body: JSON.stringify({
-          request_id: pending.request_id,
-          content: pending.content,
-          mode: pending.mode,
-          ...(pending.model ? { model: pending.model, thinking: pending.thinking } : {}),
-          ...(pending.image_ids ? { image_ids: pending.image_ids } : {}),
-          ...(pending.supplement ? { supplement: true } : {}),
-        }),
+        body: submissionBody(pending),
       })
+      if (!stillPending()) return
       this.savePendingSubmission(null)
+      if (!pending.preserveDraft) this.clearImageDrafts(false)
       await this.refreshHistory()
     } catch (error) {
+      if (!stillPending()) return
+      const failed = this.submissionFailure(pending, error)
+      // A rejection of a retry cannot disprove acceptance of the original.
+      if (pending.phase === 'uncertain' && failed.phase === 'rejected') {
+        try {
+          const receipt = await this.client.json<{ id: string }>(
+            `/api/sessions/${encodeURIComponent(pending.session)}/turns/${encodeURIComponent(pending.request_id)}`,
+          )
+          if (!stillPending()) return
+          if (receipt.id === pending.request_id) {
+            this.savePendingSubmission(null)
+            if (!pending.preserveDraft) this.clearImageDrafts(false)
+            this.setNotice('已确认上一条消息送达。')
+            await this.refreshHistory()
+            return
+          }
+          failed.phase = 'uncertain'
+        } catch (lookupError) {
+          if (!stillPending()) return
+          if ((lookupError as { status?: number })?.status !== 404) failed.phase = 'uncertain'
+        }
+      }
+      this.savePendingSubmission(failed)
       this.setNotice((error as Error).message || '确认提交失败。')
     } finally {
       this.isSubmitting = false
       this.emit()
+      this.schedulePoll()
     }
   }
 
   dismissRejectedSubmissionToDraft(): void {
-    if (!this.pendingSubmission) return
-    this.draftText = this.draftText.trim()
+    if (this.pendingSubmission?.phase !== 'rejected' || this.isSubmitting) return
+    if (!this.pendingSubmission.regenerate_from) this.draftText = this.draftText.trim()
       ? `${this.pendingSubmission.content}\n\n${this.draftText}`
       : this.pendingSubmission.content
     this.savePendingSubmission(null)
@@ -1463,6 +1617,19 @@ export class ChatStore {
     this.imageBlobCache.clear()
   }
 
+  private resetSessionPreviews(): void {
+    this.surfaceRequest++
+    this.contractRequest++
+    this.approvalStates.clear()
+    this.liveOverlay = null
+    this.clearImageBlobCache()
+    this.previewImageUrl = ''
+    this.surfaces = []
+    this.surfaceCursor = ''
+    this.contracts.clear()
+    this.closeArtifactDrawer()
+  }
+
   closeArtifactDrawer(): void {
     if (this.artifactObjectUrl) {
       URL.revokeObjectURL(this.artifactObjectUrl)
@@ -1607,6 +1774,12 @@ export class ChatStore {
   async lookupOperationInDrawer(toolName: string, operationId: string): Promise<void> {
     const sid = this.currentSessionId
     if (!sid) return
+    if (toolName === 'workspace_shell') {
+      this.closeArtifactDrawer()
+      this.artifactDrawer = { open: true, title: '命令输出', eyebrow: '工作区作业', shellJob: { session: sid, id: operationId } }
+      this.emit()
+      return
+    }
     const load = async () => {
       if (this.currentSessionId !== sid) return
       this.closeArtifactDrawer()
@@ -1641,16 +1814,28 @@ export class ChatStore {
     await load()
   }
 
+  private turnCache?: { keys: unknown[]; items: MessageTurnModel[] }
+  private cachedTurnModels(): MessageTurnModel[] {
+    const keys = [this.history, this.contracts, this.roles, this.roleID, this.liveOverlay]
+    if (!this.liveOverlay && this.turnCache && keys.every((key, i) => key === this.turnCache!.keys[i])) return this.turnCache.items
+    const items = this.buildTurnModels()
+    this.turnCache = { keys, items }
+    return items
+  }
+
   private buildTurnModels(): MessageTurnModel[] {
     if (!this.history) return []
     const sid = this.history.id
     const messages: ChatMessage[] = this.history.messages || []
     const turns: TurnRecord[] = this.history.turns || []
-    const relevant = turns.filter(t => t.content || t.text || t.reasoning_content || t.error || t.images?.length)
+    const relevant = turns.filter(t => t.content || t.text || t.reasoning_content || t.error || t.images?.length || t.end_index > t.start_index)
     const roots = relevant.filter(t => t.batch_id === t.id && t.status !== 'withdrawn')
     const members = new Map<string, TurnRecord[]>()
+    const supplementMessages = new Set(messages.filter(m => m.origin === 'supplement').map(m => m.id))
+    const segmentKeys = new Map<string, string>()
+    const assistantKey = (root: TurnRecord) => segmentKeys.get(root.id) || `${sid}:turn:${root.id}`
     for (const t of relevant) {
-      if (t.batch_id) {
+      if (t.batch_id && t.status !== 'supplement') {
         const list = members.get(t.batch_id) || []
         list.push(t)
         members.set(t.batch_id, list)
@@ -1658,8 +1843,19 @@ export class ChatStore {
     }
     for (const list of members.values()) list.sort((a, b) => a.sequence - b.sequence)
 
-    const ownerOf = (index: number) =>
-      [...roots].reverse().find(r => index >= r.start_index && (r.status === 'running' || index < r.end_index))
+    // Index the stored ranges once instead of scanning every turn per message
+    // on every refresh. Newer roots retain priority on overlapping ranges.
+    const ownerByIndex = new Array<TurnRecord | undefined>(messages.length)
+    const incompleteAt = new Map<number, TurnRecord[]>()
+    for (const root of roots) {
+      const end = root.status === 'running' ? messages.length : root.end_index
+      ownerByIndex.fill(root, root.start_index, end)
+      if (['failed', 'canceled', 'interrupted'].includes(root.status)) {
+        const list = incompleteAt.get(end) || []
+        list.push(root)
+        incompleteAt.set(end, list)
+      }
+    }
 
     const out: MessageTurnModel[] = []
     const insertedIncomplete = new Set<string>()
@@ -1680,14 +1876,16 @@ export class ChatStore {
       isErrorStatus: boolean
     } | null = null
 
-    const flushAssistant = () => {
+    const flushAssistant = (continues = false) => {
       if (!activeAssistant) return
       const a = activeAssistant
       activeAssistant = null
       const allTools = a.steps.filter(s => s.kind === 'tool' && s.tool).map(s => s.tool!)
       const sources = collectSources(allTools)
       const root = a.root
-      const contract = root ? this.contracts.get(root.id) : undefined
+      const anchor = root && messages[root.start_index]?.id
+      const completed = root && !continues && root.status === 'completed'
+      const contract = root && !continues ? this.contracts.get(root.id) : undefined
       const modelLabel = root?.model
         ? `${root.model}${{ medium: ' · 思考 中', high: ' · 思考 高', ultra: ' · 思考 超高' }[root.thinking || ''] || ''}`
         : ''
@@ -1698,7 +1896,7 @@ export class ChatStore {
         role: 'assistant',
         text,
         label: this.roles.find(r => r.id === this.roleID)?.name || '助手',
-        isStreaming: a.isStreaming,
+        isStreaming: a.isStreaming && !continues,
         isProactive: a.isProactive,
         isInterrupted: a.isInterrupted,
         steps: a.steps,
@@ -1707,10 +1905,15 @@ export class ChatStore {
         sourceCount: sources.length,
         ...(sources.length ? { onSources: () => this.openWebSourcesDrawer(allTools, 0) } : {}),
         ...(modelLabel ? { modelLabel } : {}),
-        ...(root?.stats ? { stats: root.stats } : {}),
+        ...(root?.stats && !continues ? { stats: root.stats } : {}),
         ...(a.statusText ? { statusText: a.statusText } : {}),
         ...(a.isErrorStatus ? { isErrorStatus: true } : {}),
-        canRegenerate: Boolean(!a.isStreaming && root && root.status === 'completed'),
+        continues,
+        ...(completed && root ? { turnId: root.id } : {}),
+        ...(completed && root && newestCompleted === root && root.end_index === messages.length && !this.history?.active ? { deleteTurnId: root.id } : {}),
+        ...(completed && anchor && root.start_index >= (this.history?.ui_context_floor || 0) && !root.origin?.kind && !root?.id.startsWith('recover-checkpoint-') && !this.history?.active && !this.history?.queue_paused
+          ? { canRegenerate: true, sourceMessageId: anchor } : {}),
+        bubbles: this.history?.reply_rhythm === 'bubbles' && !!completed && !a.steps.length,
       })
     }
 
@@ -1730,22 +1933,26 @@ export class ChatStore {
           })
         }
       }
-      const committed = messages
-        .slice(root.start_index, end)
-        .filter(m => m.role === 'assistant')
-        .map(m => m.content || '')
-        .join('')
-      const remainder = root.text?.startsWith(committed) ? root.text.slice(committed.length) : root.text || ''
+      const committed = messages.slice(root.start_index, end).filter(m => m.role === 'assistant')
+      const alreadyShown = new Set(committed.flatMap(m => m.tool_calls?.map(call => call.id) ?? []))
+      const remaining = (live: string | undefined, shown: string) => {
+        if (!live || shown.startsWith(live)) return ''
+        if (live.startsWith(shown)) return live.slice(shown.length)
+        return live
+      }
+      const remainder = remaining(root.text, committed.map(m => m.content || '').join(''))
+      const reasoning = remaining(root.reasoning_content, committed.map(m => m.reasoning_content).filter(Boolean).join('\n\n')).trimStart()
       const steps: ThoughtStepItem[] = []
-      if (root.reasoning_content) {
+      if (reasoning) {
         steps.push({
           id: `${sid}:reasoning:${root.id}`,
           kind: 'reasoning',
-          reasoningText: root.reasoning_content,
+          reasoningText: reasoning,
           reasoningStatus: root.status === 'running' ? 'running' : 'interrupted',
         })
       }
       for (const tool of root.tools || []) {
+        if (alreadyShown.has(tool.id)) continue
         const isActive = root.status === 'running'
         const event = !isActive && tool.status === 'running' ? { ...tool, status: 'unfinished' } : tool
         steps.push({
@@ -1762,8 +1969,18 @@ export class ChatStore {
           ? '已停止生成'
           : root.error || '回复未完成'
       if (remainder || steps.length || statusText) {
+        const key = assistantKey(root)
+        const previous = out.at(-1)
+        if (previous?.key === key && previous.role === 'assistant') {
+          previous.text = [previous.text, remainder].filter(Boolean).join('\n\n')
+          previous.steps = [...(previous.steps || []), ...steps]
+          previous.isStreaming = running
+          if (statusText) previous.statusText = statusText
+          previous.isErrorStatus = root.status === 'failed'
+          return
+        }
         out.push({
-          key: `${sid}:turn:${root.id}`,
+          key,
           role: 'assistant',
           text: remainder,
           isStreaming: running,
@@ -1775,33 +1992,28 @@ export class ChatStore {
     }
 
     for (let index = 0; index < messages.length; index++) {
-      for (const root of roots) {
-        if (['failed', 'canceled', 'interrupted'].includes(root.status) && root.end_index === index) {
-          flushAssistant()
-          pushIncomplete(root)
-        }
+      for (const ended of incompleteAt.get(index) || []) {
+        flushAssistant()
+        pushIncomplete(ended)
       }
       const msg = messages[index]!
-      const root = ownerOf(index)
+      const root = ownerByIndex[index]
       const stableKey = msg.id || String(index)
       if (msg.role === 'user') {
-        flushAssistant()
-        const canDelete = Boolean(
-          newestCompleted &&
-          newestCompleted.end_index === messages.length &&
-          index === newestCompleted.start_index,
-        )
+        flushAssistant(Boolean(root && activeAssistant?.root === root && msg.origin === 'supplement'))
+        if (root && msg.origin === 'supplement') {
+          segmentKeys.set(root.id, `${sid}:turn:${root.id}:after:${stableKey}`)
+        }
         out.push({
           key: root ? `${sid}:user:${root.id}:${index}` : `${sid}:message:${stableKey}`,
           messageIds: [stableKey],
           role: 'user',
           text: msg.content,
+          isSupplement: msg.origin === 'supplement',
           images: msg.images || [],
-          canDeleteTurn: canDelete,
-          ...(root && canDelete ? { deleteTurnId: root.id } : {}),
         })
       } else if (msg.role === 'assistant') {
-        const turnKey = root ? `${sid}:turn:${root.id}` : `${sid}:message:${stableKey}`
+        const turnKey = root ? assistantKey(root) : `${sid}:message:${stableKey}`
         if (!activeAssistant || activeAssistant.key !== turnKey) {
           flushAssistant()
           activeAssistant = {
@@ -1848,7 +2060,7 @@ export class ChatStore {
           })
         }
         if (!msg.tool_calls?.length) {
-          flushAssistant()
+          flushAssistant(Boolean(root && index + 1 < root.end_index && messages[index + 1]?.origin === 'supplement'))
         }
       } else if (msg.role === 'tool' && activeAssistant && msg.tool_call_id) {
         const matchedEvent = activeAssistant.root?.tools?.find(t => t.id === msg.tool_call_id)
@@ -1893,6 +2105,8 @@ export class ChatStore {
     }
 
     for (const t of relevant.filter(item => item.status === 'supplement').sort((a, b) => a.sequence - b.sequence)) {
+      if (t.supplement_id ? supplementMessages.has(t.supplement_id)
+        : messages.some(m => m.origin === 'supplement' && m.content === t.content)) continue
       out.push({
         key: `${sid}:supplement:${t.id}`,
         role: 'user',
@@ -1901,7 +2115,11 @@ export class ChatStore {
       })
     }
 
-    for (const t of relevant.filter(item => item.status === 'queued').sort((a, b) => a.sequence - b.sequence)) {
+    const queued = relevant.filter(item => item.status === 'queued')
+    // While busy, the queue sheet owns pending items. Only echo a single
+    // immediately submitted message before its first active history update.
+    if (queued.length === 1 && !this.history.active && !this.history.queue_paused && !this.history.recovery && !this.liveOverlay) {
+      const t = queued[0]!
       out.push({
         key: `${sid}:queued:${t.id}`,
         role: 'user',

@@ -179,6 +179,69 @@ func pollPending(result ToolResult) bool {
 	return false
 }
 
+type receiptWaitKey struct{}
+type receiptWait struct {
+	previous string
+	wake     func() bool
+}
+
+// AwaitReceipt is only for idempotent, scoped status reads. The caller must
+// never pass a generic dispatcher: a query cannot start, cancel or feed a job.
+func AwaitReceipt(ctx context.Context, read func(context.Context) (string, error)) (string, error) {
+	wait, enabled := ctx.Value(receiptWaitKey{}).(receiptWait)
+	until := time.Now().Add(20 * time.Second)
+	if deadline, ok := ctx.Deadline(); ok && deadline.Before(until.Add(2*time.Second)) {
+		until = deadline.Add(-2 * time.Second)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if !enabled {
+		return read(ctx)
+	}
+	// Waiting is optional. A slow refresh near the tool deadline must not
+	// lose the last confirmed receipt or cancel the underlying operation.
+	value, err := read(ctx)
+	if err != nil || value != wait.previous {
+		return value, err
+	}
+	if monitor, ok := ctx.Value(monitorKey{}).(receiptMonitor); ok && monitor.parent != nil {
+		return monitor.observe(value, wait.wake, read)
+	}
+	poll, cancel := context.WithDeadline(ctx, until)
+	defer cancel()
+	delay := 350 * time.Millisecond
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if wait.wake() || time.Now().Add(delay).After(until) {
+			return value, nil
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return "", ctx.Err()
+		case <-timer.C:
+		}
+		if wait.wake() || poll.Err() != nil {
+			return value, ctx.Err()
+		}
+		next, err := read(poll)
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if err != nil && poll.Err() != nil {
+			return value, nil
+		}
+		if err != nil || next != value {
+			return next, err
+		}
+		delay = min(1500*time.Millisecond, 2*delay)
+	}
+}
+
 func (h *repetitionHistory) pacePoll(ctx context.Context, key string) error {
 	count := 0
 	for _, previous := range h.polls {

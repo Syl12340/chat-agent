@@ -29,9 +29,13 @@ func TestChatContinuationUsesPrivateHistoryWithoutPushLease(t *testing.T) {
 	if subject := continuationSubject("这事不用再聊了，下次继续说别的"); subject != "" {
 		t.Fatalf("negative cue was interpreted as permission: %q", subject)
 	}
+	identity, err := s.identities.Bind(ownerPrincipalID, "qq-official", "bot", "person")
+	if err != nil {
+		t.Fatal(err)
+	}
 	turn, _, err := s.SubmitTurn(ctx, TurnSubmission{SessionID: session, RequestID: "qq-turn",
 		Content: "这场演出晚点再聊", Origin: turns.TurnOrigin{Kind: "channel", Platform: "qq-official",
-			AccountID: "bot", ConversationKind: "private", ConversationID: "person", SenderID: "person"}})
+			BindingVersion: identity.VerifiedAt.UnixNano(), AccountID: "bot", ConversationKind: "private", ConversationID: "person", SenderID: "person"}})
 	if err != nil {
 		t.Fatal(err)
 	}

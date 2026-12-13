@@ -108,7 +108,7 @@ func newAstrBotIntegration(server *Server, cfg AstrBotConfig, dir string) (_ *as
 	}
 	store, err := channelstore.OpenStore(dir)
 	if err != nil {
-		return nil, err
+		return nil, server.isolateArchive("astrbot", err)
 	}
 	integration := &astrBotIntegration{server: server, config: cfg, store: store, timers: map[string]*time.Timer{}}
 	defer func() {
@@ -146,56 +146,7 @@ func (a *astrBotIntegration) TurnCompleted(_ context.Context, item TurnCompletio
 }
 
 func (a *astrBotIntegration) reconcile() error {
-	seen := map[string]bool{}
-	for _, inbox := range a.store.QueuedInbox() {
-		items, _, err := a.server.turns.List(inbox.SessionID)
-		if err != nil {
-			return err
-		}
-		var current *turns.Turn
-		for i := range items {
-			if items[i].ID == inbox.RequestID {
-				current = &items[i]
-				break
-			}
-		}
-		if current == nil {
-			if err := a.store.SetInboxState(inbox.EventID, "needs_attention", inbox.SessionID); err != nil {
-				return err
-			}
-			continue
-		}
-		switch current.Status {
-		case "completed":
-			root := current.BatchID
-			if root == "" {
-				root = current.ID
-			}
-			key := inbox.SessionID + ":" + root
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			requestIDs := []string{}
-			text := ""
-			for _, item := range items {
-				if item.BatchID == root && item.Status == "completed" {
-					requestIDs = append(requestIDs, item.ID)
-				}
-				if item.ID == root {
-					text = item.Text
-				}
-			}
-			if err := a.TurnCompleted(context.Background(), TurnCompletion{SessionID: inbox.SessionID, RequestID: root, RequestIDs: requestIDs, Text: text, Origin: current.Origin, CompletedAt: time.Now().UTC()}); err != nil {
-				return err
-			}
-		case "failed", "canceled", "interrupted", "withdrawn":
-			if err := a.store.FailRequests(inbox.SessionID, []string{inbox.RequestID}); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return a.server.reconcileChannel(a.store, a)
 }
 
 func (s *Server) astrBotWebhook(w http.ResponseWriter, r *http.Request) {
@@ -220,6 +171,7 @@ func (s *Server) astrBotWebhook(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	var bindingVersion int64
 	if envelope.Conversation.Kind == "private" {
 		identity, bound, bindErr := s.bindChannelIdentity(envelope)
 		if _, isBind := linkCommand(envelope.Message.Text); isBind {
@@ -234,8 +186,9 @@ func (s *Server) astrBotWebhook(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusForbidden, map[string]any{"accepted": false, "reply": "请先在 chat-agent 的设置中生成绑定码，再发送：绑定 <绑定码>"})
 			return
 		}
+		bindingVersion = identity.VerifiedAt.UnixNano()
 	}
-	inbox, duplicate, err := s.astrbot.store.Accept(envelope, envelope.EventID)
+	inbox, duplicate, err := s.astrbot.store.AcceptBound(envelope, envelope.EventID, bindingVersion)
 	if err != nil {
 		if errors.Is(err, channelstore.ErrConflict) {
 			fail(w, http.StatusConflict, "AstrBot 事件标识冲突")
@@ -254,14 +207,14 @@ func (s *Server) astrBotWebhook(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusServiceUnavailable, "AstrBot 会话暂时不可用")
 		return
 	}
-	origin := turns.TurnOrigin{Kind: "channel", Platform: envelope.Platform, AccountID: envelope.AccountID, ConversationKind: envelope.Conversation.Kind, ConversationID: envelope.Conversation.ID, SenderID: envelope.Sender.ID}
+	origin := turns.TurnOrigin{BindingVersion: bindingVersion, Kind: "channel", Platform: envelope.Platform, AccountID: envelope.AccountID, ConversationKind: envelope.Conversation.Kind, ConversationID: envelope.Conversation.ID, SenderID: envelope.Sender.ID}
 	content := envelope.Message.Text
 	choice := s.attachmentChatSelection(mapping.SessionID, envelope.Message.Attachments)
 	content, images := s.prepareChannelAttachments(r.Context(), sess.RoleID(), mapping.SessionID, content, envelope.Message.Attachments, choice.Vision,
 		"\n\n[AstrBot 附件接收结果]\n", func(ctx context.Context, item channelstore.Attachment) ([]byte, error) {
 			return fetchChannelAttachment(ctx, astrBotAttachmentClient, item)
 		})
-	input := TurnSubmission{SessionID: mapping.SessionID, RequestID: envelope.EventID, Content: content, Mode: "auto", Origin: origin, DeferStart: true, Images: images}
+	input := TurnSubmission{SessionID: mapping.SessionID, RequestID: envelope.EventID, Content: content, Mode: "auto", Origin: origin, inbox: s.astrbot.store, Images: images}
 	if len(images) > 0 {
 		input.Model = choice.Model
 	}
@@ -269,15 +222,6 @@ func (s *Server) astrBotWebhook(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		_ = s.astrbot.store.SetInboxState(envelope.EventID, "needs_attention", mapping.SessionID)
 		turnSubmissionFailure(w, err)
-		return
-	}
-	if err := s.astrbot.store.SetInboxState(envelope.EventID, "queued", mapping.SessionID); err != nil {
-		fail(w, http.StatusServiceUnavailable, "AstrBot Inbox 暂时不可用")
-		return
-	}
-	if err := s.startSubmittedTurn(mapping.SessionID, sess); err != nil {
-		_ = s.astrbot.store.SetInboxState(envelope.EventID, "needs_attention", mapping.SessionID)
-		fail(w, http.StatusServiceUnavailable, "AstrBot 队列等待显式处理")
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"accepted": true, "duplicate": duplicate, "state": "queued", "event_id": envelope.EventID, "session_id": mapping.SessionID})
@@ -334,7 +278,7 @@ func (s *Server) astrBotNextDelivery(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		if record.Conversation != "private" || s.identities.HasAccount(record.Platform, record.AccountID) {
+		if s.deliveryAllowed(s.astrbot.store, record) {
 			break
 		}
 		// An identity may be revoked after the model settled a reply but before
@@ -353,13 +297,8 @@ func (s *Server) astrBotNextDelivery(w http.ResponseWriter, r *http.Request) {
 		s.astrbot.mu.Unlock()
 	})
 	s.astrbot.mu.Unlock()
-	messages := channelstore.RenderBubbles(record.Text)
-	if sess, sessionErr := s.session(record.SessionID); sessionErr == nil {
-		if preferences, preferenceErr := s.companion.Get(sess.RoleID()); preferenceErr == nil && preferences.Preferences.ReplyRhythm == "single" {
-			messages = []string{channelstore.RenderText(record.Text)}
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"delivery_id": record.DeliveryID, "target": record.TargetID, "conversation_kind": record.Conversation, "messages": messages, "proactive": record.Proactive})
+	messages := s.replyBubbles(record)
+	writeJSON(w, http.StatusOK, map[string]any{"delivery_id": record.DeliveryID, "progress_receipts": true, "target": record.TargetID, "conversation_kind": record.Conversation, "messages": messages, "proactive": record.Proactive})
 }
 
 func (s *Server) astrBotAckDelivery(w http.ResponseWriter, r *http.Request) {
@@ -371,6 +310,8 @@ func (s *Server) astrBotAckDelivery(w http.ResponseWriter, r *http.Request) {
 	}
 	var input struct {
 		DeliveryID string `json:"delivery_id"`
+		Confirmed  int    `json:"confirmed_bubbles"`
+		Planned    int    `json:"planned_bubbles"`
 		State      string `json:"state"`
 	}
 	decoder := json.NewDecoder(strings.NewReader(string(body)))
@@ -381,7 +322,13 @@ func (s *Server) astrBotAckDelivery(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "AstrBot 回执无效")
 		return
 	}
-	if err := s.astrbot.store.SetOutboxState(id, input.State); err != nil {
+	if input.Planned != 0 || input.Confirmed != 0 {
+		if input.Planned < 1 || input.Planned > 3 || input.State == "sent" && input.Confirmed != input.Planned || input.State == "failed" && input.Confirmed != 0 || s.astrbot.store.RecordProgress(id, input.Confirmed, input.Planned) != nil {
+			fail(w, http.StatusConflict, "分段回执与当前投递不一致")
+			return
+		}
+	}
+	if err := s.astrbot.store.AcknowledgeDelivery(id, input.State); err != nil {
 		if errors.Is(err, channelstore.ErrNotFound) {
 			fail(w, http.StatusNotFound, "AstrBot delivery 不存在")
 		} else {

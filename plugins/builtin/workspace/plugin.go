@@ -58,6 +58,7 @@ type Plugin struct {
 	jobs          shellJobs
 	webRuntime    *webscript.Runtime
 	desktopLocal  bool
+	wslOffline    bool
 	readOnly      bool
 	directEdits   bool
 	worker        *shellWorker
@@ -226,7 +227,7 @@ func (p *Plugin) Register(registry *pluginapi.Registry) error {
 		{Name: "workspace_search", Description: "Find literal text in small files in the approved server workspace.", Parameters: json.RawMessage(search), Handler: p.search},
 		{Name: "workspace_batch_inspect", Kind: "read", Description: "List, search and read line ranges in one bounded call to the server workspace.",
 			Parameters: json.RawMessage(`{"type":"object","properties":{"inspection":` + execplane.InspectionSchema + `},"required":["inspection"],"additionalProperties":false}`), Handler: p.batchInspect},
-		{Name: "workspace_env", Kind: "read", Description: "Report what this machine can actually run: operating system, shell, which programs exist, working directory, network policy and confinement status. Call it before writing shell commands, and trust missing_programs over assumptions.", Usage: "call once at the start of a task that needs shell work; re-read it after a deploy or when a command fails because a program is missing.", Parameters: json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`), Handler: p.environment},
+		{Name: "workspace_env", Kind: "read", PollIDField: "operation_id", Timeout: 25 * time.Second, Description: "Report what this machine can actually run: operating system, shell, which programs exist, working directory, network policy and confinement status. Call it before writing shell commands, and trust missing_programs over assumptions. Supply operation_id alone to check an existing shell job in this session (status and progress only).", Usage: "call once at the start of a task that needs shell work; re-read it after a deploy or when a command fails because a program is missing.", Parameters: json.RawMessage(`{"type":"object","properties":{"operation_id":{"type":"string"}},"additionalProperties":false}`), Handler: p.environment},
 		{Name: "workspace_write", Kind: "edit", Description: "Create or replace one bounded UTF-8 file in the approved workspace. The expected SHA-256 prevents overwriting a file that changed since it was read.", Usage: "read an existing file first and pass its exact SHA-256; use expected_sha256=missing only for a new path. Write only what the user requested and verify important changes by reading them back.", Parameters: json.RawMessage(`{"type":"object","properties":{"workspace":{"type":"string","enum":["server"]},"path":{"type":"string","maxLength":256},"content":{"type":"string","maxLength":262144},"expected_sha256":{"type":"string","maxLength":64}},"required":["workspace","path","content","expected_sha256"],"additionalProperties":false}`), Risk: string(probe.RiskHigh), Handler: p.write},
 		{Name: "workspace_share", Kind: "read", Description: "Offer one regular file from the approved workspace to the user as an authenticated, same-session download. The receipt includes the exact size and SHA-256; never expose an absolute host path.", Usage: "use after creating or locating the exact file the user asked to receive; share the file itself instead of pasting binary data or a host path.", Parameters: json.RawMessage(path), Handler: p.share},
 	}
@@ -253,19 +254,19 @@ func (p *Plugin) Register(registry *pluginapi.Registry) error {
 			"background":{"type":"boolean"},
 			"allowed_domains":{"type":"array","maxItems":8,"items":{"type":"string","maxLength":253},"description":"Request approval for public HTTPS downloads from these exact domains through ca-web get. Requires justification."},
 			"web_access":{"type":"boolean","description":"Request approval to search and fetch public web pages through the host for this command only. Use workspace_env for availability and syntax."},
-			"timeout_seconds":{"type":"integer","minimum":1,"maximum":3600},
+			"timeout_seconds":{"type":"integer","minimum":1,"maximum":86400,"description":"Worker only, default 900. Web broker and local shell have lower limits, see workspace_env."},
 			"tty":{"type":"boolean","description":"Attach an interactive terminal if workspace_env reports PTY support. Resume the terminal by sending input to its operation_id."},
 			"input":{"type":"string","maxLength":4096,"description":"Text to send with action=input. Include a newline to submit a command."},
-			"offset":{"type":"integer","minimum":0,"maximum":262144},
-			"stdout_offset":{"type":"integer","minimum":0,"maximum":262144},
-			"stderr_offset":{"type":"integer","minimum":0,"maximum":262144}
+			"offset":{"type":"integer","minimum":0,"maximum":2097152},
+			"stdout_offset":{"type":"integer","minimum":0,"maximum":2097152},
+			"stderr_offset":{"type":"integer","minimum":0,"maximum":2097152}
 		},"required":["workspace"],"additionalProperties":false}`
 		tools = append(tools, pluginapi.Tool{
 			Name:        "workspace_shell",
 			PollIDField: "operation_id", RequireStatusAction: true,
 			Description: "Run a confined shell command in the approved workspace. Choose read-only or workspace-write. Check workspace_env for the active network and terminal capabilities. Optional web_access uses the approved public web broker. " +
 				"Use status with operation_id to read an existing job, input for its interactive terminal, and cancel to request cancellation.",
-			Usage:      "Use workspace_env to inspect the executor. With a task cgroup, longer commands return an operation ID. Query it with workspace, action=status and operation_id; output offsets are optional. Omit run parameters such as timeout_seconds. Use action=cancel with the same ID to stop a detached job.",
+			Usage:      "Use workspace_env to inspect the executor. With a task cgroup, long or queued commands return an operation ID. Queued jobs start automatically. Repeating an unchanged status request waits for progress. Query it with workspace, action=status and operation_id; page large results using next_stdout_offset and next_stderr_offset as stdout_offset and stderr_offset. Never resubmit on outcome_unknown. Omit run parameters such as timeout_seconds. Use action=cancel with the same ID to stop a detached job.",
 			Parameters: json.RawMessage(shell),
 			Kind:       "execute", Risk: string(probe.RiskHigh), Timeout: 15 * time.Second,
 			ApprovalWhen: p.shellApproval,
@@ -1029,6 +1030,16 @@ func (p *Plugin) webScript(ctx context.Context, raw json.RawMessage) (pluginapi.
 		Session:         probe.ToolSessionID(ctx),
 		HostOperationID: probe.ToolOperationID(ctx),
 	}
+	if request.Action == webscript.ActionStatus {
+		value, err := probe.AwaitReceipt(ctx, func(ctx context.Context) (string, error) {
+			envelope, err := environment.Run(ctx, request)
+			if err != nil {
+				return "", err
+			}
+			return envelope.Output(16 << 10)
+		})
+		return pluginapi.Result{Output: value}, err
+	}
 	envelope, err := environment.Run(ctx, request)
 	if err != nil {
 		return pluginapi.Result{}, err
@@ -1136,6 +1147,12 @@ func (p *Plugin) shell(ctx context.Context, raw json.RawMessage) (pluginapi.Resu
 	}
 	switch args.Action {
 	case "status", "input", "cancel":
+		if args.Offset < 0 || args.Offset > 2097152 ||
+			(args.Action != "status" && (args.Offset != 0 || args.StdoutOffset != nil || args.StderrOffset != nil)) ||
+			(args.StdoutOffset != nil && (*args.StdoutOffset < 0 || *args.StdoutOffset > 2097152)) ||
+			(args.StderrOffset != nil && (*args.StderrOffset < 0 || *args.StderrOffset > 2097152)) {
+			return pluginapi.Result{}, errors.New("only status accepts output offsets from 0 to 2097152")
+		}
 		if args.Command != "" || args.Mode != "" || args.Cwd != "" || args.Background ||
 			args.TimeoutSeconds != 0 || args.SandboxPermissions != "" || args.Justification != "" || args.WebAccess || len(args.AllowedDomains) != 0 || args.TTY ||
 			(args.Action == "input" && (args.Input == "" || len(args.Input) > 4096)) || (args.Action != "input" && args.Input != "") {
@@ -1150,10 +1167,12 @@ func (p *Plugin) shell(ctx context.Context, raw json.RawMessage) (pluginapi.Resu
 	limit := shellJobLimit
 	if workerRun || p.workerService {
 		limit = workerMaxJobTime
+	} else if !shellJobsConfigured() && args.TimeoutSeconds > int(shellShortLimit/time.Second) {
+		return shellReply("", args.Cwd, args.Mode, shellResult{Status: "SANDBOX_UNAVAILABLE", Detail: "This route allows 10 seconds synchronously. Use workspace_download then submit a separate worker command for longer processing."}, 0)
 	}
 	if !storage.ValidID(probe.ToolOperationID(ctx)) || args.OperationID != "" || args.Offset != 0 || args.StdoutOffset != nil || args.StderrOffset != nil || args.Input != "" ||
 		strings.TrimSpace(args.Command) == "" || len(args.Command) > 32<<10 || strings.ContainsRune(args.Command, 0) || args.TimeoutSeconds < 0 || args.TimeoutSeconds > int(limit/time.Second) {
-		return pluginapi.Result{}, errors.New("run requires a recorded operation and one command within its timeout and size limits")
+		return pluginapi.Result{}, fmt.Errorf("run requires an operation ID, one command of up to 32768 bytes and timeout_seconds up to %d on this route; see workspace_env", int(limit/time.Second))
 	}
 	justification := strings.TrimSpace(args.Justification)
 	if len(args.AllowedDomains) != 0 {
@@ -1175,6 +1194,11 @@ func (p *Plugin) shell(ctx context.Context, raw json.RawMessage) (pluginapi.Resu
 	if err := p.checkFileMode(mode); err != nil {
 		return pluginapi.Result{}, err
 	}
+	release, err := p.jobs.beginChange(probe.ToolSessionID(ctx), false)
+	if err != nil {
+		return pluginapi.Result{}, err
+	}
+	defer release()
 	cwd := strings.TrimSpace(args.Cwd)
 	if workerRun {
 		if cwd != "" && !allowedPath(cwd) {

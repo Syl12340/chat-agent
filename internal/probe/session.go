@@ -355,6 +355,20 @@ func (s *Session) Messages() []Message {
 	return cloneMessages(s.messages)
 }
 
+// MessagesAfter verifies the cursor under the same lock used to take the
+// snapshot. Tail deletion, reset and stale anchors fall back to a full read.
+func (s *Session) MessagesAfter(count int, anchor string) ([]Message, int) {
+	s.dataMu.RLock()
+	defer s.dataMu.RUnlock()
+	if count <= 0 || count > len(s.messages) || anchor == "" || s.messages[count-1].ID != anchor {
+		count = 0
+	}
+	if count == len(s.messages) {
+		return []Message{}, count
+	}
+	return cloneMessages(s.messages[count:]), count
+}
+
 // Reset clears effective context while preserving earlier records in the journal.
 func (s *Session) Reset() error {
 	if !s.mu.TryLock() {

@@ -66,12 +66,14 @@
 
 .turnsList {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 22px;
   min-width: 0;
 }
 
 .turnBlock {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   min-width: 0;
 }
@@ -108,40 +110,49 @@
 }
 
 .queueBar {
-  display: grid;
-  gap: 4px;
   max-width: var(--canvas-max-width);
-  margin: 0 auto 6px;
-  padding: 0 16px;
+  margin: 0 auto;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0 14px;
+  gap: 6px;
+  font-size: 14px;
+  color: var(--ink-secondary);
 }
-
+.queueBar > button, .queueRow button {
+  border: 0;
+  white-space: nowrap;
+  min-height: 42px;
+  background: transparent;
+  color: var(--accent-primary);
+  padding: 0 10px;
+  font-weight: 550;
+}
+.queueBar > button:first-child {
+  min-width: 0;
+  gap: 5px;
+  color: var(--ink-secondary);
+  font-weight: 450;
+}
+.queueBar > button:first-child span { overflow: hidden; text-overflow: ellipsis; }
 .queueRow {
+  min-width: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: var(--surface-card);
-  font-size: 12px;
-  color: var(--ink-secondary);
+  padding: 6px 8px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 14px;
 }
-
-.queueActions {
-  display: flex;
-  gap: 6px;
-}
-
-.queueRow button {
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-pill);
-  background: var(--surface-canvas);
-  color: var(--accent-primary);
-  padding: 2px 10px;
-  font-size: 12px;
-}
-
+.queueRow > span { min-width: 0; max-height: min(36dvh, 12rem); overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
+.queueRow > button { flex: none; }
+.queueRow:has(.queueActions) { display: grid; }
+.queueActions { display: flex; flex-wrap: wrap; gap: 6px; }
+.noticeBar span { max-height: 3.2em; overflow: auto; overflow-wrap: anywhere; }
+.noticeBar button { flex: none; }
+.earlier { justify-self: center; background: transparent; border: 0; color: var(--accent-primary); min-height: 44px; font-size: 14px; }
 .surfacesStack {
   display: grid;
   gap: 10px;

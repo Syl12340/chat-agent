@@ -57,7 +57,7 @@ func newQQOfficialIntegration(server *Server, cfg QQOfficialConfig, dir string) 
 	}
 	store, err := channelstore.OpenStore(dir)
 	if err != nil {
-		return nil, err
+		return nil, server.isolateArchive("qq-official", err)
 	}
 	adapter, err := qqofficial.New(qqofficial.Config{AppID: cfg.AppID, Secret: cfg.Secret, StateDir: dir, AllowGroups: cfg.AllowGroups, AllowGroupAll: cfg.AllowGroupAll})
 	if err != nil {
@@ -67,7 +67,7 @@ func newQQOfficialIntegration(server *Server, cfg QQOfficialConfig, dir string) 
 	ctx, cancel := context.WithCancel(server.workCtx)
 	downloads := webtools.NewPublicHTTPClient()
 	downloads.CheckRedirect = qqAttachmentRedirect
-	integration := &qqOfficialIntegration{server: server, config: cfg, store: store, adapter: adapter, http: downloads, ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1), done: make(chan struct{})}
+	integration := &qqOfficialIntegration{server: server, config: cfg, store: store, adapter: adapter, http: downloads, ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1)}
 	defer func() {
 		if err != nil {
 			cancel()
@@ -77,8 +77,6 @@ func newQQOfficialIntegration(server *Server, cfg QQOfficialConfig, dir string) 
 	if err = integration.reconcile(); err != nil {
 		return nil, err
 	}
-	go integration.run()
-	integration.signal()
 	// Only a failure was ever logged, so a healthy channel and a channel that was
 	// never enabled looked identical in the journal: both silent. Say which one it
 	// is, once, with the settings that decide what it will accept.
@@ -110,6 +108,7 @@ func (q *qqOfficialIntegration) run() {
 func (q *qqOfficialIntegration) receive(ctx context.Context, envelope channelstore.Envelope) error {
 	q.ingress.Lock()
 	defer q.ingress.Unlock()
+	var bindingVersion int64
 	if envelope.Conversation.Kind == "private" {
 		identity, bound, bindErr := q.server.bindChannelIdentity(envelope)
 		if _, isBind := linkCommand(envelope.Message.Text); isBind {
@@ -124,8 +123,9 @@ func (q *qqOfficialIntegration) receive(ctx context.Context, envelope channelsto
 			_, sendErr := q.adapter.Send(ctx, channelstore.Delivery{AccountID: envelope.AccountID, ConversationKind: "private", TargetID: envelope.Conversation.ID, ReplyTo: envelope.Message.ID, Text: "请先在 chat-agent 的设置中生成绑定码，再发送：绑定 <绑定码>"})
 			return sendErr
 		}
+		bindingVersion = identity.VerifiedAt.UnixNano()
 	}
-	inbox, duplicate, err := q.store.Accept(envelope, envelope.EventID)
+	inbox, duplicate, err := q.store.AcceptBound(envelope, envelope.EventID, bindingVersion)
 	if err != nil {
 		return err
 	}
@@ -139,16 +139,9 @@ func (q *qqOfficialIntegration) receive(ctx context.Context, envelope channelsto
 	}
 	choice := q.chatSelection(mapping.SessionID, envelope.Message.Attachments)
 	content, images := q.prepareAttachments(ctx, sess.RoleID(), mapping.SessionID, envelope.Message.Text, envelope.Message.Attachments, choice.Vision)
-	origin := turns.TurnOrigin{Kind: "channel", Platform: envelope.Platform, AccountID: envelope.AccountID, ConversationKind: envelope.Conversation.Kind, ConversationID: envelope.Conversation.ID, SenderID: envelope.Sender.ID}
-	_, _, err = q.server.SubmitTurn(ctx, TurnSubmission{SessionID: mapping.SessionID, RequestID: envelope.EventID, Content: content, Mode: "auto", Model: choice.Model, Thinking: choice.Thinking, Images: images, Origin: origin, DeferStart: true})
+	origin := turns.TurnOrigin{BindingVersion: bindingVersion, Kind: "channel", Platform: envelope.Platform, AccountID: envelope.AccountID, ConversationKind: envelope.Conversation.Kind, ConversationID: envelope.Conversation.ID, SenderID: envelope.Sender.ID}
+	_, _, err = q.server.SubmitTurn(ctx, TurnSubmission{SessionID: mapping.SessionID, RequestID: envelope.EventID, Content: content, Mode: "auto", Model: choice.Model, Thinking: choice.Thinking, Images: images, Origin: origin, inbox: q.store})
 	if err != nil {
-		_ = q.store.SetInboxState(envelope.EventID, "needs_attention", mapping.SessionID)
-		return err
-	}
-	if err := q.store.SetInboxState(envelope.EventID, "queued", mapping.SessionID); err != nil {
-		return err
-	}
-	if err := q.server.startSubmittedTurn(mapping.SessionID, sess); err != nil {
 		_ = q.store.SetInboxState(envelope.EventID, "needs_attention", mapping.SessionID)
 		return err
 	}
@@ -259,55 +252,7 @@ func (q *qqOfficialIntegration) TurnCompleted(_ context.Context, item TurnComple
 }
 
 func (q *qqOfficialIntegration) reconcile() error {
-	seen := map[string]bool{}
-	for _, inbox := range q.store.QueuedInbox() {
-		items, _, err := q.server.turns.List(inbox.SessionID)
-		if err != nil {
-			return err
-		}
-		var current *turns.Turn
-		for i := range items {
-			if items[i].ID == inbox.RequestID {
-				current = &items[i]
-				break
-			}
-		}
-		if current == nil {
-			if err := q.store.SetInboxState(inbox.EventID, "needs_attention", inbox.SessionID); err != nil {
-				return err
-			}
-			continue
-		}
-		switch current.Status {
-		case "completed":
-			root := current.BatchID
-			if root == "" {
-				root = current.ID
-			}
-			key := inbox.SessionID + ":" + root
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			requestIDs, text := []string{}, ""
-			for _, turn := range items {
-				if turn.BatchID == root && turn.Status == "completed" {
-					requestIDs = append(requestIDs, turn.ID)
-				}
-				if turn.ID == root {
-					text = turn.Text
-				}
-			}
-			if err := q.TurnCompleted(context.Background(), TurnCompletion{SessionID: inbox.SessionID, RequestID: root, RequestIDs: requestIDs, Text: text, Origin: current.Origin, CompletedAt: time.Now().UTC()}); err != nil {
-				return err
-			}
-		case "failed", "canceled", "interrupted", "withdrawn":
-			if err := q.store.FailRequests(inbox.SessionID, []string{inbox.RequestID}); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return q.server.reconcileChannel(q.store, q)
 }
 
 func (q *qqOfficialIntegration) dispatch() {
@@ -322,21 +267,14 @@ func (q *qqOfficialIntegration) dispatch() {
 			if err != nil || !ok {
 				break
 			}
-			if record.Proactive && !q.proactiveDeliveryCurrent(record, time.Now()) {
+			if !q.server.deliveryAllowed(q.store, record) || record.Proactive && !q.proactiveDeliveryCurrent(record, time.Now()) {
 				if err := q.store.SetOutboxState(record.DeliveryID, "failed"); err != nil {
 					log.Printf("QQ official stale proactive delivery could not be settled")
 					break
 				}
 				continue
 			}
-			_, err = q.adapter.Send(q.ctx, channelstore.Delivery{ID: record.DeliveryID, AccountID: record.AccountID, ConversationKind: record.Conversation, TargetID: record.TargetID, ReplyTo: record.ReplyTo, Text: record.Text, Proactive: record.Proactive})
-			state := "sent"
-			if err != nil {
-				state = "unknown"
-				if errors.Is(err, qqofficial.ErrRejected) || errors.Is(err, qqofficial.ErrInvalidEvent) {
-					state = "failed"
-				}
-			}
+			state := q.deliver(record)
 			if settleErr := q.store.SetOutboxState(record.DeliveryID, state); settleErr != nil {
 				log.Printf("QQ official outbox settlement failed")
 				break
@@ -376,6 +314,9 @@ func (q *qqOfficialIntegration) proactiveDeliveryCurrent(record channelstore.Out
 
 func (q *qqOfficialIntegration) Close(ctx context.Context) error {
 	q.close.Do(q.cancel)
+	if q.done == nil {
+		return q.store.Close()
+	}
 	select {
 	case <-q.done:
 		return q.store.Close()

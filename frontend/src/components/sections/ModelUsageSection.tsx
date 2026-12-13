@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useSectionRequest } from './useSectionRequest.ts'
+import { chatStore } from '../../store/chatStore.ts'
 import css from '../Modals.module.css'
 
 interface Measurement {
@@ -13,20 +14,27 @@ interface Measurement {
 export function ModelUsageSection() {
   const [days, setDays] = useState('7')
   const [rows, setRows] = useState<Measurement[] | null>(null)
-  const { msg } = useSectionRequest(async (read, signal) => {
-    const data = await read<Measurement[]>(`/api/models/usage?days=${days}`)
-    if (!signal.aborted) setRows(data)
+  const [skipped, setSkipped] = useState(0)
+  const { msg, setMsg } = useSectionRequest(async (_read, signal) => {
+    const response = await chatStore.client.request(`/api/models/usage?days=${days}`, { signal })
+    const data: Measurement[] = await response.json()
+    if (!signal.aborted) {
+      setMsg('')
+      setRows(data)
+      setSkipped(Number(response.headers.get('X-Chat-Agent-Usage-Skipped')) || 0)
+    }
   }, days)
   const number = (value: number) => value.toLocaleString('zh-CN')
   return <div className={css.section}>
     <label className={css.field}>
       <span>统计范围</span>
-      <select value={days} onChange={event => { setRows(null); setDays(event.target.value) }}>
+      <select value={days} onChange={event => { setRows(null); setSkipped(0); setMsg(''); setDays(event.target.value) }}>
         <option value="1">最近 24 小时</option>
         <option value="7">最近 7 天</option>
       </select>
     </label>
     {msg && <p role="alert" className={css.error}>{msg}</p>}
+    {skipped > 0 && <p role="status" className={css.muted}>有 {skipped} 个会话的用量暂时不可读。下方只统计可读取的记录。</p>}
     {!msg && !rows && <p className={css.muted}>正在读取用量…</p>}
     {rows?.length === 0 && <p className={css.muted}>这段时间没有已记录的对话模型用量。</p>}
     {rows?.map(row => <section key={row.model} className={css.itemCard}>

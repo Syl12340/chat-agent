@@ -33,7 +33,7 @@ func decisionTool(name string, requirement DecisionRequirement, risk RiskLevel) 
 	return Tool{
 		Name:        name,
 		Description: "test tool",
-		Parameters: json.RawMessage(`{"type":"object","properties":{"confirmed_by_user":{"type":"boolean"},"target":{"type":"string"}},"additionalProperties":false}`),
+		Parameters:  json.RawMessage(`{"type":"object","properties":{"confirmed_by_user":{"type":"boolean"},"target":{"type":"string"}},"additionalProperties":false}`),
 		Timeout:     0,
 		Decision:    requirement,
 		Risk:        risk,
@@ -161,6 +161,26 @@ func TestHostTicketCoversOneExactCall(t *testing.T) {
 	again := executeApproved(t, tool, &stubGate{err: errors.New("决策服务不可用")}, store, `{"target":"a"}`)
 	if again.Code != "DECISION_NEEDS_APPROVAL" {
 		t.Fatalf("a consumed ticket must not authorize a second run, got %q", again.Code)
+	}
+}
+
+func TestApprovedFailureKeepsReceipt(t *testing.T) {
+	tool := decisionTool("fixture_write", DecisionRequired, RiskHigh)
+	tool.Execute = func(context.Context, json.RawMessage) (ToolResult, error) {
+		return ToolResult{}, context.DeadlineExceeded
+	}
+	approvals := NewApprovalStore()
+	gate := &stubGate{err: errors.New("fixture needs approval")}
+	before := executeApproved(t, tool, gate, approvals, `{}`)
+	if before.Code != "DECISION_NEEDS_APPROVAL" || before.Decision.Approval == nil {
+		t.Fatalf("setup: %+v", before)
+	}
+	if _, err := approvals.Issue("s1", "companion", tool.Name, before.Decision.Approval.Digest); err != nil {
+		t.Fatal(err)
+	}
+	after := executeApproved(t, tool, gate, approvals, `{}`)
+	if after.Code != "TOOL_TIMEOUT" || after.Decision == nil || after.Decision.Outcome != "user_override" || after.Decision.ApprovalID == "" {
+		t.Fatalf("approved timeout lost its receipt: %+v", after)
 	}
 }
 

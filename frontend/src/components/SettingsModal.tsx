@@ -62,6 +62,7 @@ interface ModelConfigRecord {
 }
 
 interface ChannelGateway {
+  issue?: string
   id: string
   enabled: boolean
   stats?: { mappings?: number; outbox?: { pending?: number; sending?: number; unknown?: number } }
@@ -437,12 +438,12 @@ export function SettingsModal({ open, onClose, memoryTarget }: {
                       <div className={css.row}>
                         <strong>{GATEWAY_LABELS[gw.id] || gw.id}</strong>
                         <span className={css.muted}>
-                          {gw.enabled
+                          {gw.issue || (gw.enabled
                             ? `已启用 · ${gw.stats?.mappings || 0} 个会话 · 待投递 ${pending} · 未确认 ${unknown}`
-                            : '未启用'}
+                            : '未启用')}
                         </span>
                       </div>
-                      {gw.id === 'astrbot' && gw.status && (
+                      {!gw.issue && gw.id === 'astrbot' && gw.status && (
                         <span className={css.muted}>
                           {gw.status.ready ? '接入检查通过' : `尚未完成接入：${(gw.status.issues || []).join('；')}`}
                         </span>

@@ -35,14 +35,14 @@ const (
 	channelMergeMaxWait  = 5000 * time.Millisecond
 )
 
-// mergeWindowFor picks the aggregation window for a session's newest queued turn.
+// mergeWindowFor picks the aggregation window for a session's first queued turn.
 // Channel turns wait longer because the person there is usually still typing when
 // the first message arrives; a web turn keeps the short window, because the person
 // had already finished before pressing send.
 func (s *Server) mergeWindowFor(id string) (time.Duration, time.Duration) {
 	items, _, err := s.turns.List(id)
 	if err == nil {
-		for i := len(items) - 1; i >= 0; i-- {
+		for i := range items {
 			if items[i].Status != "queued" {
 				continue
 			}
@@ -101,6 +101,18 @@ func waitTurnMergeWindow(ctx context.Context, arrival <-chan struct{}, debounce,
 	}
 }
 
+func (s *Server) getTurnReceipt(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.get(w, r); !ok {
+		return
+	}
+	turn, err := s.turns.Get(r.PathValue("id"), r.PathValue("request"))
+	if err != nil {
+		turnFailure(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]string{"id": turn.ID, "status": turn.Status})
+}
+
 func turnFailure(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, turns.ErrConflict):
@@ -117,13 +129,15 @@ func (s *Server) enqueueTurn(w http.ResponseWriter, r *http.Request) {
 	s.mediaMu.Lock()
 	defer s.mediaMu.Unlock()
 	var input struct {
-		RequestID  string   `json:"request_id"`
-		Content    string   `json:"content"`
-		Mode       string   `json:"mode"`
-		Model      string   `json:"model"`
-		Thinking   string   `json:"thinking"`
-		ImageIDs   []string `json:"image_ids"`
-		Supplement bool     `json:"supplement"`
+		RequestID       string   `json:"request_id"`
+		Content         string   `json:"content"`
+		Mode            string   `json:"mode"`
+		Model           string   `json:"model"`
+		Thinking        string   `json:"thinking"`
+		ImageIDs        []string `json:"image_ids"`
+		Supplement      bool     `json:"supplement"`
+		RegenerateFrom  string   `json:"regenerate_from"`
+		SourceMessageID string   `json:"source_message_id"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
 	d := json.NewDecoder(r.Body)
@@ -136,6 +150,25 @@ func (s *Server) enqueueTurn(w http.ResponseWriter, r *http.Request) {
 	sess, ok := s.get(w, r)
 	if !ok {
 		return
+	}
+	var source *regeneration
+	if input.RegenerateFrom != "" || input.SourceMessageID != "" {
+		if !strings.HasPrefix(input.RequestID, regeneratePrefix) || input.Content != "" || len(input.ImageIDs) != 0 || input.Supplement || input.Mode != "" && input.Mode != "auto" {
+			fail(w, 400, "重新生成只能引用原问题")
+			return
+		}
+		source = &regeneration{root: input.RegenerateFrom, anchor: input.SourceMessageID}
+		var err error
+		input.Content, input.ImageIDs, err = s.originalQuestion(r.PathValue("id"), sess.Messages(), source)
+		if err == nil {
+			if floor, e := s.uiContextFloor(sess, r.PathValue("id")); e != nil || source.start < floor {
+				err = errStaleQuestion
+			}
+		}
+		if err != nil {
+			fail(w, 409, err.Error())
+			return
+		}
 	}
 	images := []media.Image{}
 	seen := map[string]bool{}
@@ -150,10 +183,14 @@ func (s *Server) enqueueTurn(w http.ResponseWriter, r *http.Request) {
 			imageFailure(w, err)
 			return
 		}
+		if source != nil && source.hashes[imageID] != "" && image.SHA256 != source.hashes[imageID] {
+			fail(w, 409, "原图已改变，请重新选择图片")
+			return
+		}
 		images = append(images, image)
 	}
 	id := r.PathValue("id")
-	turn, duplicate, err := s.SubmitTurn(r.Context(), TurnSubmission{SessionID: id, RequestID: input.RequestID, Content: input.Content, Mode: input.Mode, Model: input.Model, Thinking: input.Thinking, Images: images, Supplement: input.Supplement})
+	turn, duplicate, err := s.SubmitTurn(r.Context(), TurnSubmission{SessionID: id, RequestID: input.RequestID, Content: input.Content, Mode: input.Mode, Model: input.Model, Thinking: input.Thinking, Images: images, Supplement: input.Supplement, regenerate: source})
 	if err != nil {
 		turnSubmissionFailure(w, err)
 		return
@@ -191,7 +228,7 @@ func (s *Server) resumeTurns(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "会话正在运行")
 		return
 	}
-	if len(s.runs) >= 4 {
+	if !s.canStartLocked() {
 		fail(w, 429, "同时生成的会话过多")
 		return
 	}
@@ -260,6 +297,15 @@ func (s *Server) withdrawTurn(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
+// Limit only the duplicate preview. The complete response stays in history.
+func previewTail(value string, limit int) string {
+	if len(value) <= limit {
+		return value
+	}
+	const marker = "… 仅显示最近内容 …\n"
+	return marker + strings.ToValidUTF8(value[len(value)-limit+len(marker):], "")
+}
+
 // Called with s.mu held. A worker slot includes the short aggregation window.
 func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 	if s.runs[id] != nil {
@@ -271,35 +317,10 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 	s.runs[id] = state
 	s.workWG.Add(1)
 	go func() {
-		released := false
 		var openRecorder *runlog.Recorder
 		defer s.workWG.Done()
-		defer func() {
-			cancel()
-			if released {
-				return
-			}
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			if s.runs[id] != state {
-				return
-			}
-			delete(s.runs, id)
-			close(state.done)
-			// A queue holding messages with no worker to run them waits forever.
-			// Pausing is the intended path after a failure, and resumeTurns restarts
-			// this; this branch is the floor under a pause that did not take effect,
-			// because a log line is not a guarantee that the queue stopped. Continuing
-			// is the lesser problem than a conversation that looks idle and answers
-			// nothing.
-			if s.closing {
-				return
-			}
-			more, paused, err := s.turns.HasQueued(id)
-			if err == nil && more && !paused {
-				s.startTurnWorkerLocked(id, sess)
-			}
-		}()
+		defer s.releaseRun(id, state)
+		defer cancel()
 		defer func() {
 			if value := recover(); value != nil {
 				log.Printf("turn worker panic session=%q type=%T\n%s", id, value, debug.Stack())
@@ -328,7 +349,7 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 				}
 				return s.turns.Begin(id, len(sess.Messages()), func(t turns.Turn) bool {
 					_, reserved, _ := interactive.ParseResponse(t.Content)
-					return !reserved && !strings.HasPrefix(t.ID, recoveryRequestPrefix) && s.coalesceChannelTurn(t.Origin)
+					return !reserved && !strings.HasPrefix(t.ID, recoveryRequestPrefix) && !strings.HasPrefix(t.ID, regeneratePrefix) && s.coalesceChannelTurn(t.Origin)
 				})
 			}()
 			if err != nil {
@@ -339,11 +360,6 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 				s.mu.Lock()
 				more, paused, e := s.turns.HasQueued(id)
 				if e != nil || !more || paused {
-					if s.runs[id] == state {
-						delete(s.runs, id)
-						close(state.done)
-					}
-					released = true
 					s.mu.Unlock()
 					return
 				}
@@ -352,6 +368,14 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 				continue
 			}
 			root := batch[0].ID
+			if s.checkTurnIdentity(batch[0]) != nil {
+				if err := s.rejectStaleBatch(id, batch); err != nil {
+					log.Printf("reject stale channel batch: %v", err)
+					_ = s.turns.Pause(id, true)
+					return
+				}
+				continue
+			}
 			inputs := []probe.Message{}
 			query := []string{}
 			for _, t := range batch {
@@ -381,6 +405,14 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 			}
 			if err == nil {
 				agent, err = s.agentForTurn(sess, query, id, func(c *probe.Config) {
+					c.ContinuousRun = true
+					c.ParkReceipt = s.parkReceipt(id, state)
+					c.ReplyOnly = strings.HasPrefix(root, regeneratePrefix)
+					c.RequeueSupplement = func(rid string) error { return s.turns.UnmarkSupplement(id, rid) }
+					if batch[0].Origin.ConversationKind == "private" {
+						c.CheckRun = func() error { return s.checkTurnIdentity(batch[0]) }
+						c.Guards = append(append([]probe.ToolGuard(nil), c.Guards...), func(context.Context, probe.ToolExecution) error { return s.checkTurnIdentity(batch[0]) })
+					}
 					s.applyChatSelection(c, choice)
 					c.RequestID = root
 					c.Recorder = recorder
@@ -413,8 +445,9 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 			if selectionErr != nil {
 				err = selectionErr
 			}
-			text := ""
-			reasoning := ""
+			var text, reasoning strings.Builder
+			var lastPreview time.Time
+			var previewKind probe.EventType
 			events := []turns.ToolEvent{}
 			// What the turn has cost so far. It is accumulated from the events the
 			// runtime reports and written on every checkpoint, so a long turn shows a
@@ -426,23 +459,18 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 				err = probe.RunMessages(ctx, agent, s.chatTimeout(choice), inputs, func(ev probe.Event) {
 					switch ev.Type {
 					case probe.EventThinking:
-						if reasoning != "" {
-							reasoning += "\n\n"
+						if reasoning.Len() != 0 {
+							reasoning.WriteString("\n\n")
 						}
 					case probe.EventReasoningDelta:
-						if len(reasoning)+len(ev.Text) > 1<<20 {
-							progressErr = turns.ErrLimit
-							cancel()
-							return
+						reasoning.WriteString(ev.Text)
+						if reasoning.Len() > 1<<20 {
+							tail := previewTail(reasoning.String(), 768<<10)
+							reasoning.Reset()
+							reasoning.WriteString(tail)
 						}
-						reasoning += ev.Text
 					case probe.EventTextDelta:
-						if len(text)+len(ev.Text) > 4<<20 {
-							progressErr = turns.ErrLimit
-							cancel()
-							return
-						}
-						text += ev.Text
+						text.WriteString(ev.Text)
 					case probe.EventToolCallStart:
 						toolStarted = time.Now()
 						events = append(events, startToolView(ev))
@@ -486,7 +514,7 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 					case probe.EventCheckpoint:
 						checkpoint := turnCheckpoint{RequestID: root, Step: ev.Step, HistoryEnd: ev.HistoryIndex, Plan: ev.TaskPlan}
 						data, _ := json.Marshal(checkpoint)
-						if err := storage.Replace(filepath.Join(s.runtime.Root(), id, "turn-checkpoint.json"), data); err != nil {
+						if err := storage.ReplaceDurable(filepath.Join(s.runtime.Root(), id, "turn-checkpoint.json"), data); err != nil {
 							progressErr = err
 							cancel()
 						}
@@ -494,20 +522,28 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 						if ev.RunState != nil {
 							checkpoint := turnRunState{RequestID: root, Checkpoint: *ev.RunState}
 							data, _ := json.Marshal(checkpoint)
-							if err := storage.Replace(filepath.Join(s.runtime.Root(), id, "turn-state.json"), data); err != nil {
+							if err := storage.ReplaceDurable(filepath.Join(s.runtime.Root(), id, "turn-state.json"), data); err != nil {
 								progressErr = err
 								cancel()
 							}
 						}
 					}
 					if progressErr == nil {
-						progressErr = s.turns.ProgressWithReasoning(id, root, text, reasoning, stats, events)
+						// Coalesce token deltas, never approval or checkpoint events.
+						if (ev.Type == probe.EventReasoningDelta || ev.Type == probe.EventTextDelta || ev.Type == probe.EventToolOutputDelta) && previewKind == ev.Type && time.Since(lastPreview) < 100*time.Millisecond {
+							return
+						}
+						lastPreview, previewKind = time.Now(), ev.Type
+						progressErr = s.turns.ProgressWithReasoning(id, root, previewTail(text.String(), 4<<20), previewTail(reasoning.String(), 1<<20), stats, events)
 						if progressErr != nil {
 							cancel()
 						}
 					}
 				})
 			}
+			s.mu.Lock()
+			state.agent = nil
+			s.mu.Unlock()
 			if recorder != nil {
 				if closeErr := recorder.Close(); closeErr != nil {
 					err = errors.Join(err, closeErr)
@@ -566,7 +602,7 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 					message = "这次回复已生成，但历史未能确认写入磁盘；重启后可能不完整。"
 				}
 			}
-			if finishErr := s.turns.FinishWithReasoning(id, root, status, text, reasoning, message, len(sess.Messages()), stats, events); finishErr != nil {
+			if finishErr := s.turns.FinishWithReasoning(id, root, status, text.String(), previewTail(reasoning.String(), 1<<20), message, len(sess.Messages()), stats, events); finishErr != nil {
 				log.Printf("failed to settle turn session=%q: %v", id, finishErr)
 				if err := s.turns.InterruptRunning(id, "生成结果未能完整保存，已暂停队列。", len(sess.Messages())); err != nil {
 					_ = s.turns.Pause(id, true)
@@ -591,7 +627,7 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 				for _, turn := range batch {
 					requestIDs = append(requestIDs, turn.ID)
 				}
-				if observeErr := observer.TurnCompleted(ctx, TurnCompletion{SessionID: id, RequestID: root, RequestIDs: requestIDs, Text: text, Origin: batch[0].Origin, CompletedAt: time.Now().UTC()}); observeErr != nil {
+				if observeErr := observer.TurnCompleted(ctx, TurnCompletion{SessionID: id, RequestID: root, RequestIDs: requestIDs, Text: text.String(), Origin: batch[0].Origin, CompletedAt: time.Now().UTC()}); observeErr != nil {
 					log.Printf("turn completion observer failed")
 					_ = s.turns.Pause(id, true)
 					return
@@ -601,17 +637,13 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 			s.mu.Lock()
 			more, paused, e := s.turns.HasQueued(id)
 			if e != nil || !more || paused {
-				if s.runs[id] == state {
-					delete(s.runs, id)
-					close(state.done)
-				}
-				released = true
 				s.mu.Unlock()
 				return
 			}
 			// Open a fresh short merge window for messages that accumulated while
 			// the previous provider call was running. They remain a separate turn.
 			state.queued = true
+			state.debounce, state.maxWait = s.mergeWindowFor(id)
 			s.mu.Unlock()
 		}
 	}()

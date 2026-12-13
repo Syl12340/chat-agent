@@ -42,7 +42,7 @@ func (s *isolatedShell) run(ctx context.Context, root, cwd, command, mode string
 	if err := os.WriteFile(groupFile, []byte(fmt.Sprintf("agent:x:%d:\n", os.Getegid())), 0600); err != nil {
 		return unavailableShell(), err
 	}
-	group, err := newShellGroup()
+	group, err := newShellGroupFor(job.shared)
 	if err != nil || group == nil {
 		return unavailableShell(), errors.New("isolated jobs require a task cgroup")
 	}
@@ -148,7 +148,7 @@ func (s *isolatedShell) run(ctx context.Context, root, cwd, command, mode string
 		out.Status = "failed"
 		out.PolicyDenied = classifyShellDenial(out.Stderr, false)
 	}
-	if out.Status == "succeeded" || out.Status == "failed" {
+	if out.Status == "succeeded" {
 		out.NextCwd = nextShellCwd(scratch, "/workspace")
 	}
 	if cmd.ProcessState != nil {

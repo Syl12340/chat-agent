@@ -100,6 +100,15 @@ func TestTurnStatsKeepFallbackInsideTheTotal(t *testing.T) {
 
 // The usual turn records nothing new, which is what keeps its ledger readable by a
 // build that predates the fallback rows.
+func TestFallbackStepKeepsPriorSnapshot(t *testing.T) {
+	usage := probe.Usage{OutputTokens: 1}
+	before := (TurnStats{}).StepServed("primary", "backup", usage, probe.CallTiming{})
+	after := before.StepServed("primary", "backup", usage, probe.CallTiming{})
+	if before.Fallbacks[0].Steps != 1 || after.Fallbacks[0].Steps != 2 {
+		t.Fatalf("previous steps=%d current steps=%d", before.Fallbacks[0].Steps, after.Fallbacks[0].Steps)
+	}
+}
+
 func TestTurnStatsRecordNothingWhenEveryStepRanWhereAsked(t *testing.T) {
 	stats := TurnStats{}
 	stats = stats.StepServed("ecnu-max", "ecnu-max", probe.Usage{OutputTokens: 5}, probe.CallTiming{DoneMS: 100})

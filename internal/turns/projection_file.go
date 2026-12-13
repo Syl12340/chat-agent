@@ -16,6 +16,13 @@ import (
 const ledgerLimit = 12 << 20
 
 func readLedger(path string) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("turn projection must be a regular file")
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -48,6 +55,14 @@ func ReadProjection(id, path string) ([]byte, error) {
 	}
 	var corrupt error
 	if !missing {
+		// A newer writer's file is not corruption. Never silently overwrite
+		// it with an older backup that predates the last admitted work.
+		var header struct {
+			Version int `json:"version"`
+		}
+		if json.Unmarshal(raw, &header) == nil && header.Version > 7 {
+			return nil, errors.New("newer turn ledger format; use a compatible server")
+		}
 		if _, _, corrupt = decodeState(id, raw); corrupt == nil {
 			return raw, nil
 		}
@@ -69,6 +84,7 @@ func ReadProjection(id, path string) ([]byte, error) {
 	// The lost primary may have dispatched a request still shown as queued
 	// in the backup. Restoring such requests must never make them runnable.
 	recovered.Paused = true
+	recovered.WaitingCapacity = false
 	for i := range recovered.Items {
 		item := &recovered.Items[i]
 		if item.Status == "queued" {

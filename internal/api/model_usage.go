@@ -70,6 +70,7 @@ func (s *Server) modelUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	byModel := make(map[string]*modelMeasurements)
+	skipped := 0
 	cutoff := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
 	for _, entry := range entries {
 		if r.Context().Err() != nil {
@@ -77,12 +78,19 @@ func (s *Server) modelUsage(w http.ResponseWriter, r *http.Request) {
 		}
 		items, err := s.turns.UsageSince(entry.ID, cutoff)
 		if err != nil {
-			fail(w, 503, "部分会话的用量记录暂时不可读")
-			return
+			skipped++
+			continue
 		}
 		for _, turn := range items {
 			splitModelUsage(byModel, turn)
 		}
+	}
+	if skipped > 0 {
+		if skipped == len(entries) {
+			fail(w, 503, "暂时无法读取用量")
+			return
+		}
+		w.Header().Set("X-Chat-Agent-Usage-Skipped", strconv.Itoa(skipped))
 	}
 	items := make([]*modelMeasurements, 0, len(byModel))
 	for _, item := range byModel {

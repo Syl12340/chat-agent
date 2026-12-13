@@ -1,5 +1,5 @@
 import { AdaptiveMenu } from './AdaptiveMenu.tsx'
-import { useEffect, useRef } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 import clsx from 'clsx'
 import { type ModelState } from '../model-thinking/ModelThinking.tsx'
 import css from './ComposerDock.module.css'
@@ -79,17 +79,23 @@ export function ComposerDock({
   const cameraInputRef = useRef<HTMLInputElement>(null)
 
   // Auto-resize textarea cleanly without layout jitter
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = textareaRef.current
     if (!el) return
-    el.style.height = 'auto'
-    el.style.height = `${Math.min(el.scrollHeight, 180)}px`
+    const resize = () => {
+      el.style.height = 'auto'
+      el.style.height = Math.min(el.scrollHeight, 180) + 'px'
+    }
+    resize()
+    const observer = new ResizeObserver(resize)
+    observer.observe(el)
+    return () => observer.disconnect()
   }, [value])
 
   const trimmed = value.trim()
   const hasDraftImages = drafts.length > 0
   const canSubmitIdle = !disabled && !isSubmitting && canSend && (Boolean(trimmed) || hasDraftImages)
-  const canSubmitSupplement = isStreaming && !disabled && !isSubmitting && Boolean(trimmed) && !hasDraftImages
+  const canSubmitSupplement = isStreaming && canSend && !disabled && !isSubmitting && Boolean(trimmed) && !hasDraftImages
 
   const submitCurrent = () => {
     if (isStreaming) {
@@ -175,8 +181,8 @@ export function ComposerDock({
           value={value}
           placeholder={
             isStreaming
-              ? '补充/纠偏（回车立即发送补充提示，不打断当前推理）…'
-              : '给 chat-agent 发消息…'
+              ? '补充当前任务…'
+              : '发消息…'
           }
           onChange={event => onChange(event.target.value)}
           onKeyDown={event => {
@@ -198,7 +204,7 @@ export function ComposerDock({
 
         <div className={css.toolbar}>
           <div className={css.toolbarLeft}>
-            <AdaptiveMenu label="添加附件" trigger="＋" disabled={disabled || isSubmitting}>
+            <AdaptiveMenu label="添加附件" trigger={<svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M4 12h16M12 4v16" /></svg>} disabled={disabled || isSubmitting}>
                 <button
                   type="button"
                   data-close-menu="true"
@@ -248,31 +254,23 @@ export function ComposerDock({
                     <span>语音输入</span>
                   </button>
                 )}
+              {hostWorkspaceEnabled !== null && onToggleHostWorkspace && (
+                <button type="button" data-close-menu="true" aria-pressed={hostWorkspaceEnabled}
+                  disabled={disabled} onClick={onToggleHostWorkspace}>
+                  {hostWorkspaceLabel} · {hostWorkspaceEnabled ? '已挂载，点击关闭' : '未挂载，点击开启'}
+                </button>
+              )}
             </AdaptiveMenu>
-
-            {hostWorkspaceEnabled !== null && onToggleHostWorkspace && (
-              <button
-                type="button"
-                className={clsx(css.hostToggle, hostWorkspaceEnabled && css.hostToggleActive)}
-                aria-pressed={hostWorkspaceEnabled}
-                disabled={disabled}
-                onClick={onToggleHostWorkspace}
-                title="切换当前会话的主机/运维工具挂载状态"
-              >
-                {hostWorkspaceEnabled ? `${hostWorkspaceLabel} · 已挂载` : hostWorkspaceLabel}
-              </button>
-            )}
-
-            {isStreaming && (
-              <span className={css.supplementTag} title="输入后回车将通过 AddSupplement 注入运行中的轮次">
-                运行中可补充
-              </span>
-            )}
           </div>
 
           <div className={css.toolbarRight}>
 
 
+            {canVoiceInput && onVoiceInput && !trimmed && !isStreaming && (
+              <button className={css.iconBtn} type="button" aria-label="语音输入" disabled={disabled || isSubmitting} onClick={onVoiceInput}>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>
+              </button>
+            )}
             {isStreaming && (
               <button
                 type="button"
@@ -284,7 +282,7 @@ export function ComposerDock({
                 <svg viewBox="0 0 16 16" aria-hidden="true">
                   <rect x="3" y="3" width="10" height="10" rx="2" />
                 </svg>
-                <span>{isStopping ? '正在停止' : '停止生成'}</span>
+                <span className="sr-only">{isStopping ? '正在停止' : '停止生成'}</span>
               </button>
             )}
 
@@ -296,9 +294,9 @@ export function ComposerDock({
                   disabled={!canSubmitSupplement}
                   aria-label="发送补充提示"
                 >
-                  补充提示
+                  补充
                 </button>
-              ) : (
+              ) : hasDraftImages ? (
                 <button
                   type="submit"
                   className={css.sendBtn}
@@ -310,7 +308,7 @@ export function ComposerDock({
                     <path d="M12 19V5M5 12l7-7 7 7" />
                   </svg>
                 </button>
-              )
+              ) : null
             ) : (
               <button
                 type="submit"

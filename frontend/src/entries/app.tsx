@@ -1,7 +1,8 @@
 import { CommandPalette, type LibraryMatch } from '../components/CommandPalette.tsx'
 import { ModelThinking } from '../model-thinking/ModelThinking.tsx'
 import { ContextPanel } from '../components/ContextPanel.tsx'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { AdaptiveMenu } from '../components/AdaptiveMenu.tsx'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import '../styles/tokens.css'
 import '../styles/base.css'
@@ -18,7 +19,7 @@ import { PersistentSurfaceCard, PresentationView } from '../components/Presentat
 import { applyThemePreference, readThemePreference, SettingsModal } from '../components/SettingsModal.tsx'
 import modalCss from '../components/Modals.module.css'
 import { chatStore, useChatStore } from '../store/chatStore.ts'
-import type { PresentationEffect } from '../types/events.ts'
+import type { PresentationEffect, PersistentSurfaceItem } from '../types/events.ts'
 import appCss from './app.module.css'
 
 const SUGGESTIONS = [
@@ -80,12 +81,28 @@ function ChatApp() {
   const [updating, setUpdating] = useState(false)
   const shellWorker = useRef<ServiceWorkerRegistration>()
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const reading = useRef(new Map<string, { top: number; anchor?: string; offset: number; follow: boolean }>())
+  const activeReading = useRef<string | null>(null)
+  const expandedTurns = useRef(new Set<string>())
+  const backgroundActive = snap.authenticated && snap.sessions.some(s => s.id !== snap.currentSessionId && s.active)
+  useEffect(() => {
+    if (!snap.authenticated) expandedTurns.current.clear()
+    if (!backgroundActive) return
+    let running = false
+    const timer = window.setInterval(() => {
+      if (document.hidden || running) return
+      running = true
+      void chatStore.refreshSessions().catch(() => {}).finally(() => { running = false })
+    }, 6000)
+    return () => window.clearInterval(timer)
+  }, [backgroundActive, snap.authenticated])
   const dismissTopLayerRef = useRef<() => boolean>(() => false)
 
   useEffect(() => {
     if (historyTarget?.id !== snap.currentSessionId || !historyTarget.anchor) return
     const element = document.getElementById(`chat-message-${historyTarget.anchor}`)
     if (!element) return
+    setFollowBottom(false)
     element.scrollIntoView({ block: 'center' })
     element.focus({ preventScroll: true })
     setHistoryTarget(undefined)
@@ -206,12 +223,24 @@ function ChatApp() {
     }
   }, [])
 
-  // Follow latest message smoothly when streaming or updating turns
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = scrollRef.current
-    if (!el || !followBottom) return
+    const sid = snap.currentSessionId
+    if (!snap.authenticated) reading.current.clear()
+    if (!el || !sid) { activeReading.current = null; return }
+    if (activeReading.current !== sid) {
+      activeReading.current = sid
+      const saved = reading.current.get(sid)
+      setFollowBottom(saved?.follow ?? true)
+      if (saved && !saved.follow) {
+        el.scrollTop = saved.top
+        const anchor = saved.anchor && document.getElementById(saved.anchor)
+        if (anchor) el.scrollTop += anchor.getBoundingClientRect().top - el.getBoundingClientRect().top - saved.offset
+        return
+      }
+    } else if (!followBottom) return
     el.scrollTop = el.scrollHeight
-  }, [snap.turns, snap.surfaces, followBottom])
+  }, [snap.currentSessionId, snap.turns, snap.surfaces, followBottom, snap.authenticated])
 
   const currentSession = snap.sessions.find(s => s.id === snap.currentSessionId)
   const chatTitle = currentSession?.title || '新的开始'
@@ -221,11 +250,7 @@ function ChatApp() {
       ? '正在重新连接 · 不会重复提交'
       : snap.isLoading
         ? '正在读取会话'
-        : snap.isStreaming
-          ? '正在回复 · 可直接输入补充提示'
-          : snap.config?.demo
-            ? '本地演示'
-            : ''
+        : ''
 
   const selectedModelOption = snap.modelState.models.find(m => m.id === snap.modelState.model)
   const nativeShell = typeof navigator !== 'undefined' && /ChatAgentAndroid\//.test(navigator.userAgent)
@@ -242,20 +267,24 @@ function ChatApp() {
       snap.hostTools.env_sessions.includes(snap.currentSessionId)),
   )
 
-  const handleCopy = (text: string) => {
-    if (!text) return
-    navigator.clipboard?.writeText(text).catch(() => {
-      chatStore.setNotice('请选中文字后复制。')
-    })
+  const handleCopy = async (text: string) => {
+    if (text && navigator.clipboard?.writeText) {
+      try { await navigator.clipboard.writeText(text); return true } catch { /* manual selection below */ }
+    }
+    chatStore.setNotice('请选中文字后复制。')
+    return false
   }
 
-  const handleSurfaceEffect = (effect: PresentationEffect) => {
+  const appendDraft = (text: string) => {
+    chatStore.setDraftText([chatStore.getSnapshot().draftText, text].filter(Boolean).join('\n\n'))
+  }
+
+  const handleSurfaceEffect = (effect: PresentationEffect, item: PersistentSurfaceItem) => {
     if (effect.type === 'insert_draft' && effect.text) {
       chatStore.setDraftText([chatStore.getSnapshot().draftText, effect.text].filter(Boolean).join('\n\n'))
       chatStore.setNotice('已填入草稿')
     } else if (effect.type === 'copy' && effect.text) {
-      handleCopy(effect.text)
-      chatStore.setNotice('已复制到剪贴板。')
+      void handleCopy(effect.text).then(ok => { if (ok) chatStore.setNotice('已复制到剪贴板。') })
     } else if (effect.type === 'toast' && effect.text) {
       chatStore.setNotice(effect.text)
     } else if (effect.type === 'open_https' && effect.url) {
@@ -263,6 +292,24 @@ function ChatApp() {
     } else if (effect.type === 'refresh') {
       void chatStore.refreshHistory()
       void chatStore.refreshSurfaces()
+    } else if (effect.type === 'replace_view' || effect.type === 'patch_view') {
+      const sid = snap.currentSessionId
+      const next = effect.type === 'patch_view' ? { ...item.view, ...effect.patch } : effect.view
+      if (!sid || !next?.root || next.revision !== item.revision + 1 || (next.id && next.id !== item.id)) {
+        chatStore.setNotice('卡片版本不匹配，请刷新后重试。')
+        return
+      }
+      const url = '/api/sessions/' + encodeURIComponent(sid) + '/surfaces/' + encodeURIComponent(item.id)
+      void chatStore.client.json(url, {
+        method: 'PUT',
+        body: JSON.stringify({ expected_revision: item.revision, view: { ...next, id: item.id, turn_id: item.view.turn_id } }),
+      }).catch(() => {
+        if (sid === chatStore.getSnapshot().currentSessionId) chatStore.setNotice('卡片未更新，正在重新获取最新版本。')
+      }).finally(() => {
+        if (sid === chatStore.getSnapshot().currentSessionId) void chatStore.refreshSurfaces(sid)
+      })
+    } else {
+      chatStore.setNotice('当前版本暂不支持这项卡片操作。')
     }
   }
 
@@ -320,6 +367,7 @@ function ChatApp() {
   }, [snap.history?.turns])
 
   const queuedTurns = (snap.history?.turns || []).filter(t => t.status === 'queued')
+  const waiting = snap.history?.active && snap.history.id === snap.currentSessionId ? snap.history.waiting : null
   const showQueueBar = Boolean(
     queuedTurns.length ||
     snap.pendingSubmission ||
@@ -396,7 +444,8 @@ function ChatApp() {
         connectionLabel={connLabel}
         isDemo={Boolean(snap.config?.demo)}
         isOffline={snap.offline}
-        navigationLocked={snap.isLoading || snap.isStreaming || snap.isSubmitting || snap.isCompacting}
+        navigationLocked={snap.isLoading || snap.isSubmitting || snap.isCompacting || snap.imageBusy}
+        sessionBusy={snap.isStreaming}
         showScrollLatest={!followBottom && snap.turns.length > 0}
         onScrollLatest={() => {
           setFollowBottom(true)
@@ -408,7 +457,14 @@ function ChatApp() {
         onConversationScroll={() => {
           const el = scrollRef.current
           if (!el) return
-          const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 96
+          const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 4
+          const sid = snap.currentSessionId
+          if (sid && sid === activeReading.current) {
+            const top = el.getBoundingClientRect().top
+            const anchor = atBottom ? null : document.elementFromPoint(el.getBoundingClientRect().left + el.clientWidth / 2, top + 18)
+              ?.closest('[data-turn]')?.querySelector<HTMLElement>('[id^="chat-message-"]')
+            reading.current.set(sid, { top: el.scrollTop, follow: atBottom, offset: anchor ? anchor.getBoundingClientRect().top - top : 0, ...(anchor ? { anchor: anchor.id } : {}) })
+          }
           if (atBottom !== followBottom) setFollowBottom(atBottom)
         }}
         artifactDrawer={snap.artifactDrawer}
@@ -429,8 +485,27 @@ function ChatApp() {
               </div>
             )}
 
+            {waiting && !showQueueBar && (
+              <div className={appCss.queueBar} role="region" aria-label="后台作业">
+                <button type="button" onClick={() => void chatStore.lookupOperationInDrawer(
+                  waiting.waiting_tool === 'workspace_env' ? 'workspace_shell' : waiting.waiting_tool, waiting.pending_operation_id,
+                )}>
+                  <span>{waiting.receipt_status === 'queued' ? '作业排队中' : '等待作业结果'} · 自动继续</span>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+                </button>
+              </div>
+            )}
             {showQueueBar && (
               <div className={appCss.queueBar} role="region" aria-label="消息队列与恢复">
+                <AdaptiveMenu key={snap.currentSessionId} label="消息队列" trigger={<>
+                  <span>{[
+                    snap.history?.queue_paused ? '已暂停' : snap.history?.recovery ? '任务待恢复' : '',
+                    waiting ? '等待作业' : '',
+                    queuedTurns.length ? queuedTurns.length + ' 条待发' : '',
+                    snap.pendingSubmission ? ({ submitting: '发送中', rejected: '未送达', uncertain: '待确认' })[snap.pendingSubmission.phase] : '',
+                  ].filter(Boolean).join(' · ')}</span>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m6 15 6-6 6 6" /></svg>
+                </>}>
                 {snap.history?.queue_paused && (
                   <div className={appCss.queueRow}>
                     <span>会话已暂停</span>
@@ -455,7 +530,7 @@ function ChatApp() {
                       </button>
                       {snap.pendingSubmission.phase === 'rejected' && (
                         <button type="button" onClick={() => chatStore.dismissRejectedSubmissionToDraft()}>
-                          放回输入框
+                          {snap.pendingSubmission.regenerate_from ? '取消重答' : '放回输入框'}
                         </button>
                       )}
                     </div>
@@ -463,10 +538,16 @@ function ChatApp() {
                 )}
                 {queuedTurns.map(q => (
                   <div key={q.id} className={appCss.queueRow}>
-                    <span>待发送：{q.content.slice(0, 60)}</span>
+                    <span>{q.content || (!q.images?.length && '待发送的消息')}{q.images?.length ? ` · ${q.images.length} 张图片` : ''}</span>
                     <button type="button" onClick={() => void chatStore.withdrawQueuedTurn(q.id)}>撤回</button>
                   </div>
                 ))}
+                </AdaptiveMenu>
+                {snap.history?.recovery ? (
+                  <button type="button" onClick={() => void chatStore.recoverCheckpoint()}>继续第 {snap.history.recovery.step} 步</button>
+                ) : snap.history?.queue_paused ? (
+                  <button type="button" onClick={() => void chatStore.resumePausedQueue()}>继续</button>
+                ) : null}
               </div>
             )}
 
@@ -487,7 +568,9 @@ function ChatApp() {
                 const session = snap.currentSessionId
                 const voice = (window as unknown as {ChatAndroidVoice?: {recognize:()=>Promise<{text?:string;available?:boolean;canceled?:boolean}>}}).ChatAndroidVoice
                 if(!voice){chatStore.setNotice('语音服务尚未就绪，可使用键盘语音输入。');return}
-                void voice.recognize().then(result=>{if(result.text && chatStore.getSnapshot().currentSessionId === session)chatStore.setDraftText(result.text)}).catch(error=>chatStore.setNotice(error.message))
+                void voice.recognize().then(result => {
+                  if (result.text && chatStore.getSnapshot().currentSessionId === session) appendDraft(result.text)
+                }).catch(error => chatStore.setNotice(error.message))
               }}
               canPickImages={Boolean(selectedModelOption?.vision)}
               canPickCamera={!nativeShell && typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches && Boolean(selectedModelOption?.vision)}
@@ -508,9 +591,9 @@ function ChatApp() {
                 setFollowBottom(true)
                 void chatStore.sendTurn()
               }}
-              onSupplement={text => {
+              onSupplement={() => {
                 setFollowBottom(true)
-                void chatStore.sendTurn({ supplement: true, contentOverride: text })
+                void chatStore.sendTurn({ supplement: true })
               }}
               onStop={() => void chatStore.stopStreaming()}
             />
@@ -543,22 +626,26 @@ function ChatApp() {
           </div>
         ) : (
           <div className={appCss.turnsList} role="log" aria-label="对话记录">
+            {snap.moreSurfaces && <button className={appCss.earlier} type="button" onClick={() => void chatStore.refreshSurfaces(snap.currentSessionId, true)}>载入更早的互动卡片</button>}
             {snap.turns.map((turn, idx) => (
-              <div key={turn.key} className={appCss.turnBlock}
+              <div key={turn.key} className={appCss.turnBlock} data-turn={turn.key}
                 data-buffered={idx < snap.turns.length - 24 && !turn.isStreaming ? 'true' : undefined}>
               {turn.messageIds?.map(id => <span key={id} id={`chat-message-${id}`} className={appCss.historyAnchor} tabIndex={-1} />)}
               <MessageTurn
                 key={turn.key}
                 turn={turn}
+                stepsOpen={expandedTurns.current.has(turn.key)}
+                onStepsOpen={open => {
+                  if (open) expandedTurns.current.add(turn.key)
+                  else expandedTurns.current.delete(turn.key)
+                }}
                 loadImageUrl={chatStore.loadImageUrl}
                 onPreviewImage={url => chatStore.setPreviewImageUrl(url)}
                 onCopy={handleCopy}
                 onRegenerate={() => {
-                  // Find preceding user turn text to re-run
-                  const prevUser = [...snap.turns.slice(0, idx)].reverse().find(t => t.role === 'user')
-                  if (prevUser?.text) {
+                  if (turn.turnId && turn.sourceMessageId) {
                     setFollowBottom(true)
-                    void chatStore.sendTurn({ contentOverride: prevUser.text })
+                    void chatStore.regenerateTurn(turn.turnId, turn.sourceMessageId)
                   }
                 }}
                 onDeleteTurn={() => {
@@ -570,14 +657,14 @@ function ChatApp() {
                 onOpenWorkspaceFile={file => void chatStore.openArtifact({ name: file.name, download: file.download_url })}
                 onLookupOperation={(name, opId) => void chatStore.lookupOperationInDrawer(name, opId)}
                 onInspectOutput={(title, content) => chatStore.openTextInDrawer(title, content)}
-                onFillDraft={text => chatStore.setDraftText(text)}
+                onFillDraft={appendDraft}
                 getApprovalBinding={chatStore.getApprovalBinding}
               />
               {turn.role === 'assistant' && !turn.isStreaming && snap.surfaces.filter(surface =>
-                surface.view.turn_id && turn.key === `${snap.currentSessionId}:turn:${surface.view.turn_id}`).map(surface => (
-                <section key={surface.id} className={appCss.turnSurface} aria-label={surface.view.title || '回复互动卡片'}>
+                surface.view.turn_id && turn.turnId === surface.view.turn_id).map(surface => (
+                <section key={surface.id + ':' + surface.revision} className={appCss.turnSurface} aria-label={surface.view.title || '回复互动卡片'}>
                   {surface.view.surface !== 'strip' && surface.view.title && <strong>{surface.view.title}</strong>}
-                  <PresentationView view={surface.view} onEffect={handleSurfaceEffect}
+                  <PresentationView view={surface.view} onEffect={effect => handleSurfaceEffect(effect, surface)}
                     openDiff={(title, text) => chatStore.openTextInDrawer(title, text, '', '变更预览')}
                     canOpenArtifact={ref => Boolean(turn.artifacts?.some(artifact => artifact.ref === ref && artifact.download))}
                     openDiffArtifact={(title, _text, ref) => {
@@ -597,7 +684,7 @@ function ChatApp() {
                 key={`${surface.id}:${surface.revision}`}
                 item={surface}
                 onDelete={(id, rev) => chatStore.deleteSurface(id, rev)}
-                onEffect={handleSurfaceEffect}
+                onEffect={effect => handleSurfaceEffect(effect, surface)}
               />
             ))}
           </section>

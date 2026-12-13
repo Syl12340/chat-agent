@@ -3,10 +3,10 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
+
 	"encoding/json"
 	"errors"
-	"fmt"
+
 	"io"
 	"time"
 
@@ -40,8 +40,7 @@ func (s *Server) presentationTool(scope localTaskScope) probe.Tool {
 			}
 			view.Protocol, view.Version = presentation.Protocol, presentation.CompositionVersion
 			view.TurnID = scope.RequestID
-			digest := sha256.Sum256([]byte(scope.RequestID))
-			view.ID = fmt.Sprintf("%s-%x", view.Surface, digest[:16])
+			view.ID = turnCardID(view.Surface, scope.RequestID)
 			view.OperationID, view.MinApp, view.Revision = "", "", 0
 			s.mu.Lock()
 			item, err := s.surfaceStore().put(scope.SessionID, scope.RoleID, view, 0)

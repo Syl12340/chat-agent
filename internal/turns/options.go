@@ -36,9 +36,9 @@ func validOptions(model, thinking string, images []media.Image) bool {
 }
 func validOrigin(origin TurnOrigin) bool {
 	if origin.Kind == "" {
-		return origin.Platform == "" && origin.AccountID == "" && origin.ConversationKind == "" && origin.ConversationID == "" && origin.SenderID == ""
+		return origin.BindingVersion == 0 && origin.Platform == "" && origin.AccountID == "" && origin.ConversationKind == "" && origin.ConversationID == "" && origin.SenderID == ""
 	}
-	if origin.Kind != "channel" || origin.Platform == "" || origin.AccountID == "" || origin.ConversationID == "" || origin.SenderID == "" {
+	if origin.BindingVersion < 0 || origin.BindingVersion != 0 && origin.ConversationKind != "private" || origin.Kind != "channel" || origin.Platform == "" || origin.AccountID == "" || origin.ConversationID == "" || origin.SenderID == "" {
 		return false
 	}
 	if origin.ConversationKind != "private" && origin.ConversationKind != "group" {

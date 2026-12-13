@@ -36,8 +36,9 @@ const (
 )
 
 var (
-	ErrRejected     = errors.New("qq official action rejected")
-	ErrInvalidEvent = errors.New("invalid qq official event")
+	ErrRejected        = errors.New("qq official action rejected")
+	ErrInvalidEvent    = errors.New("invalid qq official event")
+	errGatewayRejected = errors.New("qq official gateway setup rejected")
 )
 
 type Config struct {
@@ -124,6 +125,9 @@ func (c *Client) accessToken(ctx context.Context) (string, error) {
 		return "", err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", qqStatusError("token", resp.StatusCode)
+	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if err != nil {
 		return "", err
@@ -133,8 +137,8 @@ func (c *Client) accessToken(ctx context.Context) (string, error) {
 		ExpiresIn   json.RawMessage `json:"expires_in"`
 		Code        int             `json:"code"`
 	}
-	if json.Unmarshal(raw, &result) != nil || resp.StatusCode != http.StatusOK || result.Code != 0 || result.AccessToken == "" {
-		return "", fmt.Errorf("%w: token HTTP %d code %d", ErrRejected, resp.StatusCode, result.Code)
+	if json.Unmarshal(raw, &result) != nil || result.AccessToken == "" || result.Code != 0 {
+		return "", fmt.Errorf("invalid QQ access token response (code %d)", result.Code)
 	}
 	expires, err := rawInt(result.ExpiresIn)
 	if err != nil || expires < 60 || expires > 24*60*60 {
@@ -144,6 +148,13 @@ func (c *Client) accessToken(ctx context.Context) (string, error) {
 	c.token = tokenState{value: result.AccessToken, expires: c.now().Add(time.Duration(expires) * time.Second)}
 	c.mu.Unlock()
 	return result.AccessToken, nil
+}
+
+func qqStatusError(operation string, status int) error {
+	if status >= 400 && status < 500 && status != http.StatusTooManyRequests && status != http.StatusRequestTimeout {
+		return fmt.Errorf("%w: %s HTTP %d", ErrRejected, operation, status)
+	}
+	return fmt.Errorf("QQ %s HTTP %d", operation, status)
 }
 
 func rawInt(raw json.RawMessage) (int64, error) {
@@ -187,12 +198,12 @@ func (c *Client) apiRequest(ctx context.Context, method, path string, body any, 
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return qqStatusError("API", resp.StatusCode)
+	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 128<<10))
 	if err != nil {
 		return err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("%w: HTTP %d", ErrRejected, resp.StatusCode)
 	}
 	// QQ occasionally reports an application-level rejection with HTTP 200.
 	// Treat it as a settled rejection so the outbox will not retry a message
@@ -266,12 +277,16 @@ func (c *Client) Run(ctx context.Context, receive func(context.Context, channel.
 	}
 	delay := time.Second
 	for ctx.Err() == nil {
+		started := time.Now()
 		err := c.runOnce(ctx, receive)
 		if ctx.Err() != nil {
 			return context.Cause(ctx)
 		}
-		if errors.Is(err, ErrRejected) {
+		if errors.Is(err, errGatewayRejected) {
 			return err
+		}
+		if time.Since(started) >= time.Minute {
+			delay = time.Second
 		}
 		timer := time.NewTimer(delay)
 		select {
@@ -280,9 +295,7 @@ func (c *Client) Run(ctx context.Context, receive func(context.Context, channel.
 			return context.Cause(ctx)
 		case <-timer.C:
 		}
-		if delay < 30*time.Second {
-			delay *= 2
-		}
+		delay = min(2*delay, 30*time.Second)
 	}
 	return context.Cause(ctx)
 }
@@ -290,10 +303,16 @@ func (c *Client) Run(ctx context.Context, receive func(context.Context, channel.
 func (c *Client) runOnce(ctx context.Context, receive func(context.Context, channel.Envelope) error) error {
 	token, err := c.accessToken(ctx)
 	if err != nil {
+		if errors.Is(err, ErrRejected) {
+			return errors.Join(errGatewayRejected, err)
+		}
 		return err
 	}
 	gateway, err := c.gateway(ctx)
 	if err != nil {
+		if errors.Is(err, ErrRejected) {
+			return errors.Join(errGatewayRejected, err)
+		}
 		return err
 	}
 	conn, _, err := websocket.Dial(ctx, gateway, &websocket.DialOptions{HTTPClient: c.http, CompressionMode: websocket.CompressionDisabled})
@@ -526,7 +545,10 @@ func (c *Client) Send(ctx context.Context, delivery channel.Delivery) (channel.D
 	} else if delivery.ConversationKind != "private" {
 		return channel.DeliveryReceipt{}, ErrInvalidEvent
 	}
-	body := map[string]any{"msg_type": 0, "content": delivery.Text, "msg_seq": 1}
+	if delivery.Sequence < 0 || delivery.Sequence > 3 || delivery.Sequence > 1 && (delivery.Proactive || delivery.ReplyTo == "") {
+		return channel.DeliveryReceipt{}, ErrInvalidEvent
+	}
+	body := map[string]any{"msg_type": 0, "content": delivery.Text, "msg_seq": max(1, delivery.Sequence)}
 	if delivery.ReplyTo != "" && !delivery.Proactive {
 		body["msg_id"] = delivery.ReplyTo
 	}

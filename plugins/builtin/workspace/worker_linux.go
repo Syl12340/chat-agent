@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -95,6 +96,14 @@ func RunShellWorker() error {
 	default:
 		return errors.New("unsupported configured shell worker backend")
 	}
+	info.Arch = runtime.GOARCH
+	info.MaxSeconds = int(workerMaxJobTime / time.Second)
+	info.JobCapacity = shellQueueLimit
+	info.LogBytes = shellLogLimit
+	info.ReadSlots = 1
+	if p.isolated != nil {
+		info.ReadSlots = 2
+	}
 	info.TaskMemoryBytes = 384 << 20
 	info.TaskPIDs = 96
 	if n, err := strconv.ParseUint(os.Getenv("CHAT_SHELL_TASK_MEMORY_BYTES"), 10, 32); err == nil {
@@ -126,7 +135,7 @@ func RunShellWorker() error {
 		}
 		_ = json.NewEncoder(w).Encode(items)
 	})
-	mux.HandleFunc("POST /v1/operations/stop", func(w http.ResponseWriter, r *http.Request) {
+	sessionControl := func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
 			Session string `json:"session"`
 		}
@@ -135,12 +144,26 @@ func RunShellWorker() error {
 			http.Error(w, "invalid operation scope", http.StatusBadRequest)
 			return
 		}
+		if r.URL.Path == "/v1/operations/reset" {
+			err := p.ResetSessionShell(r.Context(), input.Session)
+			switch {
+			case errors.Is(err, ErrShellBusy):
+				http.Error(w, "shell busy", http.StatusConflict)
+			case err != nil:
+				http.Error(w, "worker reset failed", http.StatusServiceUnavailable)
+			default:
+				_, _ = w.Write([]byte(`{"reset":true}`))
+			}
+			return
+		}
 		if err := p.jobs.stopSession(r.Context(), input.Session); err != nil {
 			http.Error(w, "operations still stopping", http.StatusConflict)
 			return
 		}
 		_, _ = w.Write([]byte("{}"))
-	})
+	}
+	mux.HandleFunc("POST /v1/operations/stop", sessionControl)
+	mux.HandleFunc("POST /v1/operations/reset", sessionControl)
 	mux.HandleFunc("GET /v1/info", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-CA-Workspace") != p.workerScope() {
 			http.Error(w, "worker workspace config differs from Core", http.StatusForbidden)

@@ -162,6 +162,7 @@ func oneBotConfigFromEnv() (api.OneBotConfig, error) {
 	config := api.OneBotConfig{
 		Enabled:       enabled,
 		AccountID:     strings.TrimSpace(os.Getenv("ONEBOT_ACCOUNT_ID")),
+		ReactionEmoji: strings.TrimSpace(os.Getenv("ONEBOT_REACTION_EMOJI")),
 		OwnerID:       strings.TrimSpace(os.Getenv("ONEBOT_OWNER_QQ_ID")),
 		IngressSecret: os.Getenv("ONEBOT_INGRESS_SECRET"),
 		ActionBaseURL: strings.TrimSpace(os.Getenv("ONEBOT_ACTION_BASE_URL")),

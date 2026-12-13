@@ -1,12 +1,52 @@
 package qqofficial
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"chat-agent/internal/channel"
 )
+
+type mockTransport func(*http.Request) (*http.Response, error)
+
+func (fn mockTransport) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
+
+func TestGatewayRetriesTemporaryHTTPFailures(t *testing.T) {
+	client := testClient(t, false, false)
+	tokenCalls, gatewayCalls := 0, 0
+	client.http = &http.Client{Transport: mockTransport(func(req *http.Request) (*http.Response, error) {
+		status, body := http.StatusForbidden, "{}"
+		switch req.URL.String() {
+		case tokenURL:
+			tokenCalls++
+			if tokenCalls == 1 {
+				status = http.StatusServiceUnavailable
+			} else {
+				status, body = http.StatusOK, `{"access_token":"fixture","expires_in":600}`
+			}
+		case apiBase + "/gateway":
+			gatewayCalls++
+			if gatewayCalls == 1 {
+				status = http.StatusTooManyRequests
+			}
+		default:
+			t.Fatalf("unexpected QQ request %s", req.URL)
+		}
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	err := client.Run(ctx, func(context.Context, channel.Envelope) error { return nil })
+	if !errors.Is(err, ErrRejected) || tokenCalls != 2 || gatewayCalls != 2 {
+		t.Fatalf("token calls=%d gateway calls=%d error=%v", tokenCalls, gatewayCalls, err)
+	}
+}
 
 func testClient(t *testing.T, groups, groupAll bool) *Client {
 	t.Helper()

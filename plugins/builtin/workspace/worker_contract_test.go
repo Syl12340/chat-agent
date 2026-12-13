@@ -30,7 +30,7 @@ func TestWorkerOwnsConversationShellState(t *testing.T) {
 			if err := json.NewDecoder(req.Body).Decode(&call); err != nil || call.Session != "conversation" || call.Args.Cwd != "" {
 				t.Errorf("worker must resolve its own saved directory: %+v, %v", call, err)
 			}
-			payload = []byte(`{"status":"succeeded","cwd":"nested"}`)
+			payload = []byte(`{"status":"succeeded","operation_id":"operation","cwd":"nested"}`)
 		default:
 			t.Errorf("unexpected worker request: %s", req.URL.Path)
 		}
@@ -41,7 +41,7 @@ func TestWorkerOwnsConversationShellState(t *testing.T) {
 	if description.ExecutorState != "worker_ready" || description.Workdir != "nested" || description.Programs["bash"] == "" {
 		t.Fatalf("lost worker facts: %+v", description)
 	}
-	if result, err := p.shell(ctx, json.RawMessage(`{"workspace":"server","command":"pwd"}`)); err != nil || result.Output != `{"status":"succeeded","cwd":"nested"}` {
+	if result, err := p.shell(ctx, json.RawMessage(`{"workspace":"server","command":"pwd"}`)); err != nil || result.Output != `{"status":"succeeded","operation_id":"operation","cwd":"nested"}` {
 		t.Fatalf("shell did not use the worker: %+v, %v", result, err)
 	}
 }

@@ -3,6 +3,7 @@ package probe
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,21 @@ import (
 const AgentID = "chat"
 
 type Config struct {
+	// ContinuousRun applies Timeout to each model step instead of the whole task.
+	ContinuousRun bool
+	// ParkReceipt lends the model slot to another session while the host
+	// observes a known, read-only receipt. It returns with the slot reacquired.
+	ParkReceipt func(context.Context, Checkpoint, func(context.Context) error) error
+	// PreserveHistory prevents pre-turn compaction while a graded answer
+	// references a previously verified assistant message.
+	PreserveHistory bool
+	PinnedMessages  map[string]bool
+	// ReplyOnly preserves the transcript without replaying operations during regeneration.
+	ReplyOnly bool
+	// CheckRun revalidates revocable channel bindings at dispatch boundaries.
+	CheckRun func() error
+	// RequeueSupplement returns an unconsumed correction to its durable queue.
+	RequeueSupplement      func(requestID string) error
 	BaseURL, APIKey, Model string
 	// UtilityModel handles background work that never faces the user: history
 	// summaries. Empty means Model. Compaction is the one place a cheaper model
@@ -259,8 +275,9 @@ type Agent struct {
 	// running. They live here rather than on the session because the turn holds
 	// the session lock for its entire duration - appending to the transcript
 	// mid-turn deadlocks the writer against itself.
-	supplementMu sync.Mutex
-	supplements  []pendingSupplement
+	supplementMu      sync.Mutex
+	supplementsClosed bool
+	supplements       []pendingSupplement
 	// usedMu guards usedTools, which the step's availability conditions read while
 	// the same turn may still be recording a tool it just ran.
 	usedMu         sync.Mutex
@@ -310,7 +327,7 @@ func (a *Agent) AddSupplement(requestID, text string) bool {
 	}
 	a.supplementMu.Lock()
 	defer a.supplementMu.Unlock()
-	if len(a.supplements) >= 4 {
+	if a.supplementsClosed || len(a.supplements) >= 4 {
 		return false
 	}
 	a.supplements = append(a.supplements, pendingSupplement{requestID: requestID, content: text})
@@ -339,6 +356,13 @@ func (a *Agent) takeSupplements(last Message) []pendingSupplement {
 // the model still sees the words as the user's own.
 const supplementOrigin = "supplement"
 
+// SupplementMessageID joins the durable request to its transcript entry
+// without treating two identical corrections as retries.
+func SupplementMessageID(sessionID, requestID string) string {
+	digest := sha256.Sum256([]byte("ca/supplement/v1\x00" + sessionID + "\x00" + requestID))
+	return fmt.Sprintf("msg_%x", digest[:16])
+}
+
 // applySupplements writes corrections into the transcript. The caller holds the
 // session lock for the whole turn, which is exactly why this must happen here: the
 // request handler cannot append, and a correction that exists only inside one model
@@ -346,9 +370,17 @@ const supplementOrigin = "supplement"
 func (a *Agent) applySupplements(items []pendingSupplement) error {
 	messages := make([]Message, 0, len(items))
 	for _, item := range items {
-		messages = append(messages, Message{Role: "user", Content: item.content, Origin: supplementOrigin})
+		messages = append(messages, Message{ID: SupplementMessageID(a.config.SessionID, item.requestID), Role: "user", Content: item.content, Origin: supplementOrigin})
 	}
-	return a.session.append(messages...)
+	if err := a.session.append(messages...); err != nil {
+		if a.config.RequeueSupplement != nil {
+			for _, item := range items {
+				err = errors.Join(err, a.config.RequeueSupplement(item.requestID))
+			}
+		}
+		return err
+	}
+	return nil
 }
 
 // FlushSupplements writes a correction still waiting into the transcript when the
@@ -360,11 +392,19 @@ func (a *Agent) applySupplements(items []pendingSupplement) error {
 // while the turn list shows they did.
 func (a *Agent) FlushSupplements() error {
 	a.supplementMu.Lock()
+	a.supplementsClosed = true
 	items := a.supplements
 	a.supplements = nil
 	a.supplementMu.Unlock()
 	if len(items) == 0 {
 		return nil
+	}
+	if a.config.RequeueSupplement != nil {
+		var result error
+		for _, item := range items {
+			result = errors.Join(result, a.config.RequeueSupplement(item.requestID))
+		}
+		return result
 	}
 	// A user message may not follow a tool call that has no results yet: it would
 	// separate the call from its results and every later request would be malformed.
@@ -470,6 +510,9 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 		return errors.New("session is busy")
 	}
 	defer a.session.mu.Unlock()
+	a.supplementMu.Lock()
+	a.supplementsClosed = false
+	a.supplementMu.Unlock()
 	// A correction the turn never reached is written here, while this call still owns
 	// the session. The worker used to flush it after RunMessages returned, which is
 	// after the unlock above: appending there ran outside the writer's mutual
@@ -485,7 +528,12 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 	if timeout > a.config.Timeout {
 		timeout = a.config.Timeout
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	var cancel context.CancelFunc
+	if a.config.ContinuousRun {
+		ctx, cancel = context.WithCancel(ctx)
+	} else {
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+	}
 	defer cancel()
 	send := func(e Event) {
 		if emit != nil {
@@ -541,19 +589,15 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 	for _, input := range inputs {
 		externalInput = externalInput || len(input.Images) > 0
 	}
-	if err := a.session.append(inputs...); err != nil {
-		return err
-	}
-	toolCtx := context.WithValue(WithToolInputs(ctx, inputs), toolOutputSinkKey{}, send)
-	if a.config.ContextBytes > 0 {
+	if a.config.ContextBytes > 0 && !a.config.PreserveHistory {
 		// Size the same message projection a provider receives. Display-only
 		// final reasoning remains in the journal but must not force an early
 		// summary when it is not sent back to the model.
-		data, _ := json.Marshal(modelVisibleMessages(a.session.ContextMessagesFrom(a.config.HistoryFloor)))
+		data, _ := json.Marshal(modelVisibleMessages(append(a.session.ContextMessagesFrom(a.config.HistoryFloor), inputs...)))
 		if len(data) > a.config.ContextBytes {
 			state(Checkpoint{State: CheckpointCompact})
 			send(Event{Type: EventCompactionStart})
-			changed, err := a.compactLocked(ctx)
+			changed, err := a.compactLocked(ctx, inputs)
 			if err != nil {
 				return err
 			}
@@ -564,12 +608,21 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 			send(Event{Type: EventCompactionDone, Text: text})
 		}
 	}
+	if a.config.CheckRun != nil {
+		if err := a.config.CheckRun(); err != nil {
+			return err
+		}
+	}
+	if err := a.session.append(inputs...); err != nil {
+		return err
+	}
+	toolCtx := context.WithValue(WithToolInputs(ctx, inputs), toolOutputSinkKey{}, send)
 	calls := 0
 	var lastBatch [32]byte
 	lastResults := []ToolResult{}
 	lastFailures := map[string]bool{}
 	var repetition repetitionHistory
-	forceFinal := false
+	forceFinal := a.config.ReplyOnly
 	for turn := 0; ; turn++ {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -586,8 +639,19 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 		if err != nil {
 			return err
 		}
+		if a.config.CheckRun != nil {
+			if err := a.config.CheckRun(); err != nil {
+				return err
+			}
+		}
 		state(Checkpoint{State: CheckpointPlanning, Step: turn})
-		response, err := a.stream(ctx, turn, assembly, send)
+		stepCtx := ctx
+		cancelStep := func() {}
+		if a.config.ContinuousRun {
+			stepCtx, cancelStep = context.WithTimeout(ctx, timeout)
+		}
+		response, err := a.stream(stepCtx, turn, assembly, send)
+		cancelStep()
 		if err != nil {
 			// Keep what was already delivered. A stopped answer is still an answer the
 			// person read, and the transcript is the only place it stays visible.
@@ -643,7 +707,7 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 					result = normalizeToolResult(toolFailure("TOOL_SKIPPED", "not dispatched because the loop guard stopped this batch"))
 				}
 				result.CallID = call.ID
-			} else if externalInput && !admissibleWithExternalContent(call.Function.Name) {
+			} else if externalInput && (!admissibleWithExternalContent(call.Function.Name) || call.Function.Name == "study_surface_save" && !assembly.Tools.byName[call.Function.Name].definition.ApprovalRequired) {
 				result = normalizeToolResult(toolFailure("EXTERNAL_CONTENT", "protected action unavailable after receiving external material"))
 			} else if _, admitted := assembly.Tools.byName[call.Function.Name]; !admitted {
 				result = normalizeToolResult(toolFailure("UNKNOWN_TOOL", "tool is not explicitly allowed for this step"))
@@ -679,6 +743,25 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 					}
 				}
 				callCtx := context.WithValue(toolCtx, externalContentKey{}, externalInput)
+				if onlyPolls && repeated && len(lastResults) == 1 && pollPending(lastResults[0]) {
+					if a.config.ContinuousRun && a.config.ParkReceipt != nil {
+						point := Checkpoint{State: CheckpointWaiting, Step: turn, CallID: call.ID, WaitingTool: call.Function.Name}
+						_, point.PendingOperationID, _ = strings.Cut(pollKeys[i], "\x00")
+						var cursor struct {
+							Out    int `json:"stdout_offset"`
+							Err    int `json:"stderr_offset"`
+							Offset int `json:"offset"`
+						}
+						_ = json.Unmarshal([]byte(call.Function.Arguments), &cursor)
+						point.StdoutOffset, point.StderrOffset = max(cursor.Offset, cursor.Out), max(cursor.Offset, cursor.Err)
+						callCtx = context.WithValue(callCtx, monitorKey{}, receiptMonitor{point: point, park: a.config.ParkReceipt, mark: state, check: a.config.CheckRun})
+					}
+					callCtx = context.WithValue(callCtx, receiptWaitKey{}, receiptWait{lastResults[0].Output, func() bool {
+						a.supplementMu.Lock()
+						defer a.supplementMu.Unlock()
+						return len(a.supplements) != 0
+					}})
+				}
 				callCtx = context.WithValue(callCtx, admittedForInvestigation{}, assembly.Tools)
 				callCtx = context.WithValue(callCtx, checkpointSinkKey{}, func(point Checkpoint) {
 					point.Step = turn

@@ -89,7 +89,9 @@ func (s *Store) archiveSettled(st *state, archived map[string]record) error {
 		// retain request identity, settlement and measured usage.
 		item.Content, item.Text, item.ReasoningContent, item.Error = "", "", "", ""
 		item.Tools, item.Images = nil, nil
-		item.StartIndex, item.EndIndex = 0, 0
+		if item.ChannelReplyDigest == "" {
+			item.StartIndex, item.EndIndex = 0, 0
+		}
 		item.Sequence = len(page.Items) + 1
 		page.Items = append(page.Items, item)
 	}

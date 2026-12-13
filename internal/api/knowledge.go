@@ -384,7 +384,14 @@ func (s *Server) agentForTurn(sess *probe.Session, inputs []string, sessionID st
 	if len(uiResponses) > 0 {
 		// Feedback must not summarize away its own source before validation.
 		// Ordinary chat and explicit compaction retain their existing policy.
-		c.ContextBytes = 0
+		c.PreserveHistory = true
+		c.PinnedMessages = map[string]bool{}
+		messages := sess.Messages()
+		for _, answer := range uiResponses {
+			if i := answer.Source.MessageIndex; i >= 0 && i < len(messages) {
+				c.PinnedMessages[messages[i].ID] = true
+			}
+		}
 		prepare := c.PrepareStep
 		c.PrepareStep = func(ctx context.Context, step probe.StepContext) (probe.StepState, error) {
 			for _, response := range uiResponses {
@@ -475,7 +482,7 @@ func (s *Server) compact(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	state := &runState{cancel: cancel, done: make(chan struct{})}
 	s.mu.Lock()
-	if s.closing || s.runs[id] != nil || len(s.runs) >= 4 {
+	if s.closing || s.runs[id] != nil || !s.canStartLocked() {
 		s.mu.Unlock()
 		fail(w, 409, "会话或服务正忙，请稍后重试")
 		return
@@ -488,7 +495,7 @@ func (s *Server) compact(w http.ResponseWriter, r *http.Request) {
 	}
 	s.runs[id] = state
 	s.mu.Unlock()
-	defer func() { s.mu.Lock(); delete(s.runs, id); close(state.done); s.mu.Unlock() }()
+	defer s.releaseRun(id, state)
 	changed, err := probe.Compact(ctx, agent)
 	if err != nil {
 		fail(w, 502, "上下文整理失败，原始历史未改变")

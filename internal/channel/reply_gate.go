@@ -35,6 +35,8 @@ type Attention struct {
 	Addressed bool
 	// InCooldown means the character answered in this chat moments ago.
 	InCooldown bool
+	// Recent contains bounded, untrusted context from the same group only.
+	Recent []string
 	// Text is the readable text of the message.
 	Text string
 }

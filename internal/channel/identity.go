@@ -36,6 +36,7 @@ type LinkCode struct {
 }
 
 type identityState struct {
+	Revoked    map[string]bool            `json:"revoked,omitempty"`
 	Version    int                        `json:"version"`
 	Identities map[string]ChannelIdentity `json:"identities"`
 	Codes      map[string]LinkCode        `json:"codes"`
@@ -91,6 +92,11 @@ func validIdentityState(state identityState) bool {
 	if state.Version != identityStoreVersion || state.Identities == nil || state.Codes == nil || len(state.Identities) > 256 || len(state.Codes) > 64 {
 		return false
 	}
+	for id, revoked := range state.Revoked {
+		if _, active := state.Identities[id]; active || !revoked || len(id) != 64 {
+			return false
+		}
+	}
 	for id, value := range state.Identities {
 		want, err := identityID(value.Platform, value.AccountID, value.RemoteUserID)
 		if err != nil || id != want || value.ID != id || !storage.ValidID(value.PrincipalID) || value.VerifiedAt.IsZero() {
@@ -112,6 +118,9 @@ func (s *IdentityStore) saveLocked() error {
 	raw, err := json.Marshal(s.state)
 	if err != nil {
 		return err
+	}
+	if len(raw) > 1<<20 {
+		return ErrLimit
 	}
 	return storage.Replace(filepath.Join(s.dir, "identities.json"), raw)
 }
@@ -155,6 +164,9 @@ func (s *IdentityStore) Bind(principalID, platform, accountID, remoteUserID stri
 			return ChannelIdentity{}, ErrConflict
 		}
 		return existing, nil
+	}
+	if s.state.Revoked[id] {
+		return ChannelIdentity{}, nil
 	}
 	if len(s.state.Identities) >= 256 {
 		return ChannelIdentity{}, ErrLimit
@@ -247,9 +259,17 @@ func (s *IdentityStore) Consume(plain, platform, accountID, remoteUserID string)
 	}
 	value := ChannelIdentity{ID: id, PrincipalID: code.PrincipalID, Platform: strings.TrimSpace(platform), AccountID: strings.TrimSpace(accountID), RemoteUserID: strings.TrimSpace(remoteUserID), VerifiedAt: now}
 	previous, existed := s.state.Identities[id]
+	if !existed && len(s.state.Identities) >= 256 {
+		return ChannelIdentity{}, ErrLimit
+	}
+	revoked := s.state.Revoked[id]
+	delete(s.state.Revoked, id)
 	s.state.Identities[id] = value
 	delete(s.state.Codes, hash)
 	if err := s.saveLocked(); err != nil {
+		if revoked {
+			s.state.Revoked[id] = true
+		}
 		if existed {
 			s.state.Identities[id] = previous
 		} else {
@@ -285,7 +305,14 @@ func (s *IdentityStore) Revoke(id string) (ChannelIdentity, error) {
 		return ChannelIdentity{}, ErrNotFound
 	}
 	delete(s.state.Identities, id)
+	if value.Platform == "onebot-v11" {
+		if s.state.Revoked == nil {
+			s.state.Revoked = map[string]bool{}
+		}
+		s.state.Revoked[id] = true
+	}
 	if err := s.saveLocked(); err != nil {
+		delete(s.state.Revoked, id)
 		s.state.Identities[id] = value
 		return ChannelIdentity{}, err
 	}

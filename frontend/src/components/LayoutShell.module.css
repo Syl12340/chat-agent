@@ -222,6 +222,15 @@
   background: var(--surface-canvas);
 }
 
+.working {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-primary);
+  margin-right: 8px;
+  vertical-align: 2px;
+}
 .topbar {
   flex: none;
   display: flex;
@@ -529,6 +538,11 @@
     background: var(--scrim-backdrop);
     z-index: 19;
   }
+  .topbar { gap: 4px; padding-inline: 6px; min-height: calc(54px + var(--ca-safe-top)); }
+  .topbarLeft, .topbarRight { gap: 0; }
+  .topbar .iconBtn, .topbarRight > button { width: 44px; height: 44px; flex-shrink: 0; }
+  .topbar .iconBtn svg { width: 21px; height: 21px; }
+  .topbarRight .demoPill { display: none; }
   .mobileMenuBtn {
     display: inline-flex;
   }

@@ -253,6 +253,9 @@ func (i *ociInstance) Inspect(ctx context.Context) error {
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	out, err := ociCommand(probeCtx, i.graphRoot, "inspect", "--type=container", "--format={{.State.Running}}", i.name).Output()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if err != nil || strings.TrimSpace(string(out)) != "true" {
 		return errors.Join(ErrDisconnected, err)
 	}
@@ -277,10 +280,18 @@ func (i *ociInstance) Shell(ctx context.Context, script string, stdout, stderr i
 	}()
 	output := &outputLimit{remaining: 1 << 20}
 	execToken := fmt.Sprintf("%d-%d", time.Now().UnixNano(), execTokenSeq.Add(1))
-	cmd := ociCommand(ctx, i.graphRoot, "exec", "--interactive", "--env=CA_EXEC_TOKEN="+execToken, "--workdir=/workspace", i.name, "/usr/local/bin/ca-guestd", "shell")
+	marker := "CA_SHELL_STATUS:" + execToken + ":"
+	// The wrapper stays in the guest and reports the child status separately
+	// from the OCI invocation. Legacy images already provide /bin/bash.
+	const wrapper = `IFS= read -r -d '' script
+/bin/bash --noprofile --norc -c "$script" </dev/null
+printf '\n%s%d\n' "$1" "$?" >&2`
+	status := &guestShellStatus{marker: "\n" + marker, output: output.writer(stderr)}
+	cmd := ociCommand(ctx, i.graphRoot, "exec", "--interactive", "--env=CA_EXEC_TOKEN="+execToken, "--workdir=/workspace", i.name, "/bin/bash", "--noprofile", "--norc", "-c", wrapper, "ca-shell", marker)
 	cmd.Stdin = strings.NewReader(script)
-	cmd.Stdout, cmd.Stderr = output.writer(stdout), output.writer(stderr)
+	cmd.Stdout, cmd.Stderr = output.writer(stdout), status
 	err := cmd.Run()
+	code, finishErr := status.finish(err == nil)
 	result := Result{Truncated: output.remaining == 0}
 	if ctx.Err() != nil {
 		reapCtx, cancelReap := context.WithTimeout(context.Background(), 5*time.Second)
@@ -294,12 +305,46 @@ func (i *ociInstance) Shell(ctx context.Context, script string, stdout, stderr i
 		defer cancel()
 		return result, errors.Join(ctx.Err(), ErrDisconnected, reapErr, inspectErr, i.Close(cleanup))
 	}
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() > 0 && (exit.ExitCode() < 125 || exit.ExitCode() > 127) {
-		result.ExitCode = exit.ExitCode()
-		return result, nil
+	result.ExitCode = code
+	return result, errors.Join(err, finishErr)
+}
+
+// Hold at most one trailer's worth of stderr, independent of the user output
+// budget. Only a successful wrapper may supply the shell's exit status.
+type guestShellStatus struct {
+	marker string
+	output io.Writer
+	tail   []byte
+}
+
+func (s *guestShellStatus) Write(p []byte) (int, error) {
+	s.tail = append(s.tail, p...)
+	if n := len(s.tail) - len(s.marker) - 4; n > 0 {
+		if _, err := s.output.Write(s.tail[:n]); err != nil {
+			return 0, err
+		}
+		s.tail = append(s.tail[:0], s.tail[n:]...)
 	}
-	return result, err
+	return len(p), nil
+}
+
+func (s *guestShellStatus) finish(exited bool) (int, error) {
+	tail := s.tail
+	code := 0
+	if exited {
+		at := bytes.LastIndex(tail, []byte(s.marker))
+		if at < 0 || !bytes.HasSuffix(tail, []byte("\n")) {
+			_, err := s.output.Write(tail)
+			return 0, errors.Join(ErrDisconnected, err)
+		}
+		parsed, err := strconv.ParseUint(string(tail[at+len(s.marker):len(tail)-1]), 10, 8)
+		if err != nil {
+			return 0, errors.Join(ErrDisconnected, err)
+		}
+		code, tail = int(parsed), tail[:at]
+	}
+	_, err := s.output.Write(tail)
+	return code, err
 }
 
 func (i *ociInstance) Close(ctx context.Context) error {

@@ -20,8 +20,55 @@ from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 from astrbot.api import AstrBotConfig, logger
+from astrbot.api import message_components as components
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.star import Context, Star
+
+
+def _message_segments(chain):
+    segments = []
+    attachments = 0
+    has_quote = False
+    text_budget = 48_000
+    for part in chain:
+        if len(segments) >= 24:
+            break
+        if isinstance(part, components.Plain):
+            text = part.text.encode()[:text_budget].decode(errors="ignore")
+            text_budget -= len(text.encode())
+            for start in range(0, len(text), 2000):
+                segment = text[start:start + 2000]
+                if segment.strip() and len(segments) < 24:
+                    segments.append({"type": "text", "text": segment})
+        elif isinstance(part, components.Face):
+            segments.append({"type": "emoji", "text": f"[QQ 表情 {part.id}]"})
+        elif isinstance(part, components.Reply) and not has_quote:
+            message_id = str(part.id).strip()
+            if message_id and len(message_id.encode()) <= 512:
+                segments.append({"type": "quote", "message_id": message_id})
+                has_quote = True
+        elif isinstance(part, components.Poke):
+            segments.append({"type": "poke"})
+        elif isinstance(part, (components.Image, components.Record, components.File)):
+            kind, label = "image", "图片"
+            if isinstance(part, components.Record):
+                kind, label = "voice", "语音"
+            elif isinstance(part, components.File):
+                kind, label = "file", "文件"
+            # File.file may download synchronously. Only forward an existing
+            # public HTTPS reference for CA's usual attachment fetch path.
+            references = (part.url,) if kind == "file" else (part.url, part.file)
+            url = next((ref for ref in references if isinstance(ref, str)
+                        and ref.startswith("https://") and len(ref.encode()) <= 4096), None)
+            if url and attachments < 8:
+                attachment = {"url": url}
+                if kind == "file" and part.name:
+                    attachment["filename"] = str(part.name)[:200]
+                segments.append({"type": kind, "attachment": attachment})
+                attachments += 1
+            else:
+                segments.append({"type": "text", "text": f"[{label}无法通过此渠道读取]"})
+    return segments
 
 
 class Main(Star):
@@ -30,6 +77,7 @@ class Main(Star):
         self.context = context
         self.config = config
         self._closing = False
+        self._inflight = {}
         self._poll_task = None
         if self.config.get("enabled", False):
             self._poll_task = asyncio.create_task(self._poll_deliveries())
@@ -81,18 +129,23 @@ class Main(Star):
         if kind == "group" and not self.config.get("allow_groups", False):
             return
         text = str(event.get_message_str() or "").strip()
-        if not text:
+        message = event.message_obj
+        chain = getattr(message, "message", None) or []
+        rich = any(isinstance(part, (components.Image, components.Record, components.File,
+                                     components.Face, components.Reply, components.Poke)) for part in chain)
+        segments = _message_segments(chain) if rich or not text else []
+        if not text and not segments:
             return
 
         # Claim response ownership before the network call. If the response is
         # lost after CA accepted the event, falling through to AstrBot's LLM
         # would create two independent assistants in one conversation.
         event.stop_event()
-        message = event.message_obj
         timestamp = int(getattr(message, "timestamp", 0) or time.time())
         message_id = str(getattr(message, "message_id", "") or "").strip()
         if not message_id:
-            stable = "\0".join((event.unified_msg_origin, event.get_sender_id(), str(timestamp), text))
+            body_identity = json.dumps(segments, ensure_ascii=False, sort_keys=True) if segments else text
+            stable = "\0".join((event.unified_msg_origin, event.get_sender_id(), str(timestamp), body_identity))
             message_id = "fallback-" + hashlib.sha256(stable.encode()).hexdigest()
         payload = {
             "version": 1,
@@ -106,7 +159,12 @@ class Main(Star):
             "text": text,
             "occurred_at": datetime.fromtimestamp(timestamp, timezone.utc).isoformat().replace("+00:00", "Z"),
         }
+        if segments:
+            payload.update(version=2, text="", segments=segments)
         try:
+            active = self._inflight.get(payload["conversation_id"])
+            if active is not None:
+                active.set()
             status, response = await asyncio.to_thread(self._request, "POST", "/hooks/astrbot/v1/events", payload)
             reply = response.get("reply") if isinstance(response, dict) else None
             if reply:
@@ -140,24 +198,51 @@ class Main(Star):
         target = str(delivery.get("target", ""))
         messages = delivery.get("messages", [])
         state = "sent"
+        sent = 0
+        interrupted = asyncio.Event()
+        self._inflight[target] = interrupted
         try:
             if not delivery_id or not target or not isinstance(messages, list) or not messages:
                 raise ValueError("invalid delivery")
             for text in messages:
                 if not isinstance(text, str) or not text.strip():
                     raise ValueError("invalid delivery message")
+                if sent:
+                    try:
+                        await asyncio.wait_for(interrupted.wait(), timeout=min(1.8, 0.45 + 0.025 * len(text)))
+                        state = "unknown"
+                        break
+                    except asyncio.TimeoutError:
+                        pass
                 accepted = await self.context.send_message(target, MessageChain().message(text))
                 if accepted is False:
-                    state = "failed"
+                    state = "unknown" if sent else "failed"
                     break
+                sent += 1
         except Exception as error:
             logger.error(f"chat-agent gateway delivery uncertain: {type(error).__name__}")
             state = "unknown"
-        if delivery_id:
+        finally:
+            self._inflight.pop(target, None)
+        if not delivery_id:
+            return
+        path = f"/hooks/astrbot/v1/deliveries/{quote(delivery_id, safe='')}/ack"
+        receipt = {"delivery_id": delivery_id, "state": state}
+        if delivery.get("progress_receipts") and isinstance(messages, list) and messages:
+            receipt.update(confirmed_bubbles=sent, planned_bubbles=len(messages))
+        for delay in (0, 1, 3):
+            if delay:
+                await asyncio.sleep(delay)
             try:
-                await asyncio.to_thread(self._request, "POST", f"/hooks/astrbot/v1/deliveries/{quote(delivery_id)}/ack", {"delivery_id": delivery_id, "state": state})
+                status, _ = await asyncio.to_thread(self._request, "POST", path, receipt)
+                if 200 <= status < 300:
+                    return
+                if status < 500 and status not in (408, 429):
+                    logger.warning(f"chat-agent gateway rejected ack: HTTP {status}")
+                    return
             except Exception as error:
                 logger.error(f"chat-agent gateway ack failed: {type(error).__name__}")
+        logger.warning("chat-agent gateway ack was not confirmed")
 
     async def terminate(self):
         self._closing = True

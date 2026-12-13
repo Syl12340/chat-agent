@@ -17,6 +17,7 @@ type Capabilities struct {
 }
 
 type Delivery struct {
+	Sequence         int
 	ID               string
 	AccountID        string
 	ConversationKind string

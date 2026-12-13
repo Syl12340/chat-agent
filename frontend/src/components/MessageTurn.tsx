@@ -1,3 +1,4 @@
+import { AdaptiveMenu } from './AdaptiveMenu.tsx'
 import { ConfirmActionItem } from './ConfirmActionItem.tsx'
 import { useEffect, useState } from 'react'
 import clsx from 'clsx'
@@ -33,17 +34,22 @@ export interface MessageTurnModel {
   modelLabel?: string
   stats?: TurnStats
   canRegenerate?: boolean
-  canDeleteTurn?: boolean
+  continues?: boolean
+  turnId?: string
+  sourceMessageId?: string
+  bubbles?: boolean
   deleteTurnId?: string
   onCare?: () => void
   onSources?: () => void
 }
 
 export interface MessageTurnProps {
+  stepsOpen?: boolean
+  onStepsOpen?: (open: boolean) => void
   turn: MessageTurnModel
   loadImageUrl: (imageId: string) => Promise<string>
   onPreviewImage: (url: string) => void
-  onCopy: (text: string) => void
+  onCopy: (text: string) => Promise<boolean> | void
   onRegenerate?: (text: string) => void
   onDeleteTurn?: () => void
   onOpenArtifact: (artifact: ArtifactItem) => void
@@ -181,6 +187,8 @@ function renderUserText(text: string) {
  */
 export function MessageTurn({
   turn,
+  stepsOpen = false,
+  onStepsOpen,
   loadImageUrl,
   onPreviewImage,
   onCopy,
@@ -214,13 +222,9 @@ export function MessageTurn({
             ))}
           </div>
         )}
-        {(turn.isSupplement || turn.statusText || turn.canDeleteTurn) && (
+        {turn.statusText && (
           <div className={css.userMeta}>
-            {turn.isSupplement && <span className={css.supplementTag}>已补充提示</span>}
-            {turn.statusText && <span>{turn.statusText}</span>}
-            {turn.canDeleteTurn && onDeleteTurn && (
-              <ConfirmActionItem className={clsx(css.actionBtn)} onConfirm={onDeleteTurn}>删除这轮记录</ConfirmActionItem>
-            )}
+            <span>{turn.statusText}</span>
           </div>
         )}
       </article>
@@ -228,6 +232,8 @@ export function MessageTurn({
   }
 
   const usageSummary = formatStatsSummary(turn.stats)
+  const short = turn.bubbles && turn.text.length < 360 && !/[`$|#*_<>]|^\s*(?:[-+>]|\d+\.)\s/m.test(turn.text)
+    ? turn.text.trim().split(/\n\s*\n/).filter(Boolean) : []
   const hasSteps = Boolean(turn.steps && turn.steps.length > 0)
 
   return (
@@ -246,6 +252,8 @@ export function MessageTurn({
         {hasSteps && (
           <ThoughtActionPill
             steps={turn.steps!}
+            defaultExpanded={stepsOpen}
+            {...(onStepsOpen ? { onToggleExpanded: onStepsOpen } : {})}
             isStreaming={Boolean(turn.isStreaming)}
             {...(turn.elapsedMs !== undefined ? { elapsedMs: turn.elapsedMs } : {})}
             {...(onOpenUrl ? { onOpenUrl } : {})}
@@ -257,7 +265,9 @@ export function MessageTurn({
           />
         )}
 
-        {turn.text && (
+        {short.length >= 2 && short.length <= 4 && short.every(t => t.length <= 140) ? (
+          <div className={css.bubbles}>{short.map((text, i) => <div key={i}>{text}</div>)}</div>
+        ) : turn.text && (
           <MarkdownView
             content={turn.text}
             onCopy={onCopy}
@@ -308,28 +318,32 @@ export function MessageTurn({
         )}
       </div>
 
-      {!turn.isStreaming && (
+      {!turn.isStreaming && !turn.continues && (
         <div className={clsx(css.actions, showUsage && css.actionsVisible)}>
           <button
             type="button"
             className={css.actionBtn}
             disabled={!turn.text}
-            onClick={() => {
-              onCopy(turn.text)
+            aria-label={copied ? '已复制' : '复制'}
+            title="复制回答"
+            onClick={async () => {
+              if (await onCopy(turn.text) === false) return
               setCopied(true)
               setTimeout(() => setCopied(false), 1500)
             }}
           >
-            {copied ? '已复制' : '复制'}
+            <svg viewBox="0 0 24 24" aria-hidden="true">{copied ? <path d="m5 12 4 4L19 6" /> : <><rect x="8" y="8" width="12" height="13" rx="3" /><path d="M15 5a2 2 0 0 0-2-2H6a3 3 0 0 0-3 3v8a2 2 0 0 0 2 2" /></>}</svg>
           </button>
 
           {turn.canRegenerate && onRegenerate && (
             <button
               type="button"
               className={css.actionBtn}
+              aria-label="重新生成"
+              title="重新生成，仅回答，不重复执行工具"
               onClick={() => onRegenerate(turn.text)}
             >
-              重新生成
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11a8 8 0 1 1 1 5M4 4v7h7" /></svg>
             </button>
           )}
 
@@ -337,10 +351,12 @@ export function MessageTurn({
             <button
               type="button"
               className={css.actionBtn}
+              title={usageSummary || '查看用量'}
+              aria-label="查看用量"
               aria-expanded={showUsage}
               onClick={() => setShowUsage(prev => !prev)}
             >
-              {usageSummary ? `用量 · ${usageSummary}` : '查看用量'}
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19v-5M12 19V5M19 19V9" /></svg>
             </button>
           )}
 
@@ -350,6 +366,11 @@ export function MessageTurn({
             </button>
           )}
 
+          {turn.deleteTurnId && onDeleteTurn && (
+            <AdaptiveMenu label="回答操作" trigger={<svg viewBox="0 0 24 24" aria-hidden="true"><path strokeWidth="3.5" d="M5 12h.01M12 12h.01M19 12h.01" /></svg>}>
+              <ConfirmActionItem onConfirm={onDeleteTurn}>删除这轮记录</ConfirmActionItem>
+            </AdaptiveMenu>
+          )}
           {turn.onCare && (
             <button type="button" className={css.actionBtn} onClick={turn.onCare}>
               为什么发来
@@ -360,7 +381,7 @@ export function MessageTurn({
 
       {showUsage && (turn.modelLabel || turn.stats) && (
         <div className={css.usagePopover}>
-          {[turn.modelLabel, formatStatsDetail(turn.stats)].filter(Boolean).join('\n')}
+          {[turn.modelLabel, usageSummary, formatStatsDetail(turn.stats)].filter(Boolean).join('\n')}
         </div>
       )}
     </article>

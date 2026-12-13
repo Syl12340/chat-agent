@@ -38,12 +38,16 @@ func (e *ToolExecutor) execute(ctx context.Context, set *ToolSet, call ToolCall,
 	operationID := ""
 	dispatched := false
 	phase := "admission"
+	var decision *DecisionRecord
 	defer func() {
 		if value := recover(); value != nil {
 			logToolPanic(call.Function.Name, operationID, step, phase, value)
 			result = toolFailure("TOOL_INTERNAL", "tool execution failed; inspect saved state before retrying")
 		}
 		result = normalizeToolResult(result)
+		if dispatched {
+			attachDecision(&result, decision)
+		}
 		result.CallID = call.ID
 		result.DurationMS = time.Since(started).Milliseconds()
 		if dispatched && recorder != nil {
@@ -148,18 +152,27 @@ func (e *ToolExecutor) execute(ctx context.Context, set *ToolSet, call ToolCall,
 	dispatched = true
 	phase = "execution"
 	execCtx := ToolContext(ctx, set.step.SessionID, set.step.RoleID, call.ID, operationID)
+	if monitor, ok := ctx.Value(monitorKey{}).(receiptMonitor); ok {
+		monitor.parent = execCtx
+		monitor.limit = tool.definition.Timeout
+		monitor.authorized = func(c context.Context) error { return e.checkGuards(c, tool.definition, invocation) }
+		execCtx = context.WithValue(execCtx, monitorKey{}, monitor)
+	}
 	cancel := func() {}
 	if tool.definition.Timeout > 0 {
 		execCtx, cancel = context.WithTimeout(execCtx, tool.definition.Timeout)
 	}
 	defer cancel()
-	stopWatch := context.AfterFunc(execCtx, func() {
+	watchCtx := execCtx
+	if monitor, ok := execCtx.Value(monitorKey{}).(receiptMonitor); ok {
+		watchCtx = monitor.parent
+	}
+	stopWatch := context.AfterFunc(watchCtx, func() {
 		log.Printf("tool execution context ended tool=%q operation=%q step=%d elapsed_ms=%d reason=%v",
-			boundToolText(call.Function.Name, 128), operationID, step, time.Since(started).Milliseconds(), execCtx.Err())
+			boundToolText(call.Function.Name, 128), operationID, step, time.Since(started).Milliseconds(), watchCtx.Err())
 	})
 	defer stopWatch()
 	result, err = tool.definition.Execute(execCtx, canonical)
-	attachDecision(&result, decision)
 	if err != nil {
 		code := "TOOL_FAILED"
 		if errors.Is(err, context.DeadlineExceeded) {

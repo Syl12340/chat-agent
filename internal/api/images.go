@@ -138,15 +138,3 @@ func visibleMessages(messages []probe.Message) []probe.Message {
 	}
 	return messages
 }
-
-func sameImages(a, b []media.Image) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i].ID != b[i].ID || a[i].MIMEType != b[i].MIMEType || a[i].Size != b[i].Size || a[i].Width != b[i].Width || a[i].Height != b[i].Height {
-			return false
-		}
-	}
-	return true
-}

@@ -1,35 +1,142 @@
 import { useEffect, useState } from 'react'
 import { chatStore } from '../store/chatStore.ts'
 import css from './Modals.module.css'
+import jobCSS from './WorkspaceJobs.module.css'
 
 interface Job {
   id: string
-  kind: 'workspace_shell' | 'web_script'
+  kind: 'workspace_shell' | 'web_script' | 'local_job'
+  updated?: string
   status: string
 }
 
 interface Detail {
   status: string
+  device_id?: string
+  output?: string
+  error?: string
+  exit_code?: number
+  network?: string
   stdout?: string
   stderr?: string
+  stdout_tail?: string
+  stderr_tail?: string
+  stdout_bytes?: number
+  stderr_bytes?: number
+  next_stdout_offset?: number
+  next_stderr_offset?: number
+  more?: boolean
+  capture_truncated?: boolean
   detail?: string
 }
 
 const labels: Record<string, string> = {
+  queued: '排队中', completed: '已完成', unavailable: '暂不可用',
   running: '运行中', cancel_requested: '正在取消', canceled: '已取消',
   succeeded: '已完成', failed: '失败', timed_out: '已超时',
   outcome_unknown: '结果未知', SANDBOX_UNAVAILABLE: '执行环境不可用',
 }
 
-export function WorkspaceJobs({ session }: { session: string }) {
+const networkNames: Record<string, string> = {
+  none: '无网络', isolated_loopback: '仅内部回环', approved_package_https_proxy: '依赖站点代理',
+  public_web_broker: '公开网页代理', approved_https_download: '已授权下载',
+}
+
+type Cursor = { out: number; err: number }
+const start: Cursor = { out: 0, err: 0 }
+
+export function WorkspaceJobDetail({ session, kind, id, onChange }: {
+  session: string; kind: Job['kind']; id: string; onChange?: () => void
+}) {
+  const url = `/api/sessions/${encodeURIComponent(session)}/operations/${kind}/${encodeURIComponent(id)}`
+  const [pages, setPages] = useState<Cursor[]>([start])
+  const cursor = pages[pages.length - 1] || start
+  const selectedURL = pages.length === 1 ? url : `${url}?stdout_offset=${cursor.out}&stderr_offset=${cursor.err}`
+  const [detail, setDetail] = useState<Detail | null>(null)
+  const [refresh, setRefresh] = useState(0)
+  const [canceling, setCanceling] = useState(false)
+  const [notice, setNotice] = useState('')
+  const [copied, setCopied] = useState(false)
+
+  useEffect(() => {
+    if (canceling) return
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout>
+    const poll = async () => {
+      try {
+        const next = await chatStore.client.json<Detail>(selectedURL, { signal: controller.signal })
+        if (controller.signal.aborted) return
+        setDetail(next)
+        if (['running', 'queued', 'cancel_requested'].includes(next.status)) timer = setTimeout(poll, 2000)
+      } catch {
+        if (!controller.signal.aborted) setDetail({ status: 'unavailable', detail: '无法读取此作业的回执' })
+      }
+    }
+    void poll()
+    return () => { controller.abort(); clearTimeout(timer) }
+  }, [selectedURL, refresh, canceling])
+
+  async function cancel() {
+    if (canceling) return
+    setCanceling(true)
+    setNotice('')
+    try {
+      const next = await chatStore.client.json<Detail>(`${url}/cancel`, { method: 'POST' })
+      if (next.status === 'outcome_unknown') setNotice('取消尚未确认，请核对原作业。')
+      setDetail(previous => previous ? { ...previous, status: next.status } : next)
+      onChange?.()
+    } catch {
+      setNotice('取消请求未确认，请刷新查询原作业。')
+    } finally {
+      setCanceling(false)
+    }
+  }
+
+  function browse(next: Cursor[]) {
+    setCopied(false)
+    setPages(next)
+    setDetail(null)
+  }
+
+  if (!detail) return <p role="status">正在读取作业…</p>
+  const next = { out: detail.next_stdout_offset ?? 0, err: detail.next_stderr_offset ?? 0 }
+  const hasNext = kind === 'workspace_shell' && detail.more && (next.out > cursor.out || next.err > cursor.err)
+  const output = [detail.output, detail.stdout, detail.stderr].filter(Boolean).join('\n')
+  const tail = detail.capture_truncated && [detail.stdout_tail, detail.stderr_tail].filter(Boolean).join('\n')
+  return <section className={jobCSS.detail} aria-label="作业详情">
+    <div className={css.row}>
+      <strong role="status">{labels[detail.status] || detail.status}</strong>
+      <button type="button" className={css.btn} disabled={canceling} onClick={() => { setNotice(''); setRefresh(i => i + 1) }}>刷新</button>
+      {['running', 'queued'].includes(detail.status) && <button type="button" className={css.btn} disabled={canceling}
+        onClick={() => void cancel()}>{canceling ? '正在取消…' : '取消此作业'}</button>}
+    </div>
+    <div className={jobCSS.meta}>{[detail.device_id, `作业 ${id}`,
+      detail.exit_code !== undefined ? '退出码 ' + detail.exit_code : '', detail.network ? networkNames[detail.network] || detail.network : '',
+    ].filter(Boolean).join(' · ')}</div>
+    {(notice || detail.detail || detail.error) && <div role="status">{notice || detail.detail || detail.error}</div>}
+    {detail.status === 'outcome_unknown' && <div>尚未收到最终回执，请核对原作业后再决定是否重试。</div>}
+    {kind === 'workspace_shell' && detail.stdout_bytes !== undefined && <div className={jobCSS.meta}>
+      标准输出 {detail.stdout_bytes.toLocaleString()} B · 错误输出 {(detail.stderr_bytes || 0).toLocaleString()} B
+    </div>}
+    {detail.capture_truncated && <div className={jobCSS.meta}>{tail ? '超出保留上限，部分内容已省略。' : '部分输出已过期或超出保留上限。'}</div>}
+    {output && <pre key={selectedURL}>{output}</pre>}
+    {(hasNext || pages.length > 1 || output) && <div className={css.row}>
+      {pages.length > 1 && <button className={css.btn} type="button" disabled={canceling} onClick={() => browse(pages.slice(0, -1))}>上一页</button>}
+      {(hasNext || pages.length > 1) && <span>第 {pages.length} 页</span>}
+      {hasNext && <button className={css.btn} type="button" disabled={canceling} onClick={() => browse([...pages, next])}>下一页</button>}
+      {output && navigator.clipboard && <button type="button" className={css.btn}
+        onClick={() => void navigator.clipboard.writeText(output).then(() => setCopied(true), () => setNotice('请长按选中输出后复制'))}>{copied ? '已复制' : '复制本页'}</button>}
+    </div>}
+    {tail && <details><summary>查看输出末尾</summary><pre>{tail}</pre></details>}
+  </section>
+}
+
+export function WorkspaceJobs({ session, desktop }: { session: string; desktop: boolean }) {
   const url = `/api/sessions/${encodeURIComponent(session)}/operations`
   const [jobs, setJobs] = useState<Job[] | null>(null)
   const [selected, setSelected] = useState<Job | null>(null)
-  const [detail, setDetail] = useState<Detail | null>(null)
   const [message, setMessage] = useState('')
-  const [canceling, setCanceling] = useState(false)
   const [refresh, setRefresh] = useState(0)
-  const selectedURL = selected ? `${url}/${selected.kind}/${encodeURIComponent(selected.id)}` : ''
 
   useEffect(() => {
     const controller = new AbortController()
@@ -50,53 +157,15 @@ export function WorkspaceJobs({ session }: { session: string }) {
     return () => { controller.abort(); clearTimeout(timer) }
   }, [url, refresh])
 
-  useEffect(() => {
-    if (!selectedURL) return
-    const controller = new AbortController()
-    let timer: ReturnType<typeof setTimeout>
-    const poll = async () => {
-      try {
-        const next = await chatStore.client.json<Detail>(selectedURL, { signal: controller.signal })
-        if (controller.signal.aborted) return
-        setDetail(next)
-        if (next.status === 'running' || next.status === 'cancel_requested') timer = setTimeout(poll, 2000)
-      } catch {
-        if (!controller.signal.aborted) setDetail({ status: 'unavailable', detail: '无法读取此作业的回执' })
-      }
-    }
-    void poll()
-    return () => { controller.abort(); clearTimeout(timer) }
-  }, [selectedURL, refresh])
-
-  async function cancel() {
-    setCanceling(true)
-    try {
-      const next = await chatStore.client.json<Detail>(`${selectedURL}/cancel`, { method: 'POST' })
-      setDetail(next)
-      setRefresh(value => value + 1)
-    } catch {
-      setDetail({ status: 'unavailable', detail: '取消请求未确认，请刷新查询原作业' })
-    } finally {
-      setCanceling(false)
-    }
-  }
-
   return <>
     <h3>工作区作业</h3>
     {message && <p className={css.hint} role="status">{message}</p>}
     {jobs?.length === 0 && <p className={css.hint}>当前会话没有近期作业</p>}
-    {jobs?.map(job => <div key={`${job.kind}/${job.id}`} className={css.row}>
-      <button type="button" className={css.btn} disabled={canceling} onClick={() => {
-        setDetail(null)
-        setSelected(job)
-        setRefresh(value => value + 1)
-      }}>{job.kind === 'workspace_shell' ? '服务器命令' : '网页脚本'} · {job.id.slice(0, 8)}</button>
+    {jobs?.map(job => !job.id ? <p className={css.hint} key={job.kind}>工作区执行端暂时不可用</p> : <div key={`${job.kind}/${job.id}`} className={css.row}>
+      <button type="button" className={css.btn} aria-pressed={selected?.kind === job.kind && selected.id === job.id} onClick={() => setSelected(job)}>{job.kind === 'local_job' ? '本地设备' : job.kind === 'web_script' ? '网页脚本' : desktop ? '桌面命令' : '服务器命令'} · {job.id.slice(0, 8)}</button>
       <span>{labels[job.status] || job.status}</span>
     </div>)}
-    {selected && detail && <div>
-      <p role="status">{labels[detail.status] || detail.status} {detail.detail}</p>
-      {detail.status === 'running' && <button type="button" className={css.btn} disabled={canceling} onClick={() => void cancel()}>取消此作业</button>}
-      {(detail.stdout || detail.stderr) && <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '16rem', overflow: 'auto' }}>{[detail.stdout, detail.stderr].filter(Boolean).join('\n')}</pre>}
-    </div>}
+    {selected && <WorkspaceJobDetail key={`${session}/${selected.kind}/${selected.id}`} session={session}
+      id={selected.id} kind={selected.kind} onChange={() => setRefresh(i => i + 1)} />}
   </>
 }

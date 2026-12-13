@@ -19,6 +19,16 @@ func (p *Plugin) OperationStatus(ctx context.Context, session, kind, id string) 
 	return p.operationControl(ctx, session, kind, id, false)
 }
 
+// ShellOutputPage accepts independent byte cursors for the two streams.
+// Reads travel to the same execution owner as status and cannot mutate a job.
+func (p *Plugin) ShellOutputPage(ctx context.Context, session, id string, stdout, stderr int) (json.RawMessage, error) {
+	if min(stdout, stderr) < 0 || max(stdout, stderr) > shellLogLimit {
+		return nil, os.ErrInvalid
+	}
+	result, err := p.shellOperation(ctx, session, shellRequest{Workspace: "server", OperationID: id, Action: "status", StdoutOffset: &stdout, StderrOffset: &stderr})
+	return json.RawMessage(result.Output), err
+}
+
 func (p *Plugin) CancelOperation(ctx context.Context, session, kind, id string) (json.RawMessage, error) {
 	return p.operationControl(ctx, session, kind, id, true)
 }
@@ -63,8 +73,8 @@ type OperationSummary struct {
 }
 
 func (j *shellJobs) list(session string) ([]OperationSummary, error) {
-	j.mu.Lock()
-	defer j.mu.Unlock()
+	// Completed receipts use atomic replacement. Directory traversal and
+	// historical output reads must not delay cancellation or job completion.
 	items, err := os.ReadDir(j.dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
@@ -80,17 +90,25 @@ func (j *shellJobs) list(session string) ([]OperationSummary, error) {
 			continue
 		}
 		status := record.Result.Status
-		if status == "running" {
+		if status == "running" || status == "queued" {
+			j.mu.Lock()
 			if job := j.active[id]; job == nil {
+				// It may have settled between reading the file and taking the lock.
 				status = "outcome_unknown"
+				if latest, err := j.read(id); err == nil && latest.Session == session && latest.Result.Status != "running" {
+					status, record.Updated = latest.Result.Status, latest.Updated
+				}
 			} else if job.cancelRequested {
 				status = "cancel_requested"
 			}
+			j.mu.Unlock()
 		}
 		out = append(out, OperationSummary{id, "workspace_shell", status, record.Updated})
 	}
 	sort.Slice(out, func(i, k int) bool {
-		active := func(status string) bool { return status == "running" || status == "cancel_requested" }
+		active := func(status string) bool {
+			return status == "running" || status == "queued" || status == "cancel_requested"
+		}
 		if active(out[i].Status) != active(out[k].Status) {
 			return active(out[i].Status)
 		}
@@ -100,6 +118,9 @@ func (j *shellJobs) list(session string) ([]OperationSummary, error) {
 }
 
 func (p *Plugin) Operations(ctx context.Context, session string) ([]OperationSummary, error) {
+	if !storage.ValidID(session) {
+		return nil, os.ErrInvalid
+	}
 	items, err := p.jobs.list(session)
 	if err != nil {
 		return nil, err
@@ -107,9 +128,13 @@ func (p *Plugin) Operations(ctx context.Context, session string) ([]OperationSum
 	if p.worker != nil {
 		var external []OperationSummary
 		if err := p.worker.call(ctx, "/v1/operations?session="+session, nil, &external); err != nil {
-			return nil, err
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			items = append(items, OperationSummary{Kind: "workspace_shell", Status: "unavailable"})
+		} else {
+			items = append(items, external...)
 		}
-		items = append(items, external...)
 	}
 	for _, op := range p.webRuntime.SessionOperations(session) {
 		items = append(items, OperationSummary{op.ID, "web_script", op.Status, op.Updated})
@@ -119,16 +144,16 @@ func (p *Plugin) Operations(ctx context.Context, session string) ([]OperationSum
 
 func (j *shellJobs) stopSession(ctx context.Context, session string) error {
 	j.mu.Lock()
-	var done <-chan struct{}
+	var waiting []<-chan struct{}
 	for _, job := range j.active {
 		if job.session == session {
 			job.cancelRequested = true
 			job.cancel()
-			done = job.done
+			waiting = append(waiting, job.done)
 		}
 	}
 	j.mu.Unlock()
-	if done != nil {
+	for _, done := range waiting {
 		select {
 		case <-done:
 		case <-ctx.Done():

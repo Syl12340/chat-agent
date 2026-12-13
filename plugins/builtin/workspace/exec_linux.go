@@ -36,36 +36,6 @@ func openText(root *os.Root, path string) (*os.File, error) {
 	return root.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 }
 
-type cappedOutput struct {
-	limit    int
-	buf      []byte
-	tail     []byte
-	keepTail bool
-	total    int
-}
-
-func (b *cappedOutput) Write(p []byte) (int, error) {
-	b.total += len(p)
-	room := b.limit - len(b.buf)
-	if room > 0 {
-		b.buf = append(b.buf, p[:min(len(p), room)]...)
-	}
-	if b.keepTail {
-		const tailLimit = 12 << 10
-		if len(p) >= tailLimit {
-			b.tail = append(b.tail[:0], p[len(p)-tailLimit:]...)
-		} else {
-			if excess := len(b.tail) + len(p) - tailLimit; excess > 0 {
-				b.tail = append(b.tail[:0], b.tail[excess:]...)
-			}
-			b.tail = append(b.tail, p...)
-		}
-	}
-	return len(p), nil
-}
-
-func (b *cappedOutput) String() string { return string(b.buf) }
-
 func runAction(ctx context.Context, dir string, argv []string) (string, string) {
 	if !canExecute() {
 		return "", "SANDBOX_UNAVAILABLE"

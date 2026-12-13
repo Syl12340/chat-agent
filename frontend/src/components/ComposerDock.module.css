@@ -10,9 +10,13 @@
 .capsule {
   position: relative;
   display: grid;
-  gap: 6px;
-  padding: 10px 14px;
-  border-radius: var(--radius-composer);
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: "drafts drafts drafts" "left text right" "hint hint hint";
+  align-items: end;
+  gap: 0 6px;
+  min-width: 0;
+  padding: 5px 6px;
+  border-radius: 28px;
   border: 1px solid var(--border-subtle);
   background: var(--surface-card);
   box-shadow: var(--shadow-composer);
@@ -28,6 +32,8 @@
 }
 
 .drafts {
+  grid-area: drafts;
+  padding: 6px 8px;
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
@@ -69,16 +75,18 @@
 
 .textarea {
   width: 100%;
-  min-height: 26px;
-  max-height: 180px;
-  padding: 4px 2px;
+  grid-area: text;
+  min-width: 0;
+  min-height: 44px;
+  max-height: min(180px, 23dvh);
+  padding: 10px 0;
   border: 0;
   outline: none;
   resize: none;
   background: transparent;
   color: var(--ink-primary);
-  font-size: 15px;
-  line-height: 1.55;
+  font-size: 16px;
+  line-height: 24px;
   overflow-y: auto;
 }
 
@@ -86,15 +94,11 @@
   color: var(--ink-secondary);
 }
 
-.toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 36px;
-}
+.toolbar { display: contents; }
 
+.toolbarLeft > button { width: 44px; height: 44px; color: var(--ink-primary); }
 .toolbarLeft {
+  grid-area: left;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -103,6 +107,7 @@
 }
 
 .toolbarRight {
+  grid-area: right;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -111,8 +116,8 @@
 }
 
 .iconBtn {
-  width: 34px;
-  height: 34px;
+  width: 44px;
+  height: 44px;
   border: 0;
   border-radius: var(--radius-pill);
   background: transparent;
@@ -143,40 +148,10 @@
   stroke-linejoin: round;
 }
 
-.hostToggle {
-  height: 30px;
-  padding: 0 10px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-pill);
-  background: transparent;
-  color: var(--ink-secondary);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.hostToggleActive {
-  border-color: var(--accent-primary);
-  background: var(--accent-soft);
-  color: var(--accent-primary);
-  font-weight: 500;
-}
-
-.supplementTag {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 10px;
-  border-radius: var(--radius-pill);
-  background: var(--accent-soft);
-  color: var(--accent-primary);
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
 .stopBtn {
-  height: 34px;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
   padding: 0 12px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-pill);
@@ -195,14 +170,14 @@
 }
 
 .stopBtn svg {
-  width: 12px;
-  height: 12px;
+  width: 20px;
+  height: 20px;
   fill: currentColor;
 }
 
 .sendBtn {
-  width: 34px;
-  height: 34px;
+  width: 44px;
+  height: 44px;
   border: 0;
   border-radius: var(--radius-pill);
   background: var(--accent-primary);
@@ -221,8 +196,8 @@
 }
 
 .sendBtn svg {
-  width: 17px;
-  height: 17px;
+  width: 20px;
+  height: 20px;
   fill: none;
   stroke: currentColor;
   stroke-width: 2;
@@ -231,7 +206,7 @@
 }
 
 .supplementBtn {
-  height: 34px;
+  height: 44px;
   padding: 0 12px;
   border: 0;
   border-radius: var(--radius-pill);
@@ -297,11 +272,17 @@
 }
 
 .imageHint {
+  grid-area: hint;
+  padding: 0 12px 6px;
   margin: 0;
   font-size: 12px;
   color: var(--ink-secondary);
 }
 
+@media (max-height: 480px) {
+  .hintRow, .imageHint { display: none; }
+  .draftItem { width: 40px; height: 40px; }
+}
 @media (max-width: 760px) {
   .dockWrap {
     padding: 4px 10px max(10px, env(safe-area-inset-bottom));
@@ -309,9 +290,5 @@
   .hintRow {
     display: none;
   }
-  .iconBtn,
-  .sendBtn {
-    width: 40px;
-    height: 40px;
-  }
+
 }

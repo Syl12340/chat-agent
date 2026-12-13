@@ -7,6 +7,7 @@ import (
 
 	"chat-agent/internal/presentation"
 	"chat-agent/internal/probe"
+	"chat-agent/internal/storage"
 	"chat-agent/internal/turns"
 )
 
@@ -84,9 +85,15 @@ func finishToolView(tool *turns.ToolEvent, result *probe.ToolResult, elapsed tim
 	}
 	if tool.Name == "workspace_shell" || tool.Name == "web_exec" || tool.Name == "web_script" {
 		var outcome struct {
-			Status string `json:"status"`
+			Status      string `json:"status"`
+			OperationID string `json:"operation_id"`
 		}
 		if result.Error == "" && json.Unmarshal([]byte(result.Output), &outcome) == nil {
+			// Long output previews may be truncated in the middle of JSON.
+			// Retain the scoped handle separately for the operation viewer.
+			if storage.ValidID(outcome.OperationID) && (tool.Name == "workspace_shell" || tool.Name == "web_script") {
+				tool.OperationID = outcome.OperationID
+			}
 			switch outcome.Status {
 			case "running", "cancel_requested":
 				tool.Status = "background"

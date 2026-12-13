@@ -92,7 +92,7 @@ func (s *Server) beginProactive(parent context.Context, role, preferred string) 
 	stopParent := context.AfterFunc(parent, cancel)
 	state := &runState{cancel: cancel, done: make(chan struct{})}
 	s.mu.Lock()
-	if s.closing || s.runs[id] != nil || len(s.runs) >= 4 {
+	if s.closing || s.runs[id] != nil || !s.canStartLocked() {
 		s.mu.Unlock()
 		stopParent()
 		cancel()
@@ -115,15 +115,7 @@ func (s *Server) beginProactive(parent context.Context, role, preferred string) 
 		once.Do(func() {
 			stopParent()
 			cancel()
-			s.mu.Lock()
-			if s.runs[id] == state {
-				delete(s.runs, id)
-				close(state.done)
-				if pending, paused, err := s.turns.HasQueued(id); !s.closing && err == nil && pending && !paused {
-					s.startTurnWorkerLocked(id, sess)
-				}
-			}
-			s.mu.Unlock()
+			s.releaseRun(id, state)
 		})
 	}
 	return &proactiveTarget{id: id, session: sess, ctx: ctx, release: release}, nil

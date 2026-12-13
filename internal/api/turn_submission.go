@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
+	"chat-agent/internal/channel"
 	"chat-agent/internal/companion"
 	"chat-agent/internal/interactive"
 	"chat-agent/internal/media"
-	"chat-agent/internal/probe"
 	"chat-agent/internal/turns"
 )
 
@@ -31,7 +31,8 @@ type TurnSubmission struct {
 	// the weather", and guessing wrong either loses a request or applies one the
 	// user meant separately.
 	Supplement bool
-	DeferStart bool
+	inbox      *channel.Store
+	regenerate *regeneration
 }
 
 type TurnSubmissionError struct {
@@ -91,7 +92,7 @@ func (s *Server) SubmitTurn(ctx context.Context, input TurnSubmission) (turns.Tu
 	if input.Mode == "" {
 		input.Mode = "auto"
 	}
-	if !validID(input.SessionID) || !validID(input.RequestID) || strings.HasPrefix(input.RequestID, recoveryRequestPrefix) || (strings.TrimSpace(input.Content) == "" && len(input.Images) == 0) || len(input.Content) > 64<<10 || !companion.ValidMode(input.Mode) || len(input.Images) > 3 {
+	if strings.HasPrefix(input.RequestID, regeneratePrefix) != (input.regenerate != nil) || !validID(input.SessionID) || !validID(input.RequestID) || strings.HasPrefix(input.RequestID, recoveryRequestPrefix) || (strings.TrimSpace(input.Content) == "" && len(input.Images) == 0) || len(input.Content) > 64<<10 || !companion.ValidMode(input.Mode) || len(input.Images) > 3 {
 		return turns.Turn{}, false, submissionError(http.StatusBadRequest, "消息标识、内容或交流方式无效", nil)
 	}
 	sess, err := s.session(input.SessionID)
@@ -102,7 +103,7 @@ func (s *Server) SubmitTurn(ctx context.Context, input TurnSubmission) (turns.Tu
 		return turns.Turn{}, false, submissionError(http.StatusServiceUnavailable, "会话不可用，请检查数据目录或锁文件", err)
 	}
 	response, reserved, err := interactive.ParseResponse(input.Content)
-	if err != nil || (reserved && len(input.Images) > 0) {
+	if err != nil || (reserved && (len(input.Images) > 0 || input.regenerate != nil)) {
 		return turns.Turn{}, false, submissionError(http.StatusBadRequest, "互动答案格式无效，不能附带图片", err)
 	}
 	// A correction is folded into a turn that is already running, and that path
@@ -150,27 +151,67 @@ func (s *Server) SubmitTurn(ctx context.Context, input TurnSubmission) (turns.Tu
 			disposition = "next_turn"
 		}
 	}
-	_, paused, err := s.turns.HasQueued(input.SessionID)
+	queued, paused, err := s.turns.HasQueued(input.SessionID)
 	if err != nil {
 		return turns.Turn{}, false, err
 	}
-	// Existing IDs remain queryable even when all model slots are in use.
-	if s.runs[input.SessionID] == nil && len(s.runs) >= 4 && !paused {
-		existing, _, listErr := s.turns.List(input.SessionID)
-		if listErr != nil {
-			return turns.Turn{}, false, listErr
+	if src := input.regenerate; src != nil {
+		// Recheck after media resolution under the same lock as admission.
+		messages := sess.Messages()
+		if src.start < 0 || src.end > len(messages) || src.start >= src.end || messages[src.start].ID != src.anchor {
+			return turns.Turn{}, false, submissionError(http.StatusConflict, errStaleQuestion.Error(), nil)
 		}
-		for _, turn := range existing {
-			if turn.ID == input.RequestID && turn.Content == input.Content && turn.Mode == input.Mode && turn.Model == input.Model && turn.Thinking == input.Thinking && turn.Origin == input.Origin && sameImages(turn.Images, input.Images) {
-				turn.QueueDisposition = "duplicate"
-				return turn, true, nil
+		if active != nil || queued || paused || s.publicChannelSession(input.SessionID) {
+			existing, e := s.turns.FindSubmission(input.SessionID, input.RequestID, input.Content, input.Mode, input.Model, input.Thinking, input.Images, input.Origin)
+			if e == nil {
+				return existing, true, nil
 			}
+			return turns.Turn{}, false, submissionError(http.StatusConflict, "当前任务尚未结束或会话不可重答", nil)
+		}
+	}
+	// Existing IDs remain queryable even when all model slots are in use.
+	if input.inbox == nil && s.runs[input.SessionID] == nil && !s.canStartLocked() && !paused {
+		existing, err := s.turns.FindSubmission(input.SessionID, input.RequestID, input.Content, input.Mode, input.Model, input.Thinking, input.Images, input.Origin)
+		if err == nil {
+			existing.QueueDisposition = "duplicate"
+			if existing.Status == "supplement" {
+				existing.QueueDisposition = "current_task"
+			}
+			return existing, true, nil
+		}
+		if !errors.Is(err, turns.ErrNotFound) {
+			return turns.Turn{}, false, err
 		}
 		return turns.Turn{}, false, submissionError(http.StatusTooManyRequests, "同时生成的会话过多，请稍后发送", nil)
 	}
 	turn, duplicate, err := s.turns.EnqueueWithOrigin(input.SessionID, input.RequestID, input.Content, input.Mode, input.Model, input.Thinking, input.Images, input.Origin)
 	if err != nil {
 		return turns.Turn{}, false, err
+	}
+	// Under the same admission lock as Begin: a running worker must not
+	// consume a new channel request before its reply route is durable.
+	if input.inbox != nil {
+		if duplicate {
+			if in, ok := input.inbox.InboxForRequest(input.SessionID, input.RequestID); ok && in.State != "accepted" {
+				turn.QueueDisposition = "duplicate"
+				return turn, true, nil
+			}
+		}
+		if err := input.inbox.SetInboxState(input.RequestID, "queued", input.SessionID); err != nil {
+			if !duplicate {
+				_ = s.turns.Withdraw(input.SessionID, input.RequestID)
+			}
+			return turns.Turn{}, false, err
+		}
+		if !paused && active == nil && !s.canStartLocked() {
+			if err := s.turns.WaitForCapacity(input.SessionID); err != nil {
+				_ = s.turns.Pause(input.SessionID, true)
+				return turns.Turn{}, false, err
+			}
+			s.waitForSlotLocked(input.SessionID)
+			turn.QueueDisposition = "waiting_capacity"
+			return turn, duplicate, nil
+		}
 	}
 	// A supplement is an explicit request to join the running turn. It is only
 	// honored when there is a live agent to receive it; otherwise the message stays
@@ -208,37 +249,8 @@ func (s *Server) SubmitTurn(ctx context.Context, input TurnSubmission) (turns.Tu
 		default:
 		}
 	}
-	if !duplicate && !paused && !input.DeferStart {
+	if !duplicate && !paused {
 		s.startTurnWorkerLocked(input.SessionID, sess)
 	}
 	return turn, duplicate, nil
-}
-
-// startSubmittedTurn starts a queue that was durably submitted with
-// DeferStart. It is used after a channel Inbox has reached queued state.
-func (s *Server) startSubmittedTurn(sessionID string, sess *probe.Session) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closing {
-		return errors.New("server closing")
-	}
-	if s.sessions[sessionID] != sess {
-		return errors.New("session changed before its submitted turn started")
-	}
-	if s.runs[sessionID] != nil {
-		return nil
-	}
-	pending, paused, err := s.turns.HasQueued(sessionID)
-	if err != nil {
-		return err
-	}
-	if !pending || paused {
-		return errors.New("submitted queue is not runnable")
-	}
-	if len(s.runs) >= 4 {
-		_ = s.turns.Pause(sessionID, true)
-		return errors.New("model worker limit reached")
-	}
-	s.startTurnWorkerLocked(sessionID, sess)
-	return nil
 }

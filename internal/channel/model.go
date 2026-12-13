@@ -72,45 +72,53 @@ type ConversationKey struct {
 }
 
 type Mapping struct {
-	Key       ConversationKey `json:"key"`
-	SessionID string          `json:"session_id"`
-	State     string          `json:"state"`
-	UpdatedAt time.Time       `json:"updated_at"`
+	RecipientID    string          `json:"recipient_id,omitempty"`
+	BindingVersion int64           `json:"binding_version,omitempty"`
+	Key            ConversationKey `json:"key"`
+	SessionID      string          `json:"session_id"`
+	State          string          `json:"state"`
+	UpdatedAt      time.Time       `json:"updated_at"`
 }
 
 type InboxRecord struct {
-	Version       int       `json:"version"`
-	EventID       string    `json:"event_id"`
-	RequestID     string    `json:"request_id"`
-	SessionID     string    `json:"session_id,omitempty"`
-	Platform      string    `json:"platform,omitempty"`
-	AccountID     string    `json:"account_id,omitempty"`
-	Conversation  string    `json:"conversation_kind,omitempty"`
-	TargetID      string    `json:"target_id,omitempty"`
-	ExternalID    string    `json:"external_message_id,omitempty"`
-	PayloadSHA256 string    `json:"payload_sha256"`
-	State         string    `json:"state"`
-	ReceivedAt    time.Time `json:"received_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
-	Envelope      *Envelope `json:"envelope,omitempty"`
+	RecipientID    string    `json:"recipient_id,omitempty"`
+	BindingVersion int64     `json:"binding_version,omitempty"`
+	Version        int       `json:"version"`
+	EventID        string    `json:"event_id"`
+	RequestID      string    `json:"request_id"`
+	SessionID      string    `json:"session_id,omitempty"`
+	Platform       string    `json:"platform,omitempty"`
+	AccountID      string    `json:"account_id,omitempty"`
+	Conversation   string    `json:"conversation_kind,omitempty"`
+	TargetID       string    `json:"target_id,omitempty"`
+	ExternalID     string    `json:"external_message_id,omitempty"`
+	PayloadSHA256  string    `json:"payload_sha256"`
+	State          string    `json:"state"`
+	ReceivedAt     time.Time `json:"received_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+	Envelope       *Envelope `json:"envelope,omitempty"`
 }
 
 type OutboxRecord struct {
-	Version       int       `json:"version"`
-	DeliveryID    string    `json:"delivery_id"`
-	SessionID     string    `json:"session_id"`
-	RequestID     string    `json:"request_id"`
-	Platform      string    `json:"platform,omitempty"`
-	AccountID     string    `json:"account_id,omitempty"`
-	Conversation  string    `json:"conversation_kind,omitempty"`
-	TargetID      string    `json:"target_id"`
-	ReplyTo       string    `json:"reply_to,omitempty"`
-	Proactive     bool      `json:"proactive,omitempty"`
-	ContentSHA256 string    `json:"content_sha256"`
-	Text          string    `json:"text,omitempty"`
-	State         string    `json:"state"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	Confirmed      int       `json:"confirmed_bubbles,omitempty"`
+	Planned        int       `json:"planned_bubbles,omitempty"`
+	RecipientID    string    `json:"recipient_id,omitempty"`
+	BindingVersion int64     `json:"binding_version,omitempty"`
+	Version        int       `json:"version"`
+	DeliveryID     string    `json:"delivery_id"`
+	SessionID      string    `json:"session_id"`
+	RequestID      string    `json:"request_id"`
+	Platform       string    `json:"platform,omitempty"`
+	AccountID      string    `json:"account_id,omitempty"`
+	Conversation   string    `json:"conversation_kind,omitempty"`
+	TargetID       string    `json:"target_id"`
+	ReplyTo        string    `json:"reply_to,omitempty"`
+	Proactive      bool      `json:"proactive,omitempty"`
+	ContentSHA256  string    `json:"content_sha256"`
+	Text           string    `json:"text,omitempty"`
+	State          string    `json:"state"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 func MappingID(key ConversationKey) (string, error) {

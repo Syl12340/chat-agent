@@ -28,6 +28,14 @@ $settings = @{
     ORG_GRADLE_PROJECT_chatVersionCode = [string]$VersionCode
     ORG_GRADLE_PROJECT_chatVersionName = $VersionName
 }
+# Android Studio installs the SDK here even when the shell has no SDK variables.
+# Use the build process only and leave project or user overrides untouched.
+$localSdk = Join-Path $env:LOCALAPPDATA 'Android\Sdk'
+if (!$env:ANDROID_HOME -and !$env:ANDROID_SDK_ROOT -and
+    !(Test-Path -LiteralPath (Join-Path $repository 'android\local.properties')) -and
+    (Test-Path -LiteralPath (Join-Path $localSdk 'platforms') -PathType Container)) {
+    $settings['ANDROID_HOME'] = $localSdk
+}
 $previous = @{}
 foreach ($key in $settings.Keys) { $previous[$key] = [Environment]::GetEnvironmentVariable($key, 'Process') }
 try {

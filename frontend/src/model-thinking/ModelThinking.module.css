@@ -9,13 +9,13 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  height: 34px;
+  height: 42px;
   padding: 0 10px;
   border: 1px solid transparent;
   border-radius: var(--radius-pill);
   background: transparent;
   color: var(--ink-secondary, var(--on-surface-variant));
-  font-size: 13px;
+  font-size: 14px;
   line-height: 20px;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;

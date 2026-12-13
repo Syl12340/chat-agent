@@ -708,7 +708,7 @@ func (s *Server) localAgentTools(scope localTaskScope) []probe.Tool {
 		Execute: func(ctx context.Context, raw json.RawMessage) (probe.ToolResult, error) {
 			return s.runLocalJobStart(ctx, raw, scope)
 		}}
-	jobStatus := probe.Tool{Name: "local_job_status", Kind: "read", Order: 785, Timeout: 3 * time.Second,
+	jobStatus := probe.Tool{Name: "local_job_status", Kind: "read", Order: 785, Timeout: 25 * time.Second,
 		PollIDField: "operation_id",
 		Description: "Query a previously started local job by operation_id. Only jobs from the current conversation and role are visible.",
 		Usage:       "query before retrying an uncertain or long-running local job; queued and running are not success.",
@@ -720,8 +720,12 @@ func (s *Server) localAgentTools(scope localTaskScope) []probe.Tool {
 			_ = json.Unmarshal(raw, &v)
 			return "查看本机任务", v.OperationID
 		},
-		Execute: func(_ context.Context, raw json.RawMessage) (probe.ToolResult, error) {
-			return s.runLocalJobStatus(raw, scope)
+		Execute: func(ctx context.Context, raw json.RawMessage) (probe.ToolResult, error) {
+			value, err := probe.AwaitReceipt(ctx, func(context.Context) (string, error) {
+				result, err := s.runLocalJobStatus(raw, scope)
+				return result.Output, err
+			})
+			return probe.ToolResult{Output: value}, err
 		}}
 	endpointStatus := probe.Tool{Name: "local_endpoint_status", Kind: "read", Order: 786, Timeout: 3 * time.Second,
 		Description: "List paired execution endpoints, whether each is online, its declared capabilities and owner-configured fixed action names. This does not run anything.",

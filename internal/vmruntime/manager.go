@@ -152,21 +152,17 @@ func (m *Manager) Acquire(ctx context.Context, session, role string) (*Lease, er
 		if err == nil && !e.stopRequested {
 			e.state = "busy"
 		}
+		if instance == nil {
+			// Detach before closing done, so a concurrent acquire can never
+			// borrow this entry after cancellation.
+			delete(m.entries, key)
+		}
 		m.mu.Unlock()
 		if err != nil {
 			if broker != nil {
 				broker.Revoke()
 			}
-			lease.Release(err)
-			// If Start never produced an instance handle, no container cleanup is
-			// pending; remove the entry immediately so the session and quota are not wedged.
-			if instance == nil {
-				m.mu.Lock()
-				if m.entries[key] == e {
-					delete(m.entries, key)
-				}
-				m.mu.Unlock()
-			}
+			lease.Release(errors.Join(ErrDisconnected, err))
 			return nil, err
 		}
 	}
@@ -174,6 +170,9 @@ func (m *Manager) Acquire(ctx context.Context, session, role string) (*Lease, er
 		if inspector, ok := lease.Instance.(Inspector); ok {
 			if err := inspector.Inspect(runCtx); err != nil {
 				lease.Release(err)
+				if (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) && !errors.Is(err, ErrDisconnected) {
+					return nil, err
+				}
 				return nil, errors.Join(ErrDisconnected, err)
 			}
 		}
@@ -223,6 +222,16 @@ func (m *Manager) Status(session, role string) RuntimeStatus {
 // Destroy cancels and joins in-flight work before cleanup. Cleanup failure keeps
 // the handle and capacity reserved so a later call can retry cleanup safely.
 func (m *Manager) Destroy(ctx context.Context, session, role string) error {
+	return m.destroy(ctx, session, role, false)
+}
+
+// DestroyIdle is the user-facing reset path. Check ownership under the
+// acquisition mutex so a concurrent lease is never canceled by a reset.
+func (m *Manager) DestroyIdle(ctx context.Context, session, role string) error {
+	return m.destroy(ctx, session, role, true)
+}
+
+func (m *Manager) destroy(ctx context.Context, session, role string, idleOnly bool) error {
 	key := scopeKey{session, role}
 	m.mu.Lock()
 	e := m.entries[key]
@@ -230,7 +239,7 @@ func (m *Manager) Destroy(ctx context.Context, session, role string) error {
 		m.mu.Unlock()
 		return nil
 	}
-	if e.state == "stopping" {
+	if e.state == "stopping" || (idleOnly && (e.state == "starting" || e.state == "busy")) {
 		m.mu.Unlock()
 		return ErrBusy
 	}

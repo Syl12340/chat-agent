@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -61,12 +62,16 @@ func (s *Server) listChannelIdentities(w http.ResponseWriter, r *http.Request) {
 	}
 	items := s.identities.List()
 	type gateway struct {
+		Issue   string                  `json:"issue,omitempty"`
 		ID      string                  `json:"id"`
 		Enabled bool                    `json:"enabled"`
 		Stats   channelstore.StoreStats `json:"stats"`
 		Status  any                     `json:"status,omitempty"`
 	}
 	gateways := []gateway{{ID: "qq-official", Enabled: s.qqofficial != nil}, {ID: "onebot-v11", Enabled: s.onebot != nil}, {ID: "astrbot", Enabled: s.astrbot != nil}}
+	for i := range gateways {
+		gateways[i].Issue = s.channelIssues[gateways[i].ID]
+	}
 	if s.qqofficial != nil {
 		gateways[0].Stats = s.qqofficial.store.Stats()
 	}
@@ -107,8 +112,6 @@ func (s *Server) revokeChannelIdentity(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusServiceUnavailable, "暂时无法解绑 IM 身份")
 		return
 	}
-	// Stop every unsettled private delivery for this bot account. New inbound
-	// messages already fail closed because Resolve no longer finds the identity.
 	for _, store := range []*channelstore.Store{
 		func() *channelstore.Store {
 			if s.qqofficial != nil {
@@ -130,7 +133,9 @@ func (s *Server) revokeChannelIdentity(w http.ResponseWriter, r *http.Request) {
 		}(),
 	} {
 		if store != nil {
-			_ = store.FailPrivateDeliveries(identity.Platform, identity.AccountID)
+			if err := store.FailRecipient(identity); err != nil {
+				log.Printf("IM identity revoked but pending delivery cleanup failed: %v", err)
+			}
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -148,7 +153,11 @@ func (s *Server) sessionChannel(sessionID string) (channelSessionInfo, bool) {
 	}
 	if s.onebot != nil {
 		if mapping, ok := s.onebot.store.MappingForSession(sessionID); ok {
-			return channelSessionInfo{Platform: mapping.Key.Platform, AccountID: mapping.Key.AccountID, ConversationKind: mapping.Key.ConversationKind, ConversationID: mapping.Key.ConversationID, MemoryScope: "owner"}, true
+			scope := "owner"
+			if mapping.Key.ConversationKind == "group" {
+				scope = "group-isolated"
+			}
+			return channelSessionInfo{Platform: mapping.Key.Platform, AccountID: mapping.Key.AccountID, ConversationKind: mapping.Key.ConversationKind, ConversationID: mapping.Key.ConversationID, MemoryScope: scope}, true
 		}
 	}
 	if s.astrbot != nil {
@@ -192,6 +201,9 @@ func (s *Server) queueProactiveChannel(sessionID, requestID, text string) error 
 	}
 	if s.onebot != nil {
 		if mapping, ok := s.onebot.store.MappingForSession(sessionID); ok {
+			if mapping.Key.ConversationKind == "group" {
+				return nil
+			}
 			_, _, err := s.onebot.store.CreateDelivery(channelstore.DeliveryIntent{Platform: mapping.Key.Platform, AccountID: mapping.Key.AccountID, ConversationKind: mapping.Key.ConversationKind, SessionID: sessionID, RequestID: requestID, TargetID: mapping.Key.ConversationID, Text: text, Proactive: true})
 			if err == nil {
 				s.onebot.signal()

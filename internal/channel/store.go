@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -18,7 +19,7 @@ import (
 )
 
 const (
-	storeVersion = 1
+	storeVersion = 2
 	storeLimit   = 4096
 	storeMaxSize = 32 << 20
 )
@@ -38,11 +39,12 @@ type diskState struct {
 }
 
 type Store struct {
-	mu     sync.Mutex
-	dir    string
-	lock   string
-	state  diskState
-	closed bool
+	mu       sync.Mutex
+	dir      string
+	lock     string
+	state    diskState
+	receipts diskState
+	closed   bool
 }
 
 type DeliveryIntent struct {
@@ -66,12 +68,19 @@ type StoreStats struct {
 func deliveryIdentity(intent DeliveryIntent, platform, kind string) string {
 	// Preserve the deployed OneBot P0-P2 identity exactly. Reconciliation after
 	// an upgrade must find the old settled record rather than sending it again.
-	if platform == "onebot-v11" && intent.AccountID == "" && kind == "private" && intent.ReplyTo == "" && !intent.Proactive {
+	if platform == "onebot-v11" && kind == "private" && intent.ReplyTo == "" && !intent.Proactive {
 		return "onebot-delivery:" + intent.SessionID + ":" + intent.RequestID + ":" + intent.TargetID
 	}
 	return strings.Join([]string{"channel-delivery-v2", platform, intent.AccountID, kind, intent.SessionID, intent.RequestID, intent.TargetID, intent.ReplyTo}, "\x00")
 }
 
+type ReceiptError struct {
+	Err      error
+	Mappings []Mapping
+}
+
+func (e *ReceiptError) Error() string { return e.Err.Error() }
+func (e *ReceiptError) Unwrap() error { return e.Err }
 func OpenStore(dir string) (_ *Store, err error) {
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
@@ -86,15 +95,16 @@ func OpenStore(dir string) (_ *Store, err error) {
 			_ = s.Close()
 		}
 	}()
+
 	data, readErr := os.ReadFile(filepath.Join(dir, "state.json"))
-	if errors.Is(readErr, os.ErrNotExist) {
-		return s, nil
-	}
-	if readErr != nil {
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 		return nil, readErr
 	}
-	if len(data) > storeMaxSize || decodeState(data, &s.state) != nil || !validState(s.state) {
+	if readErr == nil && (len(data) > storeMaxSize || decodeState(data, &s.state) != nil || !validState(s.state)) {
 		return nil, errors.New("invalid channel store")
+	}
+	if err = s.loadReceipts(); err != nil {
+		return nil, &ReceiptError{Err: err, Mappings: s.Mappings()}
 	}
 	changed := false
 	now := time.Now().UTC()
@@ -136,7 +146,7 @@ func decodeState(data []byte, state *diskState) error {
 }
 
 func validState(state diskState) bool {
-	if state.Version != storeVersion || state.Mappings == nil || state.Inbox == nil || state.Outbox == nil || len(state.Mappings) > storeLimit || len(state.Inbox) > storeLimit || len(state.Outbox) > storeLimit {
+	if (state.Version != 1 && state.Version != storeVersion) || state.Mappings == nil || state.Inbox == nil || state.Outbox == nil || len(state.Mappings) > storeLimit || len(state.Inbox) > storeLimit || len(state.Outbox) > storeLimit {
 		return false
 	}
 	for key, mapping := range state.Mappings {
@@ -189,6 +199,7 @@ func (s *Store) saveLocked() error {
 	if s.closed {
 		return ErrClosed
 	}
+	s.state.Version = storeVersion
 	data, err := json.Marshal(s.state)
 	if err != nil {
 		return err
@@ -210,6 +221,9 @@ func (s *Store) Close() error {
 }
 
 func (s *Store) Accept(envelope Envelope, requestID string) (InboxRecord, bool, error) {
+	return s.AcceptBound(envelope, requestID, 0)
+}
+func (s *Store) AcceptBound(envelope Envelope, requestID string, bindingVersion int64) (InboxRecord, bool, error) {
 	if envelope.Validate() != nil || !storage.ValidID(requestID) || envelope.EventID != requestID {
 		return InboxRecord{}, false, ErrInvalidEnvelope
 	}
@@ -218,18 +232,24 @@ func (s *Store) Accept(envelope Envelope, requestID string) (InboxRecord, bool, 
 	if s.closed {
 		return InboxRecord{}, false, ErrClosed
 	}
-	if existing, ok := s.state.Inbox[envelope.EventID]; ok {
+	existing, ok := s.state.Inbox[envelope.EventID]
+	if !ok {
+		existing, ok = s.receipts.Inbox[envelope.EventID]
+	}
+	if ok {
 		if existing.PayloadSHA256 != envelope.PayloadSHA256 || existing.RequestID != requestID {
 			return InboxRecord{}, false, ErrConflict
 		}
 		return existing, true, nil
 	}
 	if len(s.state.Inbox) >= storeLimit {
-		return InboxRecord{}, false, ErrLimit
+		if err := s.archiveSettled(true); err != nil {
+			return InboxRecord{}, false, err
+		}
 	}
 	now := time.Now().UTC()
 	copyEnvelope := envelope
-	record := InboxRecord{Version: storeVersion, EventID: envelope.EventID, RequestID: requestID, Platform: envelope.Platform, AccountID: envelope.AccountID, Conversation: envelope.Conversation.Kind, TargetID: envelope.Conversation.ID, ExternalID: envelope.Message.ID, PayloadSHA256: envelope.PayloadSHA256, State: "accepted", ReceivedAt: envelope.ReceivedAt, UpdatedAt: now, Envelope: &copyEnvelope}
+	record := InboxRecord{RecipientID: envelope.Sender.ID, BindingVersion: bindingVersion, Version: storeVersion, EventID: envelope.EventID, RequestID: requestID, Platform: envelope.Platform, AccountID: envelope.AccountID, Conversation: envelope.Conversation.Kind, TargetID: envelope.Conversation.ID, ExternalID: envelope.Message.ID, PayloadSHA256: envelope.PayloadSHA256, State: "accepted", ReceivedAt: envelope.ReceivedAt, UpdatedAt: now, Envelope: &copyEnvelope}
 	s.state.Inbox[record.EventID] = record
 	if err := s.saveLocked(); err != nil {
 		delete(s.state.Inbox, record.EventID)
@@ -246,6 +266,9 @@ func (s *Store) SetInboxState(eventID, state, sessionID string) error {
 	}
 	record, ok := s.state.Inbox[eventID]
 	if !ok {
+		if _, archived := s.receipts.Inbox[eventID]; archived {
+			return ErrConflict
+		}
 		return ErrNotFound
 	}
 	if !ValidInboxTransition(record.State, state) || (sessionID != "" && !storage.ValidID(sessionID)) {
@@ -260,8 +283,23 @@ func (s *Store) SetInboxState(eventID, state, sessionID string) error {
 	if state == "queued" || state == "completed" || state == "failed" {
 		record.Envelope = nil
 	}
+	var oldMapping Mapping
+	var mappingID string
+	if state == "queued" && record.Conversation == "private" && record.BindingVersion != 0 {
+		for id, m := range s.state.Mappings {
+			if m.SessionID == record.SessionID && m.Key.Platform == record.Platform && m.Key.AccountID == record.AccountID && m.Key.ConversationID == record.TargetID && m.Key.ConversationKind == record.Conversation {
+				mappingID, oldMapping = id, m
+				m.RecipientID, m.BindingVersion = record.RecipientID, record.BindingVersion
+				s.state.Mappings[id] = m
+				break
+			}
+		}
+	}
 	s.state.Inbox[eventID] = record
 	if err := s.saveLocked(); err != nil {
+		if mappingID != "" {
+			s.state.Mappings[mappingID] = oldMapping
+		}
 		s.state.Inbox[eventID] = previous
 		return err
 	}
@@ -462,6 +500,9 @@ func (s *Store) InboxForRequest(sessionID, requestID string) (InboxRecord, bool)
 			return record, true
 		}
 	}
+	if record, ok := s.receipts.Inbox[requestID]; ok && record.SessionID == sessionID && record.RequestID == requestID {
+		return record, true
+	}
 	return InboxRecord{}, false
 }
 
@@ -470,44 +511,7 @@ func (s *Store) CreateOutbox(sessionID, requestID, targetID, text string) (Outbo
 }
 
 func (s *Store) CreateDelivery(intent DeliveryIntent) (OutboxRecord, bool, error) {
-	platform := strings.TrimSpace(intent.Platform)
-	if platform == "" {
-		platform = "onebot-v11"
-	}
-	kind := strings.TrimSpace(intent.ConversationKind)
-	if kind == "" {
-		kind = "private"
-	}
-	sessionID, requestID, targetID, text := intent.SessionID, intent.RequestID, intent.TargetID, intent.Text
-	if !storage.ValidID(sessionID) || !storage.ValidID(requestID) || strings.TrimSpace(targetID) == "" || strings.TrimSpace(text) == "" || len(text) > 64<<10 {
-		return OutboxRecord{}, false, ErrInvalidEnvelope
-	}
-	digest := sha256.Sum256([]byte(text))
-	contentDigest := hex.EncodeToString(digest[:])
-	deliveryDigest := sha256.Sum256([]byte(deliveryIdentity(intent, platform, kind)))
-	deliveryID := hex.EncodeToString(deliveryDigest[:])
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return OutboxRecord{}, false, ErrClosed
-	}
-	if existing, ok := s.state.Outbox[deliveryID]; ok {
-		if existing.ContentSHA256 != contentDigest || existing.TargetID != targetID {
-			return OutboxRecord{}, false, ErrConflict
-		}
-		return existing, true, nil
-	}
-	if len(s.state.Outbox) >= storeLimit {
-		return OutboxRecord{}, false, ErrLimit
-	}
-	now := time.Now().UTC()
-	record := OutboxRecord{Version: storeVersion, DeliveryID: deliveryID, SessionID: sessionID, RequestID: requestID, Platform: platform, AccountID: intent.AccountID, Conversation: kind, TargetID: targetID, ReplyTo: intent.ReplyTo, Proactive: intent.Proactive, ContentSHA256: contentDigest, Text: text, State: "pending", CreatedAt: now, UpdatedAt: now}
-	s.state.Outbox[deliveryID] = record
-	if err := s.saveLocked(); err != nil {
-		delete(s.state.Outbox, deliveryID)
-		return OutboxRecord{}, false, err
-	}
-	return record, false, nil
+	return s.SettleDelivery(intent, nil)
 }
 
 // SettleCompletion atomically records the delivery intent and marks any
@@ -540,16 +544,44 @@ func (s *Store) SettleDelivery(intent DeliveryIntent, requestIDs []string) (Outb
 		return OutboxRecord{}, false, ErrClosed
 	}
 	record, duplicate := s.state.Outbox[deliveryID]
+	if !duplicate {
+		record, duplicate = s.receipts.Outbox[deliveryID]
+	}
 	if duplicate {
 		if record.ContentSHA256 != contentDigest || record.TargetID != targetID {
 			return OutboxRecord{}, false, ErrConflict
 		}
 	} else {
 		if len(s.state.Outbox) >= storeLimit {
-			return OutboxRecord{}, false, ErrLimit
+			if err := s.archiveSettled(false); err != nil {
+				return OutboxRecord{}, false, err
+			}
 		}
 		now := time.Now().UTC()
 		record = OutboxRecord{Version: storeVersion, DeliveryID: deliveryID, SessionID: sessionID, RequestID: requestID, Platform: platform, AccountID: intent.AccountID, Conversation: kind, TargetID: targetID, ReplyTo: intent.ReplyTo, Proactive: intent.Proactive, ContentSHA256: contentDigest, Text: text, State: "pending", CreatedAt: now, UpdatedAt: now}
+		if kind == "private" {
+			if intent.Proactive {
+				for _, m := range s.state.Mappings {
+					if m.SessionID == sessionID && m.Key.Platform == platform && m.Key.AccountID == intent.AccountID && m.Key.ConversationKind == kind && m.Key.ConversationID == targetID {
+						record.RecipientID, record.BindingVersion = m.RecipientID, m.BindingVersion
+						break
+					}
+				}
+			} else {
+				matched := false
+				for _, in := range s.state.Inbox {
+					if in.SessionID != sessionID || in.Platform != platform || in.TargetID != targetID || in.Conversation != kind || in.AccountID != intent.AccountID || (in.RequestID != requestID && !slices.Contains(requestIDs, in.RequestID)) {
+						continue
+					}
+					if matched && (record.RecipientID != in.RecipientID || record.BindingVersion != in.BindingVersion) {
+						record.State, record.Text = "failed", ""
+						break
+					}
+					matched = true
+					record.RecipientID, record.BindingVersion = in.RecipientID, in.BindingVersion
+				}
+			}
+		}
 		s.state.Outbox[deliveryID] = record
 	}
 	previousInbox := make(map[string]InboxRecord)
@@ -567,6 +599,9 @@ func (s *Store) SettleDelivery(intent DeliveryIntent, requestIDs []string) (Outb
 				break
 			}
 		}
+	}
+	if duplicate && len(previousInbox) == 0 {
+		return record, true, nil
 	}
 	if err := s.saveLocked(); err != nil {
 		for key, inbox := range previousInbox {
@@ -609,16 +644,38 @@ func (s *Store) ClaimPending() (OutboxRecord, bool, error) {
 }
 
 func (s *Store) SetOutboxState(deliveryID, state string) error {
+	return s.setOutboxState(deliveryID, state, false)
+}
+
+// A signed gateway receipt can resolve a timed-out claim without requeuing it.
+func (s *Store) AcknowledgeDelivery(deliveryID, state string) error {
+	if state != "sent" && state != "failed" && state != "unknown" {
+		return ErrConflict
+	}
+	return s.setOutboxState(deliveryID, state, true)
+}
+
+func (s *Store) setOutboxState(deliveryID, state string, receipt bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return ErrClosed
 	}
 	record, ok := s.state.Outbox[deliveryID]
+	if !ok && receipt {
+		record, ok = s.receipts.Outbox[deliveryID]
+	}
 	if !ok {
+		if _, archived := s.receipts.Outbox[deliveryID]; archived {
+			return ErrConflict
+		}
 		return ErrNotFound
 	}
-	if !ValidOutboxTransition(record.State, state) {
+	if receipt && record.State == state {
+		return nil
+	}
+	if !ValidOutboxTransition(record.State, state) &&
+		!(receipt && record.State == "unknown" && (state == "sent" || state == "failed")) {
 		return ErrConflict
 	}
 	previous := record
@@ -655,6 +712,16 @@ func (s *Store) Stats() StoreStats {
 	for _, record := range s.state.Outbox {
 		stats.Outbox[record.State]++
 	}
+	for id, record := range s.receipts.Inbox {
+		if _, live := s.state.Inbox[id]; !live {
+			stats.Inbox[record.State]++
+		}
+	}
+	for id, record := range s.receipts.Outbox {
+		if _, live := s.state.Outbox[id]; !live {
+			stats.Outbox[record.State]++
+		}
+	}
 	return stats
 }
 
@@ -664,6 +731,9 @@ func (s *Store) Stats() StoreStats {
 // access was withdrawn. A delivery already accepted by the platform cannot be
 // recalled and remains represented by its prior/unknown terminal evidence.
 func (s *Store) FailPrivateDeliveries(platform, accountID string) error {
+	return s.FailRecipient(ChannelIdentity{Platform: platform, AccountID: accountID})
+}
+func (s *Store) FailRecipient(identity ChannelIdentity) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -672,7 +742,10 @@ func (s *Store) FailPrivateDeliveries(platform, accountID string) error {
 	previous := map[string]OutboxRecord{}
 	now := time.Now().UTC()
 	for key, record := range s.state.Outbox {
-		if record.Platform != platform || record.AccountID != accountID || record.Conversation != "private" {
+		if identity.RemoteUserID != "" && (record.RecipientID != identity.RemoteUserID || record.BindingVersion != identity.VerifiedAt.UnixNano() || record.State != "pending") {
+			continue
+		}
+		if record.Platform != identity.Platform || record.AccountID != identity.AccountID || record.Conversation != "private" {
 			continue
 		}
 		switch record.State {

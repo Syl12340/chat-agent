@@ -160,6 +160,7 @@ export function createSSEParser(onEvent: (event: ProbeSSEEvent) => void) {
 
 export interface SSEClientOptions {
   getToken: () => string
+  getAuthEpoch?: () => number
   getTransport: () => TransportState
   onTransportUpdate?: (resync: boolean) => void
   onRenewToken?: () => Promise<string>
@@ -180,6 +181,7 @@ export class SSEClient {
   async request(path: string, init: RequestInit & { deviceRetried?: boolean } = {}): Promise<Response> {
     checkRequestAbort(init.signal)
     const token = this.opts.getToken()
+    const epoch = this.opts.getAuthEpoch?.()
     const transport = this.opts.getTransport()
     const { deviceRetried = false, headers: customHeaders, body, ...rest } = init
     let response: Response
@@ -205,6 +207,7 @@ export class SSEClient {
     }
 
     checkRequestAbort(init.signal)
+    if (epoch !== this.opts.getAuthEpoch?.()) throw new DOMException('Login changed', 'AbortError')
     const obs = observeTransport(transport, response)
     this.opts.onTransportUpdate?.(obs.changed)
 
@@ -213,21 +216,32 @@ export class SSEClient {
         if (token === this.opts.getToken()) await this.opts.onRenewToken()
       } catch (renewError) {
         checkRequestAbort(init.signal)
-        const apiErr = renewError instanceof ApiError
-          ? renewError
-          : new ApiError((renewError as Error)?.message || '会话已过期', 401)
-        if (token === this.opts.getToken()) this.opts.onUnauthorized?.(apiErr)
+        if (epoch !== this.opts.getAuthEpoch?.()) throw new DOMException('Login changed', 'AbortError')
+        const error = renewError as { message?: string; status?: number; code?: string }
+        const terminal = ['owner_login_required', 'device_not_found', 'device_revoked', 'device_pending', 'device_key_changed'].includes(error?.code || '')
+        const apiErr = terminal
+          ? new ApiError(error.message || '设备需要重新授权', error.status || 401, error.code)
+          : new ApiError('设备续签暂时不可用，恢复连接后可重试。', 503, 'device_renewal_unavailable')
+        if (terminal && token === this.opts.getToken()) this.opts.onUnauthorized?.(apiErr)
+        if (!terminal) {
+          transport.phase = typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'reconnecting'
+          this.opts.onTransportUpdate?.(false)
+        }
         throw apiErr
       }
       checkRequestAbort(init.signal)
+      if (epoch !== this.opts.getAuthEpoch?.()) throw new DOMException('Login changed', 'AbortError')
       return this.request(path, { ...init, deviceRetried: true })
     }
 
     if (!response.ok) {
       const payload = (await response.json().catch(() => ({}))) as { error?: string; code?: string }
       const err = new ApiError(payload.error || `请求失败（${response.status}）`, response.status, payload.code)
-      if (response.status === 401 && token === this.opts.getToken()) {
+      if (response.status === 401 && token === this.opts.getToken() &&
+          (!deviceRetried || ['device_not_found', 'device_revoked', 'device_pending', 'device_key_changed'].includes(err.code || ''))) {
         this.opts.onUnauthorized?.(err)
+      } else if (response.status === 401 && deviceRetried) {
+        throw new ApiError('设备续签尚未确认，请稍后重试。', 503, 'device_renewal_unavailable')
       }
       throw err
     }

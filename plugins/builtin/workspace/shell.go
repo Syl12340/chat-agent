@@ -32,21 +32,23 @@ const (
 )
 
 type shellResult struct {
-	Status        string             `json:"status"`
-	Stdout        string             `json:"stdout,omitempty"`
-	Stderr        string             `json:"stderr,omitempty"`
-	StdoutTail    string             `json:"stdout_tail,omitempty"`
-	StderrTail    string             `json:"stderr_tail,omitempty"`
-	LogPath       string             `json:"log_path,omitempty"`
-	StdoutBytes   int                `json:"stdout_bytes"`
-	StderrBytes   int                `json:"stderr_bytes"`
-	ExitCode      *int               `json:"exit_code,omitempty"`
-	Truncated     bool               `json:"capture_truncated,omitempty"`
-	ResourceScope string             `json:"resource_scope,omitempty"`
-	Network       string             `json:"network,omitempty"`
-	NextCwd       string             `json:"next_cwd,omitempty"`
-	PolicyDenied  *shellPolicyDenial `json:"policy_denied,omitempty"`
-	Detail        string             `json:"detail,omitempty"`
+	outBase, errBase int
+	Interactive      bool               `json:"interactive,omitempty"`
+	Status           string             `json:"status"`
+	Stdout           string             `json:"stdout,omitempty"`
+	Stderr           string             `json:"stderr,omitempty"`
+	StdoutTail       string             `json:"stdout_tail,omitempty"`
+	StderrTail       string             `json:"stderr_tail,omitempty"`
+	LogPath          string             `json:"log_path,omitempty"`
+	StdoutBytes      int                `json:"stdout_bytes"`
+	StderrBytes      int                `json:"stderr_bytes"`
+	ExitCode         *int               `json:"exit_code,omitempty"`
+	Truncated        bool               `json:"capture_truncated,omitempty"`
+	ResourceScope    string             `json:"resource_scope,omitempty"`
+	Network          string             `json:"network,omitempty"`
+	NextCwd          string             `json:"next_cwd,omitempty"`
+	PolicyDenied     *shellPolicyDenial `json:"policy_denied,omitempty"`
+	Detail           string             `json:"detail,omitempty"`
 }
 
 func unavailableShell() shellResult { return shellResult{Status: "SANDBOX_UNAVAILABLE"} }
@@ -96,35 +98,70 @@ type shellRecord struct {
 }
 
 type shellJobs struct {
-	mu     sync.Mutex
-	dir    string
-	active map[string]*liveShellJob
-	wg     sync.WaitGroup
-	closed bool
+	queue    []*liveShellJob
+	mu       sync.Mutex
+	dir      string
+	active   map[string]*liveShellJob
+	changing map[string]bool // starting or resetting the saved directory, by session
+	wg       sync.WaitGroup
+	closed   bool
 }
 
 type liveShellJob struct {
+	ready           chan struct{}
+	shared, started bool
+	outLog, errLog  shellSpool
 	cancel          context.CancelFunc
 	session         string
 	done            chan struct{}
 	cancelRequested bool // guarded by shellJobs.mu
 	mu              sync.Mutex
-	stdout, stderr  []byte
+	stdout, stderr  cappedOutput
 	input           func(string) error
 }
 
-// Keep a bounded prefix for polling. The executor also retains the final
-// diagnostic tail in its settled receipt.
+type cappedOutput struct {
+	limit    int
+	buf      []byte
+	tail     []byte
+	keepTail bool
+	total    int
+}
+
+func (b *cappedOutput) Write(p []byte) (int, error) {
+	b.total += len(p)
+	room := b.limit - len(b.buf)
+	if room > 0 {
+		b.buf = append(b.buf, p[:min(len(p), room)]...)
+	}
+	if b.keepTail {
+		const tailLimit = 12 << 10
+		if len(p) >= tailLimit {
+			b.tail = append(b.tail[:0], p[len(p)-tailLimit:]...)
+		} else {
+			if excess := len(b.tail) + len(p) - tailLimit; excess > 0 {
+				b.tail = append(b.tail[:0], b.tail[excess:]...)
+			}
+			b.tail = append(b.tail, p...)
+		}
+	}
+	return len(p), nil
+}
+
+func (b *cappedOutput) String() string { return string(b.buf) }
+
+// Keep counting and retaining the diagnostic tail after the prefix fills.
 func (job *liveShellJob) writer(stderr bool) io.Writer {
 	return shellOutputWriter(func(p []byte) (int, error) {
 		job.mu.Lock()
 		defer job.mu.Unlock()
-		buf := &job.stdout
+		buf, log := &job.stdout, &job.outLog
 		if stderr {
-			buf = &job.stderr
+			buf, log = &job.stderr, &job.errLog
 		}
-		*buf = append(*buf, p[:min(len(p), shellCapture-len(*buf))]...)
-		return len(p), nil
+		log.appendBytes(buf, p)
+		buf.limit, buf.keepTail = shellCapture, true
+		return buf.Write(p)
 	})
 }
 
@@ -137,9 +174,17 @@ func (job *liveShellJob) addOutput(out *shellResult) {
 	defer job.mu.Unlock()
 	// Don't replace an incomplete final UTF-8 rune on a live read. The
 	// settled receipt uses exactly the same conversion for completed data.
-	out.Stdout = liveShellText(job.stdout)
-	out.Stderr = liveShellText(job.stderr)
-	out.StdoutBytes, out.StderrBytes = len(job.stdout), len(job.stderr)
+	out.Stdout = liveShellText(job.stdout.buf)
+	out.Stderr = liveShellText(job.stderr.buf)
+	out.StdoutBytes, out.StderrBytes = job.stdout.total, job.stderr.total
+	if job.stdout.total > shellCapture {
+		out.StdoutTail = liveShellText(job.stdout.tail)
+		out.Truncated = true
+	}
+	if job.stderr.total > shellCapture {
+		out.StderrTail = liveShellText(job.stderr.tail)
+		out.Truncated = true
+	}
 }
 
 func liveShellText(b []byte) string {
@@ -206,6 +251,7 @@ func (j *shellJobs) prepare() error {
 		}
 		if time.Since(info.ModTime()) > 7*24*time.Hour && j.active[id] == nil {
 			if os.Remove(filepath.Join(j.dir, item.Name())) == nil {
+				j.purgeLogs(id)
 				continue
 			}
 		}
@@ -215,6 +261,11 @@ func (j *shellJobs) prepare() error {
 		return errors.New("shell history quota reached; wait for completed records to expire")
 	}
 	sort.Slice(kept, func(i, k int) bool { return kept[i].modified.After(kept[k].modified) })
+	for _, item := range kept[min(len(kept), shellLogRecords-1):min(len(kept), shellLogRecords+shellQueueLimit)] {
+		if j.active[item.id] == nil {
+			j.purgeLogs(item.id)
+		}
+	}
 	for _, item := range kept[min(len(kept), shellOutputRecords-1):] {
 		if j.active[item.id] != nil || item.size <= 1024 {
 			continue
@@ -227,6 +278,7 @@ func (j *shellJobs) prepare() error {
 		}
 		record.Result.Stdout, record.Result.Stderr, record.Result.StdoutTail, record.Result.StderrTail = "", "", "", ""
 		record.Result.Truncated = true
+		record.Result.Detail = strings.TrimSpace(record.Result.Detail + " Captured output expired; only the receipt is retained.")
 		if err := j.save(item.id, record); err != nil {
 			return err
 		}
@@ -237,12 +289,35 @@ func (j *shellJobs) prepare() error {
 	return nil
 }
 
+// The tool envelope is bounded after JSON escaping. Keep even binary or
+// HTML-heavy output inside it so the ID and next offsets always survive.
+func escapedShellSize(s string) int {
+	data, _ := json.Marshal(s)
+	return len(data)
+}
+
+func shellTail(tail string) string {
+	if len(tail) > 4096 {
+		tail = tail[len(tail)-4096:]
+	}
+	if escapedShellSize(tail) > 5<<10 {
+		tail = tail[max(0, len(tail)-800):]
+	}
+	for len(tail) != 0 && !utf8.RuneStart(tail[0]) {
+		tail = tail[1:]
+	}
+	return tail
+}
+
 func pageShellOutput(text string, offset int) (string, int, bool) {
 	offset = min(max(offset, 0), len(text))
 	for offset < len(text) && !utf8.RuneStart(text[offset]) {
 		offset++
 	}
 	end := min(offset+4096, len(text))
+	if len(text) > offset && escapedShellSize(text[offset:end]) > 9<<10 {
+		end = min(offset+1536, len(text))
+	}
 	for end < len(text) && !utf8.RuneStart(text[end]) {
 		end--
 	}
@@ -254,25 +329,30 @@ func shellReply(id, cwd, mode string, out shellResult, offset int) (pluginapi.Re
 }
 
 func shellReplyOffsets(id, cwd, mode string, out shellResult, stdoutOffset, stderrOffset int) (pluginapi.Result, error) {
-	stdout, nextOut, moreOut := pageShellOutput(out.Stdout, stdoutOffset)
-	stderr, nextErr, moreErr := pageShellOutput(out.Stderr, stderrOffset)
+	stdout, nextOut, moreOut := pageShellOutput(out.Stdout, stdoutOffset-out.outBase)
+	stderr, nextErr, moreErr := pageShellOutput(out.Stderr, stderrOffset-out.errBase)
+	nextOut += out.outBase
+	nextErr += out.errBase
 	out.Stdout, out.Stderr = stdout, stderr
-	if stdoutOffset != 0 {
+	if stdoutOffset != 0 && (moreOut || out.StdoutBytes <= shellCapture) {
 		out.StdoutTail = ""
 	}
-	if stderrOffset != 0 {
+	if stderrOffset != 0 && (moreErr || out.StderrBytes <= shellCapture) {
 		out.StderrTail = ""
 	}
+	out.StdoutTail, out.StderrTail = shellTail(out.StdoutTail), shellTail(out.StderrTail)
 	out.Network = shellNetwork(out)
+	// The model may receive a prefix and a tail for spooled results. Keep
+	// the operation handle and both page cursors ahead of untrusted output.
 	data, err := json.Marshal(struct {
-		shellResult
 		OperationID string `json:"operation_id,omitempty"`
 		Cwd         string `json:"cwd,omitempty"`
 		Mode        string `json:"mode"`
 		NextStdout  int    `json:"next_stdout_offset"`
 		NextStderr  int    `json:"next_stderr_offset"`
 		More        bool   `json:"more"`
-	}{out, id, cwd, mode, nextOut, nextErr, moreOut || moreErr})
+		shellResult
+	}{id, cwd, mode, nextOut, nextErr, moreOut || moreErr, out})
 	return pluginapi.Result{Output: string(data)}, err
 }
 
@@ -287,7 +367,15 @@ func shellNetwork(out shellResult) string {
 }
 
 func (p *Plugin) shellStatus(ctx context.Context, args shellRequest) (pluginapi.Result, error) {
-	return p.shellOperation(ctx, probe.ToolSessionID(ctx), args)
+	session := probe.ToolSessionID(ctx)
+	if args.Action != "status" || p.workerService {
+		return p.shellOperation(ctx, session, args)
+	}
+	value, err := probe.AwaitReceipt(ctx, func(ctx context.Context) (string, error) {
+		result, e := p.shellOperation(ctx, session, args)
+		return result.Output, e
+	})
+	return pluginapi.Result{Output: value}, err
 }
 
 func (p *Plugin) shellOperation(ctx context.Context, session string, args shellRequest) (pluginapi.Result, error) {
@@ -320,11 +408,17 @@ func (p *Plugin) readShellOperation(session string, args shellRequest) (pluginap
 	defer j.mu.Unlock()
 	record, err := j.read(id)
 	if err != nil || record.Session != session {
+		if args.Action == "input" {
+			return pluginapi.Result{}, errors.New("no interactive terminal in this conversation")
+		}
 		return shellReply(id, "", "", shellResult{Status: "outcome_unknown"}, 0)
 	}
-	if record.Result.Status == "running" {
+	if record.Result.Status == "running" || record.Result.Status == "queued" {
 		job := j.active[id]
 		if job == nil {
+			if args.Action == "input" {
+				return pluginapi.Result{}, errors.New("this terminal is no longer attached")
+			}
 			record.Result.Status = "outcome_unknown"
 		} else {
 			job.addOutput(&record.Result)
@@ -336,6 +430,9 @@ func (p *Plugin) readShellOperation(session string, args shellRequest) (pluginap
 				record.Result.Status = "cancel_requested"
 			}
 			if args.Action == "input" {
+				if job.cancelRequested {
+					return pluginapi.Result{}, errors.New("terminal is stopping; no input sent")
+				}
 				job.mu.Lock()
 				input := job.input
 				job.mu.Unlock()
@@ -350,6 +447,7 @@ func (p *Plugin) readShellOperation(session string, args shellRequest) (pluginap
 	} else if args.Action == "input" {
 		return pluginapi.Result{}, errors.New("this operation has already ended")
 	}
+	j.pageLogs(id, &record.Result, stdoutOffset, stderrOffset)
 	return shellReplyOffsets(id, record.Cwd, record.Mode, record.Result, stdoutOffset, stderrOffset)
 }
 
@@ -389,10 +487,12 @@ func (p *Plugin) runShellJob(ctx context.Context, args shellRequest, cwd, dir, m
 	if detachable {
 		parent = context.WithoutCancel(ctx)
 	}
-	runCtx, cancel := context.WithTimeout(parent, timeout)
-	job := &liveShellJob{cancel: cancel, session: session, done: make(chan struct{})}
+	jobCtx, cancel := context.WithCancel(parent)
+	job := &liveShellJob{cancel: cancel, session: session, done: make(chan struct{}), ready: make(chan struct{}), shared: p.isolated != nil && mode == "read-only" && !args.TTY}
+	job.outLog.path = filepath.Join(j.dir, id+".stdout")
+	job.errLog.path = filepath.Join(j.dir, id+".stderr")
 	j.mu.Lock()
-	if j.closed || len(j.active) != 0 {
+	if j.closed || len(j.active) >= shellQueueLimit || (!detachable && len(j.active) != 0) {
 		j.mu.Unlock()
 		cancel()
 		return pluginapi.Result{}, errors.New("shell is busy or stopping; query the existing operation")
@@ -407,7 +507,11 @@ func (p *Plugin) runShellJob(ctx context.Context, args shellRequest, cwd, dir, m
 		cancel()
 		return pluginapi.Result{}, err
 	}
-	record := shellRecord{Session: session, Mode: mode, Cwd: cwd, Updated: time.Now().UTC(), Result: shellResult{Status: "running"}}
+	initial := shellResult{Status: "running", Interactive: args.TTY}
+	if len(j.queue) != 0 || !j.canDispatch(job) {
+		initial.Status = "queued"
+	}
+	record := shellRecord{Session: session, Mode: mode, Cwd: cwd, Updated: time.Now().UTC(), Result: initial}
 	if err := j.save(id, record); err != nil {
 		j.mu.Unlock()
 		cancel()
@@ -417,6 +521,8 @@ func (p *Plugin) runShellJob(ctx context.Context, args shellRequest, cwd, dir, m
 		j.active = make(map[string]*liveShellJob)
 	}
 	j.active[id] = job
+	j.queue = append(j.queue, job)
+	j.scheduleLocked()
 	j.wg.Add(1)
 	j.mu.Unlock()
 
@@ -430,14 +536,43 @@ func (p *Plugin) runShellJob(ctx context.Context, args shellRequest, cwd, dir, m
 			}
 			j.mu.Lock()
 			defer j.mu.Unlock()
-			delete(j.active, id)
+			job.outLog.stop()
+			job.errLog.stop()
+			j.finishLocked(id, job)
 			record.Updated, record.Result = time.Now().UTC(), out
 			if err := j.save(id, record); err != nil {
 				out.Status, out.Detail = "outcome_unknown", "could not persist the terminal result"
 			}
 		}()
-		p.writeMu.Lock()
-		defer p.writeMu.Unlock()
+		select {
+		case <-jobCtx.Done():
+			return shellResult{Status: "canceled"}
+		case <-job.ready:
+		}
+		if jobCtx.Err() != nil {
+			return shellResult{Status: "canceled"}
+		}
+		if !job.shared {
+			p.writeMu.Lock()
+			defer p.writeMu.Unlock()
+		}
+		if initial.Status == "queued" {
+			if strings.TrimSpace(args.Cwd) == "" {
+				cwd = p.shellCwd(session)
+				dir = filepath.Join(p.path, filepath.FromSlash(cwd))
+				record.Cwd = cwd
+			}
+			record.Result.Status = "running"
+			record.Updated = time.Now().UTC()
+			if err := j.save(id, record); err != nil {
+				return shellResult{Status: "failed", Detail: "could not persist dispatch; command not started"}
+			}
+		}
+		if jobCtx.Err() != nil {
+			return shellResult{Status: "canceled"}
+		}
+		runCtx, stop := context.WithTimeout(jobCtx, timeout)
+		defer stop()
 		var err error
 		if p.isolated != nil {
 			out, err = p.isolated.run(runCtx, p.path, cwd, args.Command, mode, args.TTY, session, job)
@@ -447,7 +582,7 @@ func (p *Plugin) runShellJob(ctx context.Context, args shellRequest, cwd, dir, m
 		if mode == "workspace-write" && (out.StdoutTail != "" || out.StderrTail != "") {
 			out.LogPath = p.saveShellLog(id, out)
 		}
-		if out.NextCwd != "" {
+		if out.Status == "succeeded" && out.NextCwd != "" {
 			if info, statErr := p.root.Stat(out.NextCwd); statErr == nil && info.IsDir() {
 				if saveErr := p.saveShellCwd(session, out.NextCwd); saveErr != nil {
 					out.Detail = "command finished, but the next working directory could not be saved"
@@ -466,9 +601,10 @@ func (p *Plugin) runShellJob(ctx context.Context, args shellRequest, cwd, dir, m
 		return shellReply(id, cwd, mode, execute(), 0)
 	}
 	done := make(chan shellResult, 1)
+	initialCwd := cwd
 	go func() { done <- execute() }()
-	if args.Background && ctx.Err() == nil {
-		return shellReply(id, cwd, mode, shellResult{Status: "running"}, 0)
+	if (args.Background || initial.Status == "queued") && ctx.Err() == nil {
+		return shellReply(id, initialCwd, mode, initial, 0)
 	}
 	timer := time.NewTimer(shellWait)
 	defer timer.Stop()
