@@ -254,6 +254,30 @@ func (q *localQueue) removeArtifactDir(operationID string) {
 
 func (q *localQueue) pruneExpiredLocked(now time.Time) {
 	changed := false
+	// A task waiting for a device that never claims it would otherwise stay queued
+	// for good: the claim path is the only place that expired one, and an endpoint
+	// that is offline never calls it.
+	for device, queued := range q.pending {
+		kept := queued[:0]
+		for _, item := range queued {
+			if !now.After(item.expiresAt) {
+				kept = append(kept, item)
+				continue
+			}
+			completed := now.UTC()
+			select {
+			case item.waiting <- localagent.Receipt{Protocol: localagent.Protocol, OperationID: item.task.OperationID, Status: "failed", Error: localExpiredError, CompletedAt: completed}:
+			default:
+			}
+			if view, ok := q.operations[item.task.OperationID]; ok && (view.Status == "queued" || view.Status == "running") {
+				view.Status, view.Error, view.CompletedAt = "failed", localExpiredError, &completed
+				q.operations[item.task.OperationID] = view
+			}
+			delete(q.inflight, item.task.OperationID)
+			changed = true
+		}
+		q.pending[device] = kept
+	}
 	for id, view := range q.operations {
 		if view.Status == "queued" || view.Status == "running" || view.Status == "cancel_requested" || view.RetainUntil.IsZero() || !now.After(view.RetainUntil) {
 			continue
@@ -277,10 +301,65 @@ func (q *localQueue) pruneExpiredLocked(now time.Time) {
 	}
 }
 
-func (q *localQueue) enqueue(task localagent.Task, device string, ttl time.Duration) *localPending {
+const localExpiredError = "local task expired before a device claimed it"
+
+// forgetSession drops the tasks of one conversation. The task index is keyed by
+// operation rather than by session, so deleting the conversation removes nothing
+// on its own and a device could still claim work for a conversation that is gone.
+func (q *localQueue) forgetSession(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	fail := func(item *localPending) {
+		select {
+		case item.waiting <- localagent.Receipt{Protocol: localagent.Protocol, OperationID: item.task.OperationID, Status: "canceled", Error: "local task canceled because its conversation was deleted"}:
+		default:
+		}
+	}
+	for device, queued := range q.pending {
+		kept := queued[:0]
+		for _, item := range queued {
+			if item.task.SessionID == sessionID {
+				fail(item)
+				continue
+			}
+			kept = append(kept, item)
+		}
+		q.pending[device] = kept
+	}
+	for id, item := range q.inflight {
+		if item.task.SessionID != sessionID {
+			continue
+		}
+		item.canceled, item.cancelReason = true, "conversation deleted"
+		fail(item)
+		delete(q.inflight, id)
+	}
+	for id, task := range q.tasks {
+		if task.SessionID != sessionID {
+			continue
+		}
+		delete(q.tasks, id)
+		delete(q.operations, id)
+		delete(q.receipts, id)
+		delete(q.canceled, id)
+		q.removeArtifactDir(id)
+	}
+	q.saveLocked()
+}
+
+// enqueue records a task before any device can see it. A task the ledger could not
+// record is refused instead: after a restart nothing would explain where it came
+// from, so the caller must not be told it was queued.
+func (q *localQueue) enqueue(task localagent.Task, device string, ttl time.Duration) (*localPending, error) {
 	item := &localPending{task: task, device: device, waiting: make(chan localagent.Receipt, 1), output: make(chan localagent.StreamFrame, 64), expiresAt: time.Now().Add(ttl)}
 	q.mu.Lock()
-	q.pending[device] = append(q.pending[device], item)
+	defer q.mu.Unlock()
+	queued := q.pending[device]
+	previousView, hadView := q.operations[task.OperationID]
+	q.pending[device] = append(queued, item)
 	target := task.Path
 	if target == "" {
 		target = task.Action
@@ -288,10 +367,18 @@ func (q *localQueue) enqueue(task localagent.Task, device string, ttl time.Durat
 	now := time.Now().UTC()
 	q.operations[task.OperationID] = localOperationView{OperationID: task.OperationID, DeviceID: device, RequestSHA: localTaskDigest(task), Kind: task.Kind, Target: target, Status: "queued", CreatedAt: now, RetainUntil: now.Add(localOperationRetention)}
 	q.tasks[task.OperationID] = task
-	q.saveLocked()
+	if err := q.saveLocked(); err != nil {
+		q.pending[device] = queued
+		if hadView {
+			q.operations[task.OperationID] = previousView
+		} else {
+			delete(q.operations, task.OperationID)
+		}
+		delete(q.tasks, task.OperationID)
+		return nil, err
+	}
 	q.wakeStreamLocked(device)
-	q.mu.Unlock()
-	return item
+	return item, nil
 }
 
 func (q *localQueue) claim(device string, capabilities, actions []string) *localagent.Task {
@@ -324,10 +411,10 @@ func (q *localQueue) claimTask(device string, capabilities, actions []string, st
 		queued = queued[1:]
 		if now.After(item.expiresAt) {
 			// Nobody is waiting any more; drop it rather than hand it out.
-			item.waiting <- localagent.Receipt{Protocol: localagent.Protocol, OperationID: item.task.OperationID, Status: "failed", Error: "local task expired before a device claimed it"}
+			item.waiting <- localagent.Receipt{Protocol: localagent.Protocol, OperationID: item.task.OperationID, Status: "failed", Error: localExpiredError}
 			completed := now.UTC()
 			view := q.operations[item.task.OperationID]
-			view.Status, view.Error, view.CompletedAt = "failed", "local task expired before a device claimed it", &completed
+			view.Status, view.Error, view.CompletedAt = "failed", localExpiredError, &completed
 			q.operations[item.task.OperationID] = view
 			q.saveLocked()
 			continue
@@ -762,7 +849,10 @@ func (s *Server) runLocalTask(ctx context.Context, raw json.RawMessage, scope lo
 		if err := execplane.ValidateInspection(input.Inspection); err != nil {
 			return probe.ToolResult{}, err
 		}
-		device := s.localAgentDevice()
+		device, err := s.localAgentDevice()
+		if err != nil {
+			return probe.ToolResult{}, err
+		}
 		s.localQueue.mu.Lock()
 		supported := slices.Contains(s.localQueue.devices[device].Capabilities, "batch_inspect")
 		s.localQueue.mu.Unlock()
@@ -812,19 +902,18 @@ func (s *Server) runLocalJobStart(_ context.Context, raw json.RawMessage, scope 
 	if json.Unmarshal(raw, &input) != nil || strings.TrimSpace(input.Action) == "" {
 		return probe.ToolResult{}, errors.New("invalid local job request")
 	}
-	device := s.config.LocalAgent.DefaultDevice
-	if device == "" {
-		for id := range s.config.LocalAgent.Devices {
-			device = id
-			break
-		}
+	device, err := s.localAgentDevice()
+	if err != nil {
+		return probe.ToolResult{}, err
 	}
 	operationID, err := newOperationID()
 	if err != nil {
 		return probe.ToolResult{}, err
 	}
 	task := scope.bind(localagent.Task{Protocol: localagent.Protocol, OperationID: operationID, Kind: "exec", Action: input.Action})
-	s.localQueue.enqueue(task, device, 10*time.Minute)
+	if _, err := s.localQueue.enqueue(task, device, 10*time.Minute); err != nil {
+		return probe.ToolResult{}, errors.New("local job could not be recorded; nothing was queued")
+	}
 	return encoded(map[string]any{"operation_id": operationID, "status": "queued", "device_id": device, "instruction": "use local_job_status to observe the terminal result; do not resubmit while queued or running"})
 }
 
@@ -842,21 +931,34 @@ func (s *Server) runLocalJobStatus(raw json.RawMessage, scope localTaskScope) (p
 	return encoded(view)
 }
 
-func (s *Server) localAgentDevice() string {
-	device := s.config.LocalAgent.DefaultDevice
-	if device != "" {
-		return device
+// localAgentDevice names the endpoint a command runs on. It never picks between
+// several endpoints: an operator wrote the device list down, so an ambiguous
+// target is a configuration error rather than something to break a tie over. The
+// old fallback took the first key of a map, whose order is random, so the same
+// request ran on different machines from one call to the next.
+func (s *Server) localAgentDevice() (string, error) {
+	if device := strings.TrimSpace(s.config.LocalAgent.DefaultDevice); device != "" {
+		return device, nil
 	}
+	ids := make([]string, 0, len(s.config.LocalAgent.Devices))
 	for id := range s.config.LocalAgent.Devices {
-		if device == "" || id < device {
-			device = id
-		}
+		ids = append(ids, id)
 	}
-	return device
+	sort.Strings(ids)
+	switch len(ids) {
+	case 0:
+		return "", errors.New("no computer execution endpoint is configured")
+	case 1:
+		return ids[0], nil
+	}
+	return "", fmt.Errorf("several computer endpoints are configured (%s); set a default device before running commands", strings.Join(ids, ", "))
 }
 
 func (s *Server) dispatchLocalTask(ctx context.Context, task localagent.Task) (probe.ToolResult, error) {
-	device := s.localAgentDevice()
+	device, err := s.localAgentDevice()
+	if err != nil {
+		return probe.ToolResult{}, err
+	}
 	operationID, err := newOperationID()
 	if err != nil {
 		return probe.ToolResult{}, err
@@ -914,7 +1016,10 @@ func (s *Server) executeLocalRequest(ctx context.Context, device string, request
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	item := s.localQueue.enqueue(task, device, s.localAgentWait()+10*time.Second)
+	item, err := s.localQueue.enqueue(task, device, s.localAgentWait()+10*time.Second)
+	if err != nil {
+		return errors.New("local task could not be recorded; the device was not asked to run it")
+	}
 	defer s.localQueue.cancel(operationID, "caller stopped waiting")
 	timer := time.NewTimer(s.localAgentWait())
 	defer timer.Stop()

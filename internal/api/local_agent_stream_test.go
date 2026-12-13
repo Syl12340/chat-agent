@@ -35,7 +35,7 @@ func TestLocalStreamReconnectUsesRecordedWrite(t *testing.T) {
 	}
 	executor := &localagent.Executor{Guard: guard, Store: store}
 	task := localagent.Task{Protocol: localagent.Protocol, OperationID: "op_reconnect", Kind: "write", Path: "check.txt", Content: "first write", ExpectedSHA256: "missing"}
-	item := server.localQueue.enqueue(task, device, time.Minute)
+	item := mustEnqueue(t, server.localQueue, task, device, time.Minute)
 	header := http.Header{"Authorization": {"Bearer " + token}, "X-Chat-Agent-ID": {device}}
 	conn, _, err := websocket.Dial(ctx, httpServer.URL, &websocket.DialOptions{HTTPHeader: header})
 	if err != nil {
@@ -129,7 +129,7 @@ func TestLocalStreamOutputAndCancel(t *testing.T) {
 	defer func() { stop(); <-done }()
 	task := localagent.Task{Protocol: localagent.Protocol, OperationID: "op_live", Kind: "exec", Action: "fixture"}
 	start := time.Now()
-	item := server.localQueue.enqueue(task, device, time.Minute)
+	item := mustEnqueue(t, server.localQueue, task, device, time.Minute)
 	select {
 	case got := <-item.output:
 		if got.Stream != "stdout" || got.Chunk != "fixture-live\n" {

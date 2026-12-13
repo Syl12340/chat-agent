@@ -54,7 +54,7 @@ func TestRemoteReceiptWakesInterruptedTurnOnce(t *testing.T) {
 	}
 	task := localagent.Task{Protocol: localagent.Protocol, OperationID: op, SessionID: info.ID,
 		RoleID: session.RoleID(), RequestID: requestID, Kind: "exec", Action: "fixture"}
-	s.localQueue.enqueue(task, from, time.Minute)
+	mustEnqueue(t, s.localQueue, task, from, time.Minute)
 	if s.localQueue.claim(from, nil, nil) == nil {
 		t.Fatal("fixture did not dispatch")
 	}

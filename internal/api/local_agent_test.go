@@ -73,7 +73,7 @@ func localRequest(t *testing.T, method, path string, body any, device, token str
 func TestLocalAgentTaskRoundTrip(t *testing.T) {
 	server := localAgentServer()
 	task := localagent.Task{Protocol: localagent.Protocol, OperationID: "op_test_1", Kind: "read", Path: "hello.txt"}
-	item := server.localQueue.enqueue(task, "dev-box", time.Minute)
+	item := mustEnqueue(t, server.localQueue, task, "dev-box", time.Minute)
 
 	claim := httptest.NewRecorder()
 	server.localAgentClaim(claim, localRequest(t, http.MethodPost, "/api/local-agent/v1/tasks/claim",
@@ -138,7 +138,7 @@ func TestLocalAgentRejectsForeignOrMismatchedReceipt(t *testing.T) {
 	server := localAgentServer()
 	server.config.LocalAgent.Devices["other-box"] = "other-token"
 	task := localagent.Task{Protocol: localagent.Protocol, OperationID: "op_bound", Kind: "read", Path: "hello.txt"}
-	server.localQueue.enqueue(task, "dev-box", time.Minute)
+	mustEnqueue(t, server.localQueue, task, "dev-box", time.Minute)
 	if claimed := server.localQueue.claim("dev-box", []string{"read"}, nil); claimed == nil {
 		t.Fatal("task was not claimed")
 	}
@@ -166,7 +166,7 @@ func TestLocalAgentReceiptSurvivesServerRestart(t *testing.T) {
 	statePath := filepath.Join(t.TempDir(), "operations.json")
 	queue := newLocalQueue(statePath)
 	task := localagent.Task{Protocol: localagent.Protocol, OperationID: "op_durable", SessionID: "chat_1", RoleID: "companion", RequestID: "request_1", Kind: "share", Artifacts: []string{"result.txt"}}
-	queue.enqueue(task, "dev-box", time.Minute)
+	mustEnqueue(t, queue, task, "dev-box", time.Minute)
 	if claimed := queue.claim("dev-box", []string{"artifact-metadata"}, nil); claimed == nil {
 		t.Fatal("task was not claimed")
 	}
@@ -202,7 +202,7 @@ func TestLocalAgentReceiptSurvivesServerRestart(t *testing.T) {
 func TestLocalAgentRefusesForeignDevice(t *testing.T) {
 	server := localAgentServer()
 	server.config.LocalAgent.Devices["other-box"] = "other-token"
-	server.localQueue.enqueue(localagent.Task{Protocol: localagent.Protocol, OperationID: "op_x", Kind: "read"}, "dev-box", time.Minute)
+	mustEnqueue(t, server.localQueue, localagent.Task{Protocol: localagent.Protocol, OperationID: "op_x", Kind: "read"}, "dev-box", time.Minute)
 
 	recorder := httptest.NewRecorder()
 	server.localAgentClaim(recorder, localRequest(t, http.MethodPost, "/api/local-agent/v1/tasks/claim",
@@ -215,7 +215,7 @@ func TestLocalAgentRefusesForeignDevice(t *testing.T) {
 // A task nobody claimed in time must fail the waiting caller instead of hanging.
 func TestLocalAgentExpiredTaskFailsCaller(t *testing.T) {
 	server := localAgentServer()
-	item := server.localQueue.enqueue(localagent.Task{Protocol: localagent.Protocol, OperationID: "op_stale", Kind: "read"}, "dev-box", -time.Second)
+	item := mustEnqueue(t, server.localQueue, localagent.Task{Protocol: localagent.Protocol, OperationID: "op_stale", Kind: "read"}, "dev-box", -time.Second)
 	if task := server.localQueue.claim("dev-box", nil, nil); task != nil {
 		t.Fatalf("an expired task was handed out: %+v", task)
 	}
@@ -232,7 +232,7 @@ func TestLocalAgentExpiredTaskFailsCaller(t *testing.T) {
 func TestRunningLocalCancellationWaitsForEndpointTerminalReceipt(t *testing.T) {
 	server := localAgentServer()
 	task := localagent.Task{Protocol: localagent.Protocol, OperationID: "op_cancel_wait", SessionID: "chat_one", RoleID: "companion", Kind: "exec", Action: "render"}
-	item := server.localQueue.enqueue(task, "dev-box", time.Minute)
+	item := mustEnqueue(t, server.localQueue, task, "dev-box", time.Minute)
 	if claimed := server.localQueue.claim("dev-box", []string{"exec", "cancel-poll"}, []string{"render"}); claimed == nil {
 		t.Fatal("task was not claimed")
 	}
@@ -267,4 +267,13 @@ func TestRunningLocalCancellationWaitsForEndpointTerminalReceipt(t *testing.T) {
 	if !ok || view.Status != "canceled" || view.CompletedAt == nil || view.RetainUntil.Before(view.CompletedAt.Add(6*24*time.Hour)) {
 		t.Fatalf("terminal operation was not retained: %+v", view)
 	}
+}
+
+func mustEnqueue(t *testing.T, queue *localQueue, task localagent.Task, device string, ttl time.Duration) *localPending {
+	t.Helper()
+	item, err := queue.enqueue(task, device, ttl)
+	if err != nil {
+		t.Fatalf("enqueue %s: %v", task.OperationID, err)
+	}
+	return item
 }

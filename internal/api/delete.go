@@ -65,6 +65,10 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Tasks on a paired computer are keyed by operation, not by conversation, so
+	// nothing else removes them: without this a device could still claim work for a
+	// conversation the person already deleted.
+	s.localQueue.forgetSession(id)
 	if err := s.images.DeleteSession(id); err != nil {
 		writeJSON(w, 503, map[string]any{"error": "删除已登记，但图片尚未完全清理；请再次删除以继续", "delete_id": deleteID})
 		return
