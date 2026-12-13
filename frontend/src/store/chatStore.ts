@@ -1025,7 +1025,7 @@ export class ChatStore {
           const receipt = await this.client.json<{ id: string }>(`/api/sessions/${encodeURIComponent(sid)}/turns/${encodeURIComponent(pending.request_id)}`, { signal: controller.signal })
           if (receipt.id === pending.request_id && epoch === this.sessionEpoch && this.pendingSubmission === pending) {
             this.savePendingSubmission(null)
-            if (!pending.preserveDraft) this.clearImageDrafts(false)
+            if (!pending.preserveDraft) this.clearSubmittedImages(pending.image_ids)
             this.setNotice('已确认上一条消息送达。')
           }
         } catch {
@@ -1061,7 +1061,7 @@ export class ChatStore {
       )
       if (matched) {
         this.savePendingSubmission(null)
-        if (!pending.preserveDraft) this.clearImageDrafts(false)
+        if (!pending.preserveDraft) this.clearSubmittedImages(pending.image_ids)
         this.noticeText = ''
       }
     }
@@ -1147,6 +1147,23 @@ export class ChatStore {
       }
     }
     this.draftImages = []
+  }
+
+  // A receipt confirms the message that was sent, not the draft as it stands when the
+  // confirmation arrives. Someone who adds an image while the previous send is still
+  // being confirmed keeps it, because it was never part of that submission.
+  private clearSubmittedImages(imageIDs: string[] | undefined): void {
+    if (!imageIDs || imageIDs.length === 0) return
+    const submitted = new Set(imageIDs)
+    const kept: ImageDraft[] = []
+    for (const draft of this.draftImages) {
+      if (draft.remoteId && submitted.has(draft.remoteId)) {
+        URL.revokeObjectURL(draft.url)
+        continue
+      }
+      kept.push(draft)
+    }
+    this.draftImages = kept
   }
 
   private storedSubmissions(): PendingSubmission[] {
@@ -1423,7 +1440,7 @@ export class ChatStore {
       })
       if (!stillPending()) return
       this.savePendingSubmission(null)
-      if (!pending.preserveDraft) this.clearImageDrafts(false)
+      if (!pending.preserveDraft) this.clearSubmittedImages(pending.image_ids)
       await this.refreshHistory()
     } catch (error) {
       if (!stillPending()) return
@@ -1437,7 +1454,7 @@ export class ChatStore {
           if (!stillPending()) return
           if (receipt.id === pending.request_id) {
             this.savePendingSubmission(null)
-            if (!pending.preserveDraft) this.clearImageDrafts(false)
+            if (!pending.preserveDraft) this.clearSubmittedImages(pending.image_ids)
             this.setNotice('已确认上一条消息送达。')
             await this.refreshHistory()
             return
