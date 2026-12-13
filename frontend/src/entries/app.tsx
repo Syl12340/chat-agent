@@ -16,6 +16,7 @@ import { ComposerDock } from '../components/ComposerDock.tsx'
 import { LayoutShell } from '../components/LayoutShell.tsx'
 import { MessageTurn } from '../components/MessageTurn.tsx'
 import { PersistentSurfaceCard, PresentationView } from '../components/PresentationView.tsx'
+import { detachedSurfaces } from '../components/surfaceAttachment.ts'
 import { applyThemePreference, readThemePreference, SettingsModal } from '../components/SettingsModal.tsx'
 import modalCss from '../components/Modals.module.css'
 import { chatStore, useChatStore } from '../store/chatStore.ts'
@@ -67,6 +68,7 @@ function compactUsageTokens(value: number): string {
 
 function ChatApp() {
   const snap = useChatStore()
+  const detached = detachedSurfaces(snap.turns, snap.surfaces)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readRailCollapsed)
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false)
   const [commandOpen, setCommandOpen] = useState(false)
@@ -677,9 +679,9 @@ function ChatApp() {
             ))}
           </div>
         )}
-        {snap.surfaces.some(surface => !surface.view.turn_id) && (
-          <section className={appCss.surfacesStack} aria-label="会话固定面板">
-            {snap.surfaces.filter(surface => !surface.view.turn_id).map(surface => (
+        {detached.length > 0 && (
+          <section className={appCss.surfacesStack} aria-label="会话面板与更早的互动卡片">
+            {detached.map(surface => (
               <PersistentSurfaceCard
                 key={`${surface.id}:${surface.revision}`}
                 item={surface}
