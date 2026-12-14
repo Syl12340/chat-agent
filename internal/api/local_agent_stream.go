@@ -222,7 +222,7 @@ func (s *Server) localAgentStream(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				receipt := *frame.Receipt
-				item, _, err := s.localQueue.complete(device, receipt)
+				item, _, reconciled, err := s.localQueue.complete(device, receipt)
 				if err != nil {
 					// An invalid result is not acknowledged. Unknown completed
 					// operations are left in the endpoint's bounded outbox.
@@ -231,7 +231,7 @@ func (s *Server) localAgentStream(w http.ResponseWriter, r *http.Request) {
 				if write(localagent.StreamFrame{Type: "task_ack", OperationID: receipt.OperationID, RequestSHA256: receipt.RequestSHA256}) != nil {
 					return
 				}
-				if item == nil {
+				if item == nil && reconciled {
 					s.resumeReconciledRemote(receipt.OperationID)
 				}
 				active = ""

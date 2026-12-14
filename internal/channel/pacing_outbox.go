@@ -18,9 +18,9 @@ const (
 	// A fragment shorter than this is glued to its neighbour; "嗯。" on its own is
 	// not a bubble anybody sends on purpose.
 	bubbleMinRunes = 6
-	// Upper bound on bubbles per reply. Three matches the web projection, so both
-	// surfaces show the same shape of answer.
-	bubbleLimit = 3
+	// Upper bound on bubbles per reply. Shared with the web projection and the
+	// AstrBot gateway so all surfaces show the same shape of answer.
+	bubbleLimit = MaxReplyBubbles
 
 	firstBaseDelay    = 500 * time.Millisecond
 	firstPerRuneDelay = 35 * time.Millisecond

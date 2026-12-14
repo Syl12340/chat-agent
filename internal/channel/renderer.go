@@ -95,6 +95,11 @@ func explicitBubbles(text string) ([]string, bool) {
 	return parts, explicit
 }
 
+// MaxReplyBubbles is the most IM messages one reply is projected onto. The web
+// projection, the pacing planner and the AstrBot gateway all validate against this
+// one limit instead of each keeping their own copy.
+const MaxReplyBubbles = 3
+
 // RenderBubbles projects a short conversational reply into at most three IM
 // messages. It mirrors the web projection: explicit legacy separators and
 // short blank-line paragraphs may split, while Markdown structures remain one
@@ -117,7 +122,7 @@ func RenderBubbles(input string) []string {
 	if utf8.RuneCountInString(text) > 1200 || structuredReply(visible) {
 		return []string{strings.TrimSpace(visible)}
 	}
-	if len(parts) < 2 || len(parts) > 3 {
+	if len(parts) < 2 || len(parts) > MaxReplyBubbles {
 		return []string{strings.TrimSpace(visible)}
 	}
 	for _, part := range parts {

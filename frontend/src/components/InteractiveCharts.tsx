@@ -1,5 +1,6 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import css from './InteractiveCharts.module.css'
+import { clampControl, flowGraph } from './chartModel.ts'
 
 type Fields = Record<string, unknown>
 type Point = { x: number; y: number }
@@ -14,24 +15,11 @@ const fmt = (v: number) => String(+v.toPrecision(4))
 const xy = (p: Point) => '(' + fmt(p.x) + ', ' + fmt(p.y) + ')'
 
 function flow(props: Fields) {
-  if (!Array.isArray(props.nodes) || !props.nodes.length || props.nodes.length > 32 ||
-      !Array.isArray(props.edges) || props.edges.length > 64) return null
-  const labels = new Map<string, string>()
-  const edges = new Map<string, Array<{ to: string; label: string }>>()
-  for (const n of props.nodes) {
-    if (!object(n) || !label(n.id) || !label(n.label) || labels.has(label(n.id))) return null
-    labels.set(label(n.id), label(n.label))
-  }
-  for (const e of props.edges) {
-    if (!object(e) || !labels.has(label(e.from)) || !labels.has(label(e.to))) return null
-    const from = label(e.from)
-    const list = edges.get(from) || []
-    list.push({ to: labels.get(label(e.to))!, label: label(e.label) })
-    edges.set(from, list)
-  }
-  return <ol className={css.flow}>{Array.from(labels, ([id, title]) =>
+  const model = flowGraph(props)
+  if (!model) return null
+  return <ol className={css.flow}>{model.map(({ id, title, links }) =>
     <li key={id}><strong>{title}</strong>
-      {edges.get(id)?.map((e, i) => <div key={i}><span>{e.label} → </span>{e.to}</div>)}
+      {links.map((e, i) => <div key={i}><span>{e.label} → </span>{e.to}</div>)}
     </li>)}</ol>
 }
 
@@ -121,7 +109,10 @@ function sine(src: Fields, title: string, values: Partial<Record<Control, number
     {(Object.keys(controls) as Control[]).filter(k => allowed.includes(k)).map(key => {
       const [name, min, max] = controls[key]
       return <label key={key}>{name}<input type="range" min={min} max={max} step={key === 'phase' ? .01 : .1}
-        value={params[key]} aria-label={name} onChange={e => update(key, e.currentTarget.valueAsNumber)} />
+        value={params[key]} aria-label={name} onChange={e => {
+          const next = clampControl(e.currentTarget.valueAsNumber, min, max)
+          if (next !== undefined) update(key, next)
+        }} />
         <output>{fmt(params[key])}</output></label>
     })}
   </>
@@ -129,6 +120,11 @@ function sine(src: Fields, title: string, values: Partial<Record<Control, number
 
 export function InteractiveChart({ type, title, props, source }: { type: string; title: string; props: Fields; source: string }) {
   const [values, setValues] = useState<Partial<Record<Control, number>>>({})
+  // A different source is a different chart: its controls start from its own values,
+  // never from slider positions left behind by the previous chart.
+  useEffect(() => {
+    setValues({})
+  }, [source])
   let graph: ReactNode = null
   const src = props.source
   if (type === 'diagram.flow') graph = flow(props)

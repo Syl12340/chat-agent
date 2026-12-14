@@ -25,6 +25,9 @@ from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.star import Context, Star
 
 
+MAX_DELIVERY_WORKERS = 32
+
+
 def _message_segments(chain):
     segments = []
     attachments = 0
@@ -79,6 +82,9 @@ class Main(Star):
         self._closing = False
         self._inflight = {}
         self._poll_task = None
+        self._delivery_queues = {}
+        self._delivery_workers = set()
+        self._delivery_slots = None
         if self.config.get("enabled", False):
             self._poll_task = asyncio.create_task(self._poll_deliveries())
 
@@ -181,7 +187,7 @@ class Main(Star):
             try:
                 status, delivery = await asyncio.to_thread(self._request, "GET", "/hooks/astrbot/v1/deliveries/next", None, True)
                 if status == 200 and isinstance(delivery, dict):
-                    await self._deliver(delivery)
+                    self._dispatch_delivery(delivery)
                 elif status not in (204,):
                     await asyncio.sleep(max(interval, 2))
                     continue
@@ -192,6 +198,34 @@ class Main(Star):
                 await asyncio.sleep(max(interval, 2))
                 continue
             await asyncio.sleep(interval)
+
+    def _dispatch_delivery(self, delivery):
+        # One ordered queue per conversation, driven by its own worker: a slow
+        # multi-bubble delivery or an ACK retry in one chat must not stop polling or
+        # hold up every other conversation. A global semaphore bounds the workers.
+        target = str(delivery.get("target", ""))
+        queue = self._delivery_queues.get(target)
+        if queue is None:
+            queue = asyncio.Queue()
+            self._delivery_queues[target] = queue
+            task = asyncio.create_task(self._delivery_worker(target, queue))
+            self._delivery_workers.add(task)
+            task.add_done_callback(self._delivery_workers.discard)
+        queue.put_nowait(delivery)
+
+    async def _delivery_worker(self, target, queue):
+        try:
+            while True:
+                delivery = await queue.get()
+                try:
+                    if self._delivery_slots is None:
+                        self._delivery_slots = asyncio.Semaphore(MAX_DELIVERY_WORKERS)
+                    async with self._delivery_slots:
+                        await self._deliver(delivery)
+                finally:
+                    queue.task_done()
+        except asyncio.CancelledError:
+            return
 
     async def _deliver(self, delivery):
         delivery_id = str(delivery.get("delivery_id", ""))
@@ -207,18 +241,28 @@ class Main(Star):
             for text in messages:
                 if not isinstance(text, str) or not text.strip():
                     raise ValueError("invalid delivery message")
+                if interrupted.is_set():
+                    state = "unknown"
+                    break
                 if sent:
                     try:
                         await asyncio.wait_for(interrupted.wait(), timeout=min(1.8, 0.45 + 0.025 * len(text)))
-                        state = "unknown"
-                        break
                     except asyncio.TimeoutError:
                         pass
+                if interrupted.is_set():
+                    state = "unknown"
+                    break
                 accepted = await self.context.send_message(target, MessageChain().message(text))
                 if accepted is False:
                     state = "unknown" if sent else "failed"
                     break
                 sent += 1
+                if interrupted.is_set():
+                    # The last bubble can be interrupted while it is being sent too.
+                    state = "unknown"
+        except ValueError as error:
+            logger.error(f"chat-agent gateway delivery invalid: {type(error).__name__}")
+            state = "unknown" if sent else "failed"
         except Exception as error:
             logger.error(f"chat-agent gateway delivery uncertain: {type(error).__name__}")
             state = "unknown"
@@ -246,9 +290,13 @@ class Main(Star):
 
     async def terminate(self):
         self._closing = True
+        workers = [task for task in self._delivery_workers if not task.done()]
+        for task in workers:
+            task.cancel()
         if self._poll_task is not None:
             self._poll_task.cancel()
+        for task in ([self._poll_task] if self._poll_task is not None else []) + workers:
             try:
-                await self._poll_task
+                await task
             except asyncio.CancelledError:
                 pass

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +16,15 @@ import (
 // Bounded by the persisted run-state budget. A large or mixed batch continues
 // normally; it must never wait for a subset before dispatching other calls.
 const MaxReceiptGroup = 16
+
+const (
+	// Three failed reads in a row is taken as the job being unreachable. One
+	// transient failure must not wake the model with a made-up state.
+	receiptRefreshFailures = 3
+	// How long waitAny joins readers it has already canceled. A backend that ignores
+	// its context must not hold the scheduler or its resident slot.
+	receiptDrainGrace = 250 * time.Millisecond
+)
 
 type watchedReceipt struct {
 	cursor            ReceiptCursor
@@ -68,7 +78,11 @@ func (g *receiptGroup) capture(signature string) func(receiptMonitor, string, fu
 	return func(m receiptMonitor, value string, read func(context.Context) (string, error)) {
 		p := m.point
 		status, pending := readReceipt(value, p.PendingOperationID)
-		if !pending || len(*g) >= MaxReceiptGroup || !storage.ValidID(p.WaitingTool) {
+		if !pending || !storage.ValidID(p.WaitingTool) {
+			return
+		}
+		if len(*g) >= MaxReceiptGroup {
+			log.Printf("receipt group truncated at %d operations tool=%q operation=%q step=%d", MaxReceiptGroup, p.WaitingTool, p.PendingOperationID, p.Step)
 			return
 		}
 		m.capture = nil
@@ -112,6 +126,7 @@ func (g receiptGroup) merge(current receiptGroup, results []ToolResult, tools *T
 		}
 		if next.find(old.cursor) < 0 {
 			if len(next) == MaxReceiptGroup {
+				log.Printf("receipt group truncated at %d operations tool=%q operation=%q", MaxReceiptGroup, old.cursor.Tool, old.cursor.OperationID)
 				return nil, false
 			}
 			next = append(next, old)
@@ -141,15 +156,22 @@ func (r watchedReceipt) refresh(ctx context.Context) (changed *ReceiptCursor, er
 		return nil, ctx.Err()
 	}
 	value, readErr := r.read(child)
-	if readErr == nil && sha256.Sum256([]byte(value)) == r.digest {
+	if readErr != nil {
+		// A canceled round is not a failed job. Report the cancellation so the
+		// caller stops, instead of waking the model with a made-up "unavailable".
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, readErr
+	}
+	if sha256.Sum256([]byte(value)) == r.digest {
 		return nil, nil
 	}
 	c := r.cursor
-	c.Status = "unavailable"
-	if readErr == nil {
-		if status, _ := readReceipt(value, c.OperationID); status != "" {
-			c.Status = status
-		}
+	if status, _ := readReceipt(value, c.OperationID); status != "" {
+		c.Status = status
+	} else {
+		c.Status = "unavailable"
 	}
 	return &c, nil
 }
@@ -157,6 +179,9 @@ func (r watchedReceipt) refresh(ctx context.Context) (changed *ReceiptCursor, er
 // A step has one scheduler reservation, even when multiple endpoints are
 // involved. Never modify settled tool messages or manufacture tool call IDs.
 func (g receiptGroup) park(ctx context.Context, wake func() bool) (changed *ReceiptCursor, err error) {
+	if len(g) == 0 {
+		return nil, nil
+	}
 	if wake() {
 		return nil, nil
 	}
@@ -173,6 +198,7 @@ func (g receiptGroup) park(ctx context.Context, wake func() bool) (changed *Rece
 		point.PendingOperations = append(point.PendingOperations, r.cursor)
 	}
 	m.mark(point)
+	failures := make([]int, len(g))
 	err = m.park(ctx, point, func(c context.Context) error {
 		ticker := time.NewTicker(650 * time.Millisecond)
 		defer ticker.Stop()
@@ -192,13 +218,13 @@ func (g receiptGroup) park(ctx context.Context, wake func() bool) (changed *Rece
 			}
 			for _, r := range g {
 				if r.monitor.authorized != nil {
-					if err := r.monitor.authorized(r.monitor.parent); err != nil {
+					if err := r.monitor.authorized(c); err != nil {
 						return err
 					}
 				}
 			}
 			var err error
-			changed, err = g.waitAny(c, wake)
+			changed, err = g.waitAny(c, wake, failures)
 			if err != nil || changed != nil || wake() {
 				return err
 			}
@@ -207,21 +233,43 @@ func (g receiptGroup) park(ctx context.Context, wake func() bool) (changed *Rece
 	return changed, err
 }
 
-func (g receiptGroup) waitAny(ctx context.Context, wake func() bool) (*ReceiptCursor, error) {
+// waitAny reads every watched job once and reports the first that changed.
+//
+// A failed read is retried on the next round; three in a row is taken as the job
+// being unreachable, which wakes the model with an explicit "unavailable" state. A
+// round that ends without an answer must not hold the scheduler: the readers are
+// canceled and only briefly joined, so one stuck backend cannot keep the turn
+// parked forever.
+func (g receiptGroup) waitAny(ctx context.Context, wake func() bool, failures []int) (*ReceiptCursor, error) {
 	round, cancel := context.WithCancel(ctx)
-	var reads sync.WaitGroup
-	defer func() { cancel(); reads.Wait() }()
 	type update struct {
+		index  int
 		cursor *ReceiptCursor
 		err    error
 	}
 	results := make(chan update, len(g))
-	for _, r := range g {
+	var reads sync.WaitGroup
+	for i, r := range g {
 		reads.Go(func() {
 			cursor, err := r.refresh(round)
-			results <- update{cursor, err}
+			results <- update{i, cursor, err}
 		})
 	}
+	defer func() {
+		cancel()
+		drained := make(chan struct{})
+		go func() {
+			reads.Wait()
+			close(drained)
+		}()
+		select {
+		case <-drained:
+		case <-time.After(receiptDrainGrace):
+			for _, r := range g {
+				log.Printf("receipt group reader still draining tool=%q operation=%q step=%d", r.cursor.Tool, r.cursor.OperationID, r.monitor.point.Step)
+			}
+		}
+	}()
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	for left := len(g); left > 0; {
@@ -234,7 +282,19 @@ func (g receiptGroup) waitAny(ctx context.Context, wake func() bool) (*ReceiptCu
 			}
 		case result := <-results:
 			left--
-			if result.err != nil || result.cursor != nil {
+			if result.err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				failures[result.index]++
+				if failures[result.index] >= receiptRefreshFailures {
+					c := g[result.index].cursor
+					c.Status = "unavailable"
+					return &c, nil
+				}
+				continue
+			}
+			if result.cursor != nil {
 				return result.cursor, result.err
 			}
 		}

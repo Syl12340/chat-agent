@@ -177,6 +177,21 @@ function ChatApp() {
   useEffect(() => {
     applyThemePreference(readThemePreference())
     if ('serviceWorker' in navigator && window.isSecureContext && !/ChatAgentAndroid\//.test(navigator.userAgent)) {
+      let shellController: ServiceWorker | null = navigator.serviceWorker.controller
+      let reloadingShell = false
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        const next = navigator.serviceWorker.controller
+        if (!shellController) {
+          // The first controller only takes over an uncontrolled page; that is not an update.
+          shellController = next
+          return
+        }
+        if (reloadingShell || next === shellController) return
+        // A newer worker now serves this page. Reload exactly once so a live draft never
+        // mixes the previous JS and CSS with the new shell's assets.
+        reloadingShell = true
+        location.reload()
+      })
       void navigator.serviceWorker.register('/sw.js').then(registration => {
         shellWorker.current = registration
         if (registration.waiting) setUpdateReady(true)
@@ -340,7 +355,6 @@ function ChatApp() {
     setUpdating(true)
     const registration = shellWorker.current
     if (registration?.waiting) {
-      navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true })
       registration.waiting.postMessage('apply-shell-update')
       return
     }

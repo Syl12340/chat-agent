@@ -27,3 +27,21 @@ test('every card is reachable when no turn window is loaded', () => {
   const surfaces = [surface('a', 't1'), surface('b', 't2'), surface('p', undefined)]
   assert.equal(detachedSurfaces([], surfaces).length, 3)
 })
+
+test('a repeated surface id is drawn once, at its highest revision', () => {
+  const older = { id: 'dup', revision: 1, created_at: '2026-01-01T00:00:00Z', view: { turn_id: 'gone' } }
+  const newer = { id: 'dup', revision: 3, created_at: '2026-01-01T00:00:00Z', view: { turn_id: 'gone' } }
+  const detached = detachedSurfaces([], [older, newer])
+  assert.equal(detached.length, 1)
+  assert.equal(detached[0].revision, 3)
+})
+
+test('detached cards come out in a deterministic order whatever the input order is', () => {
+  const surfaces = [
+    { id: 'b', revision: 1, created_at: '2026-01-02T00:00:00Z', view: {} },
+    { id: 'a', revision: 1, created_at: '2026-01-01T00:00:00Z', view: {} },
+    { id: 'c', revision: 1, created_at: '2026-01-02T00:00:00Z', view: {} },
+  ]
+  assert.deepEqual(detachedSurfaces([], surfaces).map(item => item.id), ['b', 'c', 'a'])
+  assert.deepEqual(detachedSurfaces([], [...surfaces].reverse()).map(item => item.id), ['b', 'c', 'a'])
+})

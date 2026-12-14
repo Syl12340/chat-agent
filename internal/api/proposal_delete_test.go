@@ -130,7 +130,7 @@ func TestProposalReviewAndConversationDeletion(t *testing.T) {
 		t.Fatal("claim failed")
 	}
 	request("DELETE", base, "", 409)
-	if _, _, err := s.localQueue.complete("dev-box", localagent.Receipt{Protocol: localagent.Protocol, OperationID: task.OperationID, RequestSHA256: localTaskDigest(task), Status: "completed"}); err != nil {
+	if _, _, _, err := s.localQueue.complete("dev-box", localagent.Receipt{Protocol: localagent.Protocol, OperationID: task.OperationID, RequestSHA256: localTaskDigest(task), Status: "completed"}); err != nil {
 		t.Fatal(err)
 	}
 	task.OperationID = "op_pending"

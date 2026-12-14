@@ -30,12 +30,20 @@ func (j *shellJobs) canDispatch(job *liveShellJob) bool {
 }
 
 func (j *shellJobs) scheduleLocked() {
-	for len(j.queue) > 0 {
-		next := j.queue[0]
+	for i := 0; i < len(j.queue); {
+		next := j.queue[i]
 		if !j.canDispatch(next) {
-			return
+			if !next.shared {
+				// A writer is an exclusive barrier: no reader behind it may pass.
+				return
+			}
+			// A reader may only be waiting on its own session or on both shared slots.
+			// Another session's reader can still take a free slot without passing a
+			// writer, so keep scanning instead of blocking the whole queue on the head.
+			i++
+			continue
 		}
-		j.queue = j.queue[1:]
+		j.queue = append(j.queue[:i], j.queue[i+1:]...)
 		next.started = true
 		close(next.ready)
 	}
@@ -94,6 +102,10 @@ func (b *shellSpool) writeText(data []byte) {
 		b.pending = nil
 	}
 	remaining := shellLogLimit - b.n
+	if remaining <= 0 {
+		b.stop()
+		return
+	}
 	chunk := data[:min(len(data), remaining)]
 	full := len(chunk)
 	for i := len(chunk) - 1; i >= max(0, len(chunk)-utf8.UTFMax); i-- {
@@ -143,6 +155,9 @@ func (j *shellJobs) logPage(id, suffix string, offset, total int, prefix string)
 	}
 	size := int(info.Size())
 	start := min(offset, size)
+	if start < 0 {
+		start = 0
+	}
 	buf := make([]byte, min(4104, size-start))
 	n, err := f.ReadAt(buf, int64(start))
 	if err != nil && err != io.EOF {

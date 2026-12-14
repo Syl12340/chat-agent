@@ -123,7 +123,7 @@ func TestLostEndpointDoesNotBlockForeverOrReplay(t *testing.T) {
 		t.Fatal("task replayed")
 	}
 	receipt := localagent.Receipt{Protocol: localagent.Protocol, OperationID: task.OperationID, RequestSHA256: localTaskDigest(task), Status: "completed"}
-	if _, _, err := q.complete("dev-box", receipt); err != nil || q.operations[task.OperationID].Status != "completed" {
+	if _, _, _, err := q.complete("dev-box", receipt); err != nil || q.operations[task.OperationID].Status != "completed" {
 		t.Fatalf("late receipt: %v", err)
 	}
 }

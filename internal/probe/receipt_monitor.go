@@ -11,6 +11,9 @@ type receiptMonitor struct {
 	parent     context.Context
 	point      Checkpoint
 	limit      time.Duration
+	// maxWait caps how long one job may keep a turn parked. Zero means the default
+	// bound below; tests may set a shorter one.
+	maxWait    time.Duration
 	park       func(context.Context, Checkpoint, func(context.Context) error) error
 	mark       func(Checkpoint)
 	check      func() error
@@ -18,14 +21,55 @@ type receiptMonitor struct {
 	capture    func(receiptMonitor, string, func(context.Context) (string, error))
 }
 
-// observe never calls a generic dispatcher. The registered tool supplies its
-// own read-only closure. Each read keeps a deadline, the wait has no wall timer.
-func (m receiptMonitor) observe(value string, wake func() bool, read func(context.Context) (string, error)) (string, error) {
-	var rec struct {
-		ID          string `json:"operation_id"`
-		Status      string `json:"status"`
-		Interactive bool   `json:"interactive"`
+// receiptMonitorTick is how often a parked turn re-reads its job. A variable so tests
+// can shrink it.
+var receiptMonitorTick = 650 * time.Millisecond
+
+// receiptMonitorMaxWait is the wall clock ceiling for one parked job. A running job
+// that never changes must eventually hand control back for a check, not poll forever.
+const receiptMonitorMaxWait = 24 * time.Hour
+
+// receiptHeader is the part of a receipt that says what a job is doing, not what the
+// clock says around it.
+type receiptHeader struct {
+	ID          string `json:"operation_id"`
+	Status      string `json:"status"`
+	Interactive bool   `json:"interactive"`
+	Error       string `json:"error"`
+	ExitCode    *int   `json:"exit_code"`
+}
+
+// receiptChangedSignificantly tells a real state change from a heartbeat. A running
+// job whose updated_at ticks or whose keys reorder is still the same waiting job. Only
+// a new status, an interactive turn, a different operation, or an error or exit code
+// appearing is worth waking the model for.
+func receiptChangedSignificantly(prevRaw, currRaw string) bool {
+	var prev, curr receiptHeader
+	if json.Unmarshal([]byte(prevRaw), &prev) != nil {
+		return true
 	}
+	if json.Unmarshal([]byte(currRaw), &curr) != nil {
+		return false
+	}
+	if curr.ID != prev.ID || curr.Status != prev.Status || curr.Interactive != prev.Interactive {
+		return true
+	}
+	if curr.Error != prev.Error {
+		return true
+	}
+	if (curr.ExitCode == nil) != (prev.ExitCode == nil) {
+		return true
+	}
+	return curr.ExitCode != nil && *curr.ExitCode != *prev.ExitCode
+}
+
+// observe never calls a generic dispatcher. The registered tool supplies its
+// own read-only closure. Each read keeps a deadline.
+func (m receiptMonitor) observe(value string, wake func() bool, read func(context.Context) (string, error)) (string, error) {
+	if m.park == nil || m.mark == nil || read == nil || wake == nil {
+		return value, nil
+	}
+	var rec receiptHeader
 	if json.Unmarshal([]byte(value), &rec) != nil || rec.ID == "" || rec.ID != m.point.PendingOperationID || rec.Interactive || wake() {
 		return value, nil
 	}
@@ -36,8 +80,19 @@ func (m receiptMonitor) observe(value string, wake func() bool, read func(contex
 	}
 	m.point.ReceiptStatus = rec.Status
 	m.mark(m.point)
-	err := m.park(m.parent, m.point, func(ctx context.Context) error {
-		ticker := time.NewTicker(650 * time.Millisecond)
+	wait := m.parent
+	if wait == nil {
+		wait = context.Background()
+	}
+	bound := m.maxWait
+	if bound <= 0 {
+		bound = receiptMonitorMaxWait
+	}
+	wait, cancelWait := context.WithTimeout(wait, bound)
+	defer cancelWait()
+	failures := 0
+	err := m.park(wait, m.point, func(ctx context.Context) error {
+		ticker := time.NewTicker(receiptMonitorTick)
 		defer ticker.Stop()
 		for {
 			select {
@@ -46,6 +101,13 @@ func (m receiptMonitor) observe(value string, wake func() bool, read func(contex
 			case <-ticker.C:
 			}
 			if wake() {
+				// A wake signal is not a receipt: read once with a short deadline so
+				// the caller is not handed the state from before the wake.
+				freshCtx, cancelFresh := context.WithTimeout(ctx, 2*time.Second)
+				if fresh, freshErr := read(freshCtx); freshErr == nil {
+					value = fresh
+				}
+				cancelFresh()
 				return nil
 			}
 			if m.check != nil {
@@ -58,17 +120,34 @@ func (m receiptMonitor) observe(value string, wake func() bool, read func(contex
 					return err
 				}
 			}
-			d := m.limit
-			if d <= 0 || d > 12*time.Second {
-				d = 12 * time.Second
+			limit := m.limit
+			if limit <= 0 || limit > 12*time.Second {
+				limit = 12 * time.Second
 			}
-			child, cancel := context.WithTimeout(ctx, d)
-			current, err := read(child)
-			cancel()
-			if err != nil {
-				return err
+			child, cancelRead := context.WithTimeout(ctx, limit)
+			current, readErr := read(child)
+			cancelRead()
+			if readErr != nil {
+				// A failed read is retried. Three in a row is an unreachable job and is
+				// reported so the caller can check it another way.
+				failures++
+				if failures >= receiptRefreshFailures {
+					return nil
+				}
+				continue
 			}
-			if current != value {
+			failures = 0
+			var header receiptHeader
+			if json.Unmarshal([]byte(current), &header) != nil {
+				// A receipt that cannot be read is not evidence of a state change.
+				// Retry it like a failed read; three in a row wakes the caller.
+				failures++
+				if failures >= receiptRefreshFailures {
+					return nil
+				}
+				continue
+			}
+			if receiptChangedSignificantly(value, current) {
 				value = current
 				return nil
 			}

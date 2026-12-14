@@ -42,7 +42,7 @@ func TestDetachedLocalJobCanBeObservedWithoutCrossSessionLeak(t *testing.T) {
 		t.Fatalf("claimed = %+v", claimed)
 	}
 	receipt := localagent.Receipt{Protocol: localagent.Protocol, OperationID: operation, RequestSHA256: localTaskDigest(*claimed), Status: "completed", Output: "rendered", CompletedAt: time.Now().UTC()}
-	if _, _, err := server.localQueue.complete("dev-box", receipt); err != nil {
+	if _, _, _, err := server.localQueue.complete("dev-box", receipt); err != nil {
 		t.Fatal(err)
 	}
 	status, err := server.runLocalJobStatus(json.RawMessage(`{"operation_id":"`+operation+`"}`), scope)
@@ -176,7 +176,7 @@ func TestLocalAgentReceiptSurvivesServerRestart(t *testing.T) {
 	if restored, ok := restarted.tasks[task.OperationID]; !ok || restored.SessionID != task.SessionID || restored.RoleID != task.RoleID || restored.RequestID != task.RequestID || localTaskDigest(restored) != localTaskDigest(task) {
 		t.Fatalf("full task identity did not survive restart: %+v ok=%v", restored, ok)
 	}
-	if _, found, err := restarted.complete("dev-box", receipt); err != nil || found {
+	if _, found, _, err := restarted.complete("dev-box", receipt); err != nil || found {
 		t.Fatalf("late completion failed: active=%v err=%v", found, err)
 	}
 	reopened := newLocalQueue(statePath)
@@ -252,7 +252,7 @@ func TestRunningLocalCancellationWaitsForEndpointTerminalReceipt(t *testing.T) {
 	default:
 	}
 	receipt := localagent.Receipt{Protocol: localagent.Protocol, OperationID: task.OperationID, RequestSHA256: localTaskDigest(task), Status: "canceled", Error: "endpoint stopped the process", CompletedAt: time.Now().UTC()}
-	if _, active, err := server.localQueue.complete("dev-box", receipt); err != nil || !active {
+	if _, active, _, err := server.localQueue.complete("dev-box", receipt); err != nil || !active {
 		t.Fatalf("terminal cancellation was rejected: active=%v err=%v", active, err)
 	}
 	select {

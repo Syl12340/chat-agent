@@ -1,0 +1,189 @@
+"""Unit tests for the AstrBot transport bridge.
+
+AstrBot is not installed in this environment, so the small surface main.py imports is
+stubbed before loading the module. That keeps these tests about scheduling and
+interruption, not about the AstrBot runtime.
+"""
+
+import asyncio
+import importlib.util
+import sys
+import types
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+class _Logger:
+    def __getattr__(self, name):
+        return lambda *args, **kwargs: None
+
+
+class _MessageChain:
+    def __init__(self):
+        self.text = None
+
+    def message(self, text):
+        self.text = text
+        return self
+
+
+class _Filter:
+    class EventMessageType:
+        ALL = "all"
+
+    def event_message_type(self, *args, **kwargs):
+        def decorate(function):
+            return function
+
+        return decorate
+
+
+class _Star:
+    def __init__(self, context=None):
+        self.context = context
+
+
+def _install_stubs():
+    astrbot = types.ModuleType("astrbot")
+    api = types.ModuleType("astrbot.api")
+    api.AstrBotConfig = dict
+    api.logger = _Logger()
+    api.message_components = types.SimpleNamespace(
+        **{name: type(name, (), {}) for name in ("Plain", "Face", "Reply", "Poke", "Image", "Record", "File")}
+    )
+    event = types.ModuleType("astrbot.api.event")
+    event.AstrMessageEvent = type("AstrMessageEvent", (), {})
+    event.MessageChain = _MessageChain
+    event.filter = _Filter()
+    star = types.ModuleType("astrbot.api.star")
+    star.Context = type("Context", (), {})
+    star.Star = _Star
+    astrbot.api = api
+    api.event = event
+    api.star = star
+    sys.modules.update(
+        {"astrbot": astrbot, "astrbot.api": api, "astrbot.api.event": event, "astrbot.api.star": star}
+    )
+
+
+_install_stubs()
+_spec = importlib.util.spec_from_file_location("astrbot_chat_agent_main", HERE / "main.py")
+bridge = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = bridge
+_spec.loader.exec_module(bridge)
+
+
+class _Context:
+    def __init__(self, send):
+        self.send = send
+
+    async def send_message(self, target, chain):
+        return await self.send(target, chain)
+
+
+def make_main(send=None):
+    """A Main instance without __init__'s polling task, with a recording gateway."""
+    main = bridge.Main.__new__(bridge.Main)
+    main.config = {"enabled": False, "poll_interval_ms": 250}
+    main._closing = False
+    main._inflight = {}
+    main._poll_task = None
+    main._delivery_queues = {}
+    main._delivery_workers = set()
+    main._delivery_slots = None
+    main.acks = []
+    main.sent = []
+
+    async def default_send(target, chain):
+        main.sent.append((target, chain.text))
+        return True
+
+    main.context = _Context(send or default_send)
+
+    def fake_request(method, path, payload=None, pull=False):
+        if method == "POST":
+            main.acks.append((path, payload))
+        return 200, None
+
+    main._request = fake_request
+    return main
+
+
+async def settle(main, fragment, timeout=2.0):
+    deadline = asyncio.get_running_loop().time() + timeout
+    while asyncio.get_running_loop().time() < deadline:
+        if any(fragment in path for path, _ in main.acks):
+            return True
+        await asyncio.sleep(0.01)
+    return False
+
+
+class DeliveryConcurrencyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_conversations_do_not_block_each_other(self):
+        release = asyncio.Event()
+
+        async def send(target, chain):
+            if target == "conv-a":
+                await release.wait()
+            return True
+
+        main = make_main(send)
+        main._dispatch_delivery({"delivery_id": "d-a", "target": "conv-a", "messages": ["a1"]})
+        main._dispatch_delivery({"delivery_id": "d-b", "target": "conv-b", "messages": ["b1"]})
+        self.assertTrue(await settle(main, "/d-b/"), "conversation B waited behind a slow conversation A")
+        self.assertFalse(any("/d-a/" in path for path, _ in main.acks), "the slow conversation finished early")
+        release.set()
+        self.assertTrue(await settle(main, "/d-a/"))
+        for task in list(main._delivery_workers):
+            task.cancel()
+        await asyncio.gather(*main._delivery_workers, return_exceptions=True)
+
+
+class DeliveryInterruptionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_first_bubble_interruption_sends_nothing(self):
+        class Armed(dict):
+            def __setitem__(self, key, value):
+                value.set()
+                super().__setitem__(key, value)
+
+        main = make_main()
+        main._inflight = Armed()
+        await main._deliver(
+            {"delivery_id": "d-first", "target": "conv", "messages": ["one", "two"], "progress_receipts": True}
+        )
+        self.assertEqual(main.sent, [], "a bubble was sent after the interruption was already set")
+        ack = main.acks[-1][1]
+        self.assertEqual(ack["state"], "unknown")
+        self.assertEqual((ack["confirmed_bubbles"], ack["planned_bubbles"]), (0, 2))
+
+    async def test_last_bubble_interruption_during_send_is_unknown(self):
+        main = make_main()
+
+        async def send(target, chain):
+            main.sent.append((target, chain.text))
+            main._inflight[target].set()
+            return True
+
+        main.context.send = send
+        await main._deliver(
+            {"delivery_id": "d-last", "target": "conv", "messages": ["only"], "progress_receipts": True}
+        )
+        self.assertEqual(main.sent, [("conv", "only")])
+        ack = main.acks[-1][1]
+        self.assertEqual(ack["state"], "unknown")
+        self.assertEqual((ack["confirmed_bubbles"], ack["planned_bubbles"]), (1, 1))
+
+    async def test_empty_first_bubble_is_failed_not_unknown(self):
+        main = make_main()
+        await main._deliver(
+            {"delivery_id": "d-empty", "target": "conv", "messages": ["   "], "progress_receipts": True}
+        )
+        ack = main.acks[-1][1]
+        self.assertEqual(ack["state"], "failed")
+        self.assertEqual(ack["confirmed_bubbles"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

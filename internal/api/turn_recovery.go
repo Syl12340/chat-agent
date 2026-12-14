@@ -4,9 +4,11 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"chat-agent/internal/probe"
 	"chat-agent/internal/turns"
@@ -14,6 +16,14 @@ import (
 
 const recoveryRequestPrefix = "recover-checkpoint-"
 const recoveryMessage = "从这个会话最后一个已保存步骤继续。先根据已保存的工具结果核对进度。尚无回执的外部操作结果未知，不要重放或补做，说明哪些事项需要我确认。"
+
+// One budget for every reader of turn-state.json. A group of 16 pending operations
+// can push the file past the old 8 KiB check, which silently skipped recovery.
+const maxTurnStateBytes = 64 << 10
+
+// A recovery that is interrupted again may be retried, but not without a bound: the
+// attempt number is part of its request ID, so each retry is a distinct turn.
+const maxRecoveryAttempts = 5
 
 type turnCheckpoint struct {
 	RequestID  string `json:"request_id"`
@@ -44,7 +54,14 @@ func (s *Server) resumeReconciledRemote(operation string) {
 	}
 	raw, err := os.ReadFile(filepath.Join(s.runtime.Root(), task.SessionID, "turn-state.json"))
 	var state turnRunState
-	if err != nil || len(raw) > 8192 || json.Unmarshal(raw, &state) != nil ||
+	if err != nil {
+		return
+	}
+	if len(raw) > maxTurnStateBytes {
+		log.Printf("turn state too large to reconcile session=%q request=%q bytes=%d", task.SessionID, task.RequestID, len(raw))
+		return
+	}
+	if json.Unmarshal(raw, &state) != nil ||
 		state.State != probe.CheckpointRemote || state.RequestID != task.RequestID || state.PendingOperationID != operation {
 		return
 	}
@@ -131,6 +148,15 @@ func recoveryID(previous string) string {
 	return fmt.Sprintf("%s%x", recoveryRequestPrefix, sha256.Sum256([]byte(previous)))
 }
 
+// recoveryAttemptID is the request ID of one recovery attempt. Attempt zero keeps the
+// original name, so a first recovery is byte-identical to what earlier builds wrote.
+func recoveryAttemptID(previous string, attempt int) string {
+	if attempt <= 0 {
+		return recoveryID(previous)
+	}
+	return fmt.Sprintf("%s-%d", recoveryID(previous), attempt)
+}
+
 // recoverableCheckpoint reports the saved step of the newest batch, together with
 // the batch root it belongs to.
 //
@@ -147,7 +173,14 @@ func (s *Server) recoverableCheckpoint(id string, historySize int) (*turnCheckpo
 		return nil, turns.Turn{}
 	}
 	point, err := s.readTurnCheckpoint(id)
-	if err != nil || point.RequestID != root.ID || point.Step < 1 || point.HistoryEnd <= root.StartIndex || point.HistoryEnd > historySize {
+	if err != nil || point.Step < 1 || point.HistoryEnd <= root.StartIndex || point.HistoryEnd > historySize {
+		return nil, turns.Turn{}
+	}
+	// A recovery turn can be interrupted before it writes a checkpoint of its own, so
+	// the saved RequestID may name the root it was resumed from instead of the newest
+	// batch root. Follow that one link; any other mismatch is a stale file.
+	source := recoveryID(point.RequestID)
+	if point.RequestID != root.ID && source != root.ID && !strings.HasPrefix(root.ID, source+"-") {
 		return nil, turns.Turn{}
 	}
 	return &point, root
@@ -171,12 +204,27 @@ func (s *Server) recoverTurn(w http.ResponseWriter, r *http.Request) {
 		turnFailure(w, err)
 		return
 	}
+	// Each recovery attempt is its own turn. A finished or still-running attempt is
+	// answered idempotently; one that was interrupted again may be retried with the
+	// next request ID, up to a bound that stops a restart loop from spinning forever.
+	base := recoveryID(previous)
+	attempts := 0
 	for _, item := range items {
-		if item.ID == rid {
-			writeJSON(w, 200, item)
-			return
+		if item.ID != base && !strings.HasPrefix(item.ID, base+"-") {
+			continue
 		}
+		attempts++
+		if item.Status == "interrupted" || item.Status == "failed" {
+			continue
+		}
+		writeJSON(w, 200, item)
+		return
 	}
+	if attempts >= maxRecoveryAttempts {
+		fail(w, 409, "自动恢复次数已达上限，请检查后再继续")
+		return
+	}
+	rid = recoveryAttemptID(previous, attempts)
 	point, original := s.recoverableCheckpoint(id, len(sess.Messages()))
 	if !paused || s.runs[id] != nil || point == nil || point.RequestID != previous || s.publicChannelSession(id) {
 		fail(w, 409, "没有可恢复的当前步骤，请刷新会话")
@@ -192,10 +240,16 @@ func (s *Server) recoverTurn(w http.ResponseWriter, r *http.Request) {
 	}
 	message := recoveryMessage
 	var state turnRunState
-	if data, e := os.ReadFile(filepath.Join(s.runtime.Root(), id, "turn-state.json")); e == nil && len(data) <= 16<<10 && json.Unmarshal(data, &state) == nil && state.RequestID == previous && state.State == probe.CheckpointWaiting {
-		message += receiptRecoveryHint(state.Checkpoint)
+	if data, e := os.ReadFile(filepath.Join(s.runtime.Root(), id, "turn-state.json")); e == nil {
+		if len(data) > maxTurnStateBytes {
+			log.Printf("turn state too large for recovery hint session=%q bytes=%d", id, len(data))
+		} else if json.Unmarshal(data, &state) == nil && state.RequestID == previous && state.State == probe.CheckpointWaiting {
+			message += receiptRecoveryHint(state.Checkpoint)
+		}
 	}
-	turn, _, err := s.turns.ResumeCheckpoint(id, rid, previous, message, original.Model, original.Thinking)
+	// The root the store checks against is the newest interrupted batch, which after a
+	// second interruption is the first recovery turn, not the request named in the URL.
+	turn, _, err := s.turns.ResumeCheckpoint(id, rid, original.ID, message, original.Model, original.Thinking)
 	if err != nil {
 		turnFailure(w, err)
 		return
@@ -210,18 +264,26 @@ func receiptRecoveryHint(point probe.Checkpoint) string {
 	if len(jobs) == 0 {
 		jobs = []probe.ReceiptCursor{{Tool: point.WaitingTool, OperationID: point.PendingOperationID, StdoutOffset: point.StdoutOffset, StderrOffset: point.StderrOffset}}
 	}
-	if len(jobs) > probe.MaxReceiptGroup {
-		return ""
-	}
 	hint := ""
+	listed := 0
 	for _, job := range jobs {
-		if !validID(job.OperationID) || min(job.StdoutOffset, job.StderrOffset) < 0 || max(job.StdoutOffset, job.StderrOffset) > 2<<20 {
+		if listed >= probe.MaxReceiptGroup {
+			break
+		}
+		if !validID(job.OperationID) {
 			continue
 		}
+		// A long log position is still a position: clamping negatives is enough, and a
+		// large offset has to survive the restart or the model re-reads the whole log.
+		out, errOut := max(job.StdoutOffset, 0), max(job.StderrOffset, 0)
 		switch job.Tool {
 		case "workspace_shell", "workspace_env", "web_script", "local_job_status":
-			hint += fmt.Sprintf(" 中断时在等待 %s 原作业 %s。只查询该编号的状态，标准输出和错误输出偏移分别为 %d、%d。", job.Tool, job.OperationID, job.StdoutOffset, job.StderrOffset)
+			hint += fmt.Sprintf(" 中断时在等待 %s 原作业 %s。只查询该编号的状态，标准输出和错误输出偏移分别为 %d、%d。", job.Tool, job.OperationID, out, errOut)
+			listed++
 		}
+	}
+	if len(jobs) > probe.MaxReceiptGroup {
+		hint += fmt.Sprintf(" 另有 %d 个等待中的作业未列出，请查询原作业编号。", len(jobs)-probe.MaxReceiptGroup)
 	}
 	return hint
 }

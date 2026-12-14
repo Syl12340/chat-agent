@@ -323,12 +323,15 @@ func (s *Server) astrBotAckDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.Planned != 0 || input.Confirmed != 0 {
-		if input.Planned < 1 || input.Planned > 3 || input.State == "sent" && input.Confirmed != input.Planned || input.State == "failed" && input.Confirmed != 0 || s.astrbot.store.RecordProgress(id, input.Confirmed, input.Planned) != nil {
+		if input.Planned < 1 || input.Planned > channelstore.MaxReplyBubbles || input.Confirmed < 0 || input.Confirmed > input.Planned ||
+			input.State == "sent" && input.Confirmed != input.Planned || input.State == "failed" && input.Confirmed != 0 {
 			fail(w, http.StatusConflict, "分段回执与当前投递不一致")
 			return
 		}
 	}
-	if err := s.astrbot.store.AcknowledgeDelivery(id, input.State); err != nil {
+	// Progress and settlement are one locked step: a claim timeout landing between two
+	// calls must not leave counts without a verdict, or a verdict without its counts.
+	if err := s.astrbot.store.AcknowledgeDeliveryWithProgress(id, input.State, input.Confirmed, input.Planned); err != nil {
 		if errors.Is(err, channelstore.ErrNotFound) {
 			fail(w, http.StatusNotFound, "AstrBot delivery 不存在")
 		} else {

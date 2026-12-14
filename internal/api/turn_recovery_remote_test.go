@@ -68,7 +68,7 @@ func TestRemoteReceiptWakesInterruptedTurnOnce(t *testing.T) {
 	}
 	receipt := localagent.Receipt{Protocol: localagent.Protocol, OperationID: op,
 		RequestSHA256: localagent.TaskDigest(task), Status: "completed", Output: "fixture result"}
-	if _, _, err := queue.complete(from, receipt); err != nil {
+	if _, _, _, err := queue.complete(from, receipt); err != nil {
 		t.Fatal(err)
 	}
 	s.mu.Lock()

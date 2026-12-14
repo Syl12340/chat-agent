@@ -531,13 +531,16 @@ func validLocalArtifact(item localagent.Artifact) bool {
 	return err == nil && strings.ToLower(item.SHA256) == item.SHA256
 }
 
-func (q *localQueue) complete(device string, receipt localagent.Receipt) (*localPending, bool, error) {
+// complete settles a receipt. The bool values are "was inflight" and "reconciled an
+// interrupted operation"; only the second means recovery should look at the turn,
+// because a repeated receipt must not re-read the disk.
+func (q *localQueue) complete(device string, receipt localagent.Receipt) (*localPending, bool, bool, error) {
 	if len(receipt.Artifacts) > 16 {
-		return nil, false, errors.New("receipt contains too many artifacts")
+		return nil, false, false, errors.New("receipt contains too many artifacts")
 	}
 	for _, artifact := range receipt.Artifacts {
 		if !validLocalArtifact(artifact) {
-			return nil, false, errors.New("receipt contains invalid artifact metadata")
+			return nil, false, false, errors.New("receipt contains invalid artifact metadata")
 		}
 	}
 	q.mu.Lock()
@@ -546,7 +549,7 @@ func (q *localQueue) complete(device string, receipt localagent.Receipt) (*local
 		if prior, found := q.receipts[receipt.OperationID]; found && q.operations[receipt.OperationID].DeviceID == device && reflect.DeepEqual(prior, receipt) {
 			err := q.saveLocked()
 			q.mu.Unlock()
-			return nil, false, err
+			return nil, false, false, err
 		}
 		view, found := q.operations[receipt.OperationID]
 		storedTask, taskStored := q.tasks[receipt.OperationID]
@@ -566,28 +569,38 @@ func (q *localQueue) complete(device string, receipt localagent.Receipt) (*local
 					completed = time.Now().UTC()
 				}
 				view.CompletedAt = &completed
+				// The interrupted row may be days old; a late receipt must extend its
+				// retention the same way a normal completion does.
+				view.RetainUntil = completed.Add(localOperationRetention)
 				q.operations[receipt.OperationID] = view
 				err := q.saveLocked()
 				q.mu.Unlock()
-				return nil, false, err
+				return nil, false, true, err
 			}
 		}
+		if found && view.DeviceID == device && view.Status == "canceled" && receipt.Protocol == localagent.Protocol && receipt.RequestSHA256 == view.RequestSHA {
+			// The work was canceled while the endpoint was away. It is already
+			// terminal: accept the late report without rewriting what happened, so
+			// the endpoint can close cleanly instead of retrying against a 409.
+			q.mu.Unlock()
+			return nil, false, false, nil
+		}
 		q.mu.Unlock()
-		return nil, false, errors.New("operation is not running")
+		return nil, false, false, errors.New("operation is not running")
 	}
 	if item.device != device {
 		q.mu.Unlock()
-		return nil, false, errors.New("operation belongs to another device")
+		return nil, false, false, errors.New("operation belongs to another device")
 	}
 	if receipt.Protocol != localagent.Protocol || receipt.OperationID != item.task.OperationID || receipt.RequestSHA256 != localTaskDigest(item.task) {
 		q.mu.Unlock()
-		return nil, false, errors.New("receipt does not match the claimed task")
+		return nil, false, false, errors.New("receipt does not match the claimed task")
 	}
 	switch receipt.Status {
 	case "completed", "failed", "rejected", "canceled":
 	default:
 		q.mu.Unlock()
-		return nil, false, errors.New("receipt status is invalid")
+		return nil, false, false, errors.New("receipt status is invalid")
 	}
 	delete(q.inflight, receipt.OperationID)
 	delete(q.canceled, receipt.OperationID)
@@ -612,10 +625,16 @@ func (q *localQueue) complete(device string, receipt localagent.Receipt) (*local
 	saveErr := q.saveLocked()
 	q.wakeStreamLocked(device)
 	q.mu.Unlock()
-	if ok {
-		item.waiting <- receipt
+	if ok && item.waiting != nil {
+		// A waiting channel can already hold an expiry or cancel notice. The caller
+		// has that answer; the receipt is recorded either way, so never block the
+		// HTTP handler on a full buffer.
+		select {
+		case item.waiting <- receipt:
+		default:
+		}
 	}
-	return item, true, saveErr
+	return item, true, false, saveErr
 }
 
 // cancel removes a queued task immediately, but a running task only enters
@@ -630,6 +649,9 @@ func (q *localQueue) cancel(operationID string, reason string) bool {
 		for index, item := range queued {
 			if item.task.OperationID == operationID {
 				q.pending[device] = append(append([]*localPending(nil), queued[:index]...), queued[index+1:]...)
+				// An operation must not sit in both maps; clearing the inflight entry
+				// here is belt and braces for that state, and a no-op on the normal path.
+				delete(q.inflight, operationID)
 				found = item
 				queuedCancellation = true
 				break
@@ -641,8 +663,14 @@ func (q *localQueue) cancel(operationID string, reason string) bool {
 		item.canceled, item.cancelReason = true, reason
 	}
 	if found != nil {
-		q.canceled[operationID] = true
 		view := q.operations[operationID]
+		// A second cancel must never walk a settled operation backwards.
+		switch view.Status {
+		case "canceled", "completed", "failed", "rejected", "outcome_unknown":
+			q.mu.Unlock()
+			return true
+		}
+		q.canceled[operationID] = true
 		view.Error = reason
 		if queuedCancellation {
 			now := time.Now().UTC()
@@ -1263,12 +1291,12 @@ func (s *Server) localAgentComplete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "receipt operation id does not match the path"})
 		return
 	}
-	item, _, err := s.localQueue.complete(device, receipt)
+	item, _, reconciled, err := s.localQueue.complete(device, receipt)
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
 	}
-	if item == nil {
+	if item == nil && reconciled {
 		s.resumeReconciledRemote(receipt.OperationID)
 	}
 	w.WriteHeader(http.StatusNoContent)

@@ -34,6 +34,71 @@ func (s *Store) RecordProgress(id string, confirmed, total int) error {
 	return nil
 }
 
+// AcknowledgeDeliveryWithProgress records the confirmed bubble prefix and settles the
+// delivery in one lock. Two separate calls could interleave with ClaimTimeout and
+// leave a progress half written when the state had already moved. A signed late
+// receipt for a delivery already marked unknown may still carry the real counts: they
+// are recorded, but the delivery is never requeued.
+func (s *Store) AcknowledgeDeliveryWithProgress(id, state string, confirmed, total int) error {
+	if state != "sent" && state != "failed" && state != "unknown" {
+		return ErrConflict
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return ErrClosed
+	}
+	record, ok := s.state.Outbox[id]
+	if !ok {
+		record, ok = s.receipts.Outbox[id]
+	}
+	if !ok {
+		if _, archived := s.receipts.Outbox[id]; archived {
+			return ErrConflict
+		}
+		return ErrNotFound
+	}
+	if total != 0 || confirmed != 0 {
+		if total < 1 || total > MaxReplyBubbles || confirmed < 0 || confirmed > total ||
+			state == "sent" && confirmed != total || state == "failed" && confirmed != 0 ||
+			record.Planned != 0 && record.Planned != total || record.Confirmed > confirmed {
+			return ErrConflict
+		}
+	}
+	allowed := record.State == state || ValidOutboxTransition(record.State, state) ||
+		record.State == "unknown" && (state == "sent" || state == "failed")
+	if !allowed {
+		return ErrConflict
+	}
+	if record.State == state && record.Confirmed == confirmed && record.Planned == total {
+		return nil
+	}
+	previous := record
+	record.State, record.Confirmed, record.Planned = state, confirmed, total
+	record.UpdatedAt = time.Now().UTC()
+	if state == "sent" || state == "failed" {
+		record.Text = ""
+	}
+	s.state.Outbox[id] = record
+	if err := s.saveLocked(); err != nil {
+		s.state.Outbox[id] = previous
+		return err
+	}
+	return nil
+}
+
+// Outbox returns the current record for one delivery, live or kept as a receipt.
+// Read-only, for callers that need the recorded bubble counts after an ACK.
+func (s *Store) Outbox(deliveryID string) (OutboxRecord, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if record, ok := s.state.Outbox[deliveryID]; ok {
+		return record, true
+	}
+	record, ok := s.receipts.Outbox[deliveryID]
+	return record, ok
+}
+
 // Check the accepted inbox while the new turn is still being assembled.
 func (s *Store) Interrupted(r OutboxRecord) bool {
 	s.mu.Lock()
