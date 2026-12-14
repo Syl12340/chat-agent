@@ -348,7 +348,7 @@
   left: 50%;
   transform: translateX(-50%);
   z-index: 6;
-  min-height: 34px;
+  min-height: 44px;
   padding: 0 14px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-pill);
@@ -368,7 +368,7 @@
 }
 .sheetHandle { display: none; }
 
-.mobileMenuBtn {
+.mobileMenuBtn, .mobileAction {
   display: none;
 }
 
@@ -546,9 +546,13 @@
   .mobileMenuBtn {
     display: inline-flex;
   }
-  .railToggleBtn {
+  .mobileAction { display: block; }
+  .railToggleBtn, .desktopContext {
     display: none;
   }
+  .sessionRow > button { min-height: 44px; }
+  .sessionRow > button:last-of-type { min-width: 44px; }
+  .drawerTabs button, .drawerHeader .iconBtn { min-height: 44px; min-width: 44px; }
   .sessionDelete {
     opacity: 1;
   }

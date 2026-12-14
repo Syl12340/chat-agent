@@ -151,6 +151,10 @@ function ChatApp() {
     const syncViewport = () => {
       const mobile = matchMedia('(max-width: 767px)').matches
       const height = mobile && viewport?.scale === 1 ? Math.floor(Math.min(innerHeight, viewport.height)) : 0
+      const available = height || innerHeight
+      const lines = available <= 320 ? 1 : available <= 480 ? 2 : available <= 690 ? 4 : 6
+      document.documentElement.style.setProperty('--ca-compose-lines', String(lines))
+      document.documentElement.toggleAttribute('data-short-viewport', available <= 480)
       if (height > 0) document.documentElement.style.setProperty('--ca-viewport-height', `${height}px`)
       else document.documentElement.style.removeProperty('--ca-viewport-height')
     }
@@ -164,6 +168,8 @@ function ChatApp() {
       viewport?.removeEventListener('resize', syncViewport)
       window.removeEventListener('resize', syncViewport)
       rail.removeEventListener('change', syncRail)
+      document.documentElement.style.removeProperty('--ca-compose-lines')
+      document.documentElement.removeAttribute('data-short-viewport')
       document.documentElement.style.removeProperty('--ca-viewport-height')
     }
   }, [])
@@ -243,6 +249,21 @@ function ChatApp() {
     } else if (!followBottom) return
     el.scrollTop = el.scrollHeight
   }, [snap.currentSessionId, snap.turns, snap.surfaces, followBottom, snap.authenticated])
+
+  // The keyboard, attachments and the status row resize the reading viewport
+  // even when there is no new turn. Follow only while the reader is at the end.
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    const sid = snap.currentSessionId
+    if (!el || !followBottom || !sid) return
+    const observer = new ResizeObserver(() => {
+      if (activeReading.current === sid && reading.current.get(sid)?.follow !== false) {
+        el.scrollTop = el.scrollHeight
+      }
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [snap.currentSessionId, followBottom])
 
   const currentSession = snap.sessions.find(s => s.id === snap.currentSessionId)
   const chatTitle = currentSession?.title || '新的开始'
@@ -370,11 +391,41 @@ function ChatApp() {
 
   const queuedTurns = (snap.history?.turns || []).filter(t => t.status === 'queued')
   const waiting = snap.history?.active && snap.history.id === snap.currentSessionId ? snap.history.waiting : null
+  const jobs = waiting?.pending_operations?.length ? waiting.pending_operations : waiting ? [{
+    tool: waiting.waiting_tool, operation_id: waiting.pending_operation_id, status: waiting.receipt_status,
+  }] : []
+  const openJob = (job: typeof jobs[number]) =>
+    void chatStore.lookupOperationInDrawer(job.tool === 'workspace_env' ? 'workspace_shell' : job.tool, job.operation_id)
+  const jobTitles: Record<string, string> = {
+    workspace_env: '环境任务', workspace_shell: '沙箱命令', local_job_status: '电脑作业', web_script: '网页任务',
+  }
+  const jobItems = jobs.map(job => (
+    <button type="button" data-close-menu="true" className={appCss.jobLink}
+      key={job.tool + '/' + job.operation_id} onClick={() => openJob(job)}>
+      <span>{jobTitles[job.tool] || '后台作业'}<small>{job.operation_id}</small></span>
+      <strong>{job.status === 'queued' ? '排队中' : job.status === 'cancel_requested' ? '正在取消' : job.status === 'running' ? '运行中' : '等待中'}</strong>
+    </button>
+  ))
+  const updateNotice = (updateReady || (snap.config?.version && snap.config.version !== __CA_RELEASE__)) && (
+    <div className={appCss.noticeBar} role="status">
+      <span>界面已更新</span>
+      <button type="button" disabled={updating || snap.isStreaming || snap.isSubmitting || Boolean(snap.draftText || snap.draftImages.length)}
+        onClick={() => void refreshShell()}>{updating ? '正在刷新…' : '刷新界面'}</button>
+    </div>
+  )
+  const notice = snap.notice && (
+    <div className={appCss.noticeBar} role="status">
+      <span>{snap.notice}</span>
+      <button type="button" aria-label="关闭提示" onClick={() => chatStore.setNotice('')}>×</button>
+    </div>
+  )
   const showQueueBar = Boolean(
     queuedTurns.length ||
     snap.pendingSubmission ||
     snap.history?.queue_paused ||
-    snap.history?.recovery,
+    snap.history?.recovery ||
+    (waiting && (notice || updateNotice)) ||
+    (notice && updateNotice),
   )
 
   return (
@@ -473,41 +524,37 @@ function ChatApp() {
         onCloseArtifactDrawer={() => chatStore.closeArtifactDrawer()}
         composer={
           <>
-            {(updateReady || (snap.config?.version && snap.config.version !== __CA_RELEASE__)) && (
-              <div className={appCss.noticeBar} role="status">
-                <span>界面已更新</span>
-                <button type="button" disabled={updating || snap.isStreaming || snap.isSubmitting || Boolean(snap.draftText || snap.draftImages.length)}
-                  onClick={() => void refreshShell()}>{updating ? '正在刷新…' : '刷新界面'}</button>
-              </div>
-            )}
-            {snap.notice && (
-              <div className={appCss.noticeBar} role="status">
-                <span>{snap.notice}</span>
-                <button type="button" onClick={() => chatStore.setNotice('')}>×</button>
-              </div>
-            )}
+            {!showQueueBar && (notice || updateNotice)}
 
             {waiting && !showQueueBar && (
               <div className={appCss.queueBar} role="region" aria-label="后台作业">
-                <button type="button" onClick={() => void chatStore.lookupOperationInDrawer(
-                  waiting.waiting_tool === 'workspace_env' ? 'workspace_shell' : waiting.waiting_tool, waiting.pending_operation_id,
-                )}>
+                {jobs.length > 1 ? (
+                  <AdaptiveMenu key={snap.currentSessionId} label="等待中的作业" trigger={<>
+                    <span>正在等待 {jobs.length} 项作业 · 自动继续</span>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m6 15 6-6 6 6" /></svg>
+                  </>}>{jobItems}</AdaptiveMenu>
+                ) : <button type="button" onClick={() => { if (jobs[0]) openJob(jobs[0]) }}>
                   <span>{waiting.receipt_status === 'queued' ? '作业排队中' : '等待作业结果'} · 自动继续</span>
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
-                </button>
+                </button>}
               </div>
             )}
             {showQueueBar && (
               <div className={appCss.queueBar} role="region" aria-label="消息队列与恢复">
                 <AdaptiveMenu key={snap.currentSessionId} label="消息队列" trigger={<>
-                  <span>{[
+                  <span className={notice ? appCss.attention : undefined} aria-live="polite">{[
+                    notice ? '有新提示' : '',
                     snap.history?.queue_paused ? '已暂停' : snap.history?.recovery ? '任务待恢复' : '',
-                    waiting ? '等待作业' : '',
+                    waiting ? `等待 ${jobs.length} 项作业` : '',
                     queuedTurns.length ? queuedTurns.length + ' 条待发' : '',
                     snap.pendingSubmission ? ({ submitting: '发送中', rejected: '未送达', uncertain: '待确认' })[snap.pendingSubmission.phase] : '',
+                    updateNotice ? '界面已更新' : '',
                   ].filter(Boolean).join(' · ')}</span>
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m6 15 6-6 6 6" /></svg>
                 </>}>
+                {notice}
+                {updateNotice}
+                {jobItems}
                 {snap.history?.queue_paused && (
                   <div className={appCss.queueRow}>
                     <span>会话已暂停</span>

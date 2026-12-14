@@ -197,7 +197,11 @@ func AwaitReceipt(ctx context.Context, read func(context.Context) (string, error
 		return "", err
 	}
 	if !enabled {
-		return read(ctx)
+		value, err := read(ctx)
+		if m, ok := ctx.Value(monitorKey{}).(receiptMonitor); ok && m.capture != nil && err == nil {
+			m.capture(m, value, read)
+		}
+		return value, err
 	}
 	// Waiting is optional. A slow refresh near the tool deadline must not
 	// lose the last confirmed receipt or cancel the underlying operation.

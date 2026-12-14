@@ -29,6 +29,7 @@ type StepContext struct {
 	RecentWeb   bool `json:"recent_web,omitempty"`
 	// ExternalContent is latched once this run receives outside material.
 	ExternalContent bool `json:"external_content,omitempty"`
+	receiptChange   *ReceiptCursor
 }
 
 // StepState refreshes dynamic reference and the effective-history boundary.
@@ -68,6 +69,7 @@ type RuntimeSnapshot struct {
 	ContinuousTools bool            `json:"continuous_tools,omitempty"`
 	ToolsAvailable  bool            `json:"tools_available"`
 	TaskPlan        string          `json:"task_plan,omitempty"`
+	ReceiptChange   *ReceiptCursor  `json:"job_status_changed,omitempty"`
 }
 
 func (a *Agent) assemble(ctx context.Context, step StepContext) (PromptAssembly, error) {
@@ -113,11 +115,14 @@ func (a *Agent) assemble(ctx context.Context, step StepContext) (PromptAssembly,
 	// The stable system prefix excludes time, revisions, and shrinking budgets.
 	// Unlike DSH's durable snapshots, this is a per-request projection: phase 3
 	// will add a versioned event log. Never persist it as a real user message.
-	data, err := json.Marshal(RuntimeSnapshot{Source: "runtime-context", RoleID: step.RoleID, SessionID: step.SessionID, Reference: referenceValue(state.Reference), ResponsesLeft: step.ResponsesLeft, CallsLeft: step.CallsLeft, ContinuousLoop: a.config.MaxTurns == 0, ContinuousTools: a.config.MaxToolCalls == 0, ToolsAvailable: len(set.ordered) > 0, TaskPlan: a.taskPlan})
+	data, err := json.Marshal(RuntimeSnapshot{Source: "runtime-context", RoleID: step.RoleID, SessionID: step.SessionID, Reference: referenceValue(state.Reference), ResponsesLeft: step.ResponsesLeft, CallsLeft: step.CallsLeft, ContinuousLoop: a.config.MaxTurns == 0, ContinuousTools: a.config.MaxToolCalls == 0, ToolsAvailable: len(set.ordered) > 0, TaskPlan: a.taskPlan, ReceiptChange: step.receiptChange})
 	if err != nil {
 		return PromptAssembly{}, err
 	}
 	contextMessage := Message{Role: "user", Source: "runtime-context", Content: RuntimeContextPrefix + string(data)}
+	if step.receiptChange != nil {
+		contextMessage.Content += "\nThe host observed a change after the saved status queries. Read the changed job by its original ID for details. Do not submit the operation again."
+	}
 	if len(set.ordered) == 0 {
 		contextMessage.Content += "\nNo tool calls are available in this step. Reply from actual results so far; mention any unfinished work honestly."
 	}

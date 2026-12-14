@@ -13,7 +13,7 @@
   background: transparent;
   color: var(--ink-secondary);
   font-size: var(--transcript-meta);
-  line-height: 20px;
+  line-height: 22px;
   text-align: left;
   transition: background-color 140ms var(--ease-standard), border-color 140ms var(--ease-standard), color 140ms var(--ease-standard);
 }
@@ -113,6 +113,7 @@
   background: transparent;
   color: var(--ink-primary);
   font-size: var(--transcript-meta);
+  line-height: 22px;
   text-align: left;
 }
 

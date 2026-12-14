@@ -15,6 +15,7 @@ type receiptMonitor struct {
 	mark       func(Checkpoint)
 	check      func() error
 	authorized func(context.Context) error
+	capture    func(receiptMonitor, string, func(context.Context) (string, error))
 }
 
 // observe never calls a generic dispatcher. The registered tool supplies its

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
+	"time"
 
 	"chat-agent/internal/vmruntime"
 	"chat-agent/plugins/builtin/workspace"
@@ -194,6 +195,7 @@ func (s *Server) localJobsVisible(session string) bool {
 func (q *localQueue) sessionJobs(session, role string) []workspace.OperationSummary {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	q.pruneExpiredLocked(time.Now())
 	var items []workspace.OperationSummary
 	for id, op := range q.operations {
 		task, ok := q.tasks[id]

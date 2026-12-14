@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"time"
 
 	"chat-agent/internal/probe"
 )
@@ -33,8 +34,23 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "会话正在生成，请先停止")
 		return
 	}
+	// Serialize the deletion marker and removal of queued commands with claim.
+	// Once a computer has accepted a command, only its receipt can confirm that
+	// execution stopped. Keep the controls available until then.
+	q := s.localQueue
+	q.mu.Lock()
+	q.pruneExpiredLocked(time.Now())
+	for _, task := range q.inflight {
+		if task.task.SessionID == id {
+			q.mu.Unlock()
+			s.mu.Unlock()
+			fail(w, 409, "电脑已领取此会话的作业，请先停止作业并等待回执")
+			return
+		}
+	}
 	deleteID, err := s.runtime.BeginSessionDeletion(id)
 	if err != nil {
+		q.mu.Unlock()
 		s.mu.Unlock()
 		if errors.Is(err, os.ErrNotExist) {
 			fail(w, 404, "会话不存在")
@@ -46,12 +62,18 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 	sess := s.sessions[id]
 	delete(s.sessions, id)
 	s.mu.Unlock()
+	queueErr := q.forgetSessionLocked(id)
+	q.mu.Unlock()
 
 	if sess != nil {
 		if err := sess.Close(); err != nil {
 			fail(w, 503, "会话暂时无法关闭，请稍后重试")
 			return
 		}
+	}
+	if queueErr != nil {
+		writeJSON(w, 503, map[string]any{"error": "删除已登记，电脑作业清理尚未保存，请再次删除以继续", "delete_id": deleteID})
+		return
 	}
 	if s.vmManager != nil {
 		if err := s.vmManager.DestroySession(r.Context(), id); err != nil {
@@ -65,10 +87,6 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// Tasks on a paired computer are keyed by operation, not by conversation, so
-	// nothing else removes them: without this a device could still claim work for a
-	// conversation the person already deleted.
-	s.localQueue.forgetSession(id)
 	if err := s.images.DeleteSession(id); err != nil {
 		writeJSON(w, 503, map[string]any{"error": "删除已登记，但图片尚未完全清理；请再次删除以继续", "delete_id": deleteID})
 		return

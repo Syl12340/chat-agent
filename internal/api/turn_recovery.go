@@ -192,11 +192,8 @@ func (s *Server) recoverTurn(w http.ResponseWriter, r *http.Request) {
 	}
 	message := recoveryMessage
 	var state turnRunState
-	if data, e := os.ReadFile(filepath.Join(s.runtime.Root(), id, "turn-state.json")); e == nil && len(data) <= 8192 && json.Unmarshal(data, &state) == nil && state.RequestID == previous && state.State == probe.CheckpointWaiting && validID(state.PendingOperationID) {
-		switch state.WaitingTool {
-		case "workspace_shell", "workspace_env", "web_script", "local_job_status":
-			message += fmt.Sprintf(" 中断时在等待 %s 原作业 %s。只查询该编号的状态，标准输出和错误输出偏移分别为 %d、%d。", state.WaitingTool, state.PendingOperationID, state.StdoutOffset, state.StderrOffset)
-		}
+	if data, e := os.ReadFile(filepath.Join(s.runtime.Root(), id, "turn-state.json")); e == nil && len(data) <= 16<<10 && json.Unmarshal(data, &state) == nil && state.RequestID == previous && state.State == probe.CheckpointWaiting {
+		message += receiptRecoveryHint(state.Checkpoint)
 	}
 	turn, _, err := s.turns.ResumeCheckpoint(id, rid, previous, message, original.Model, original.Thinking)
 	if err != nil {
@@ -205,4 +202,26 @@ func (s *Server) recoverTurn(w http.ResponseWriter, r *http.Request) {
 	}
 	s.startTurnWorkerLocked(id, sess)
 	writeJSON(w, 202, turn)
+}
+
+// Recovery is read-only advice. Never reconstruct a dispatch or approval from disk.
+func receiptRecoveryHint(point probe.Checkpoint) string {
+	jobs := point.PendingOperations
+	if len(jobs) == 0 {
+		jobs = []probe.ReceiptCursor{{Tool: point.WaitingTool, OperationID: point.PendingOperationID, StdoutOffset: point.StdoutOffset, StderrOffset: point.StderrOffset}}
+	}
+	if len(jobs) > probe.MaxReceiptGroup {
+		return ""
+	}
+	hint := ""
+	for _, job := range jobs {
+		if !validID(job.OperationID) || min(job.StdoutOffset, job.StderrOffset) < 0 || max(job.StdoutOffset, job.StderrOffset) > 2<<20 {
+			continue
+		}
+		switch job.Tool {
+		case "workspace_shell", "workspace_env", "web_script", "local_job_status":
+			hint += fmt.Sprintf(" 中断时在等待 %s 原作业 %s。只查询该编号的状态，标准输出和错误输出偏移分别为 %d、%d。", job.Tool, job.OperationID, job.StdoutOffset, job.StderrOffset)
+		}
+	}
+	return hint
 }

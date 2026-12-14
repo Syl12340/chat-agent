@@ -198,12 +198,16 @@
   background: var(--surface-canvas);
   color: var(--ink-primary);
   border-radius: 999px;
-  padding: 5px 12px;
-  font-size: 12.5px;
+  padding: 7px 14px;
+  min-height: var(--transcript-row-height);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-size: var(--transcript-meta);
+  line-height: 22px;
   cursor: pointer;
 }
 
-.actionBtn:hover {
+.actionBtn:hover, .actionBtn:focus-visible {
   border-color: var(--accent-primary);
   color: var(--accent-primary);
 }

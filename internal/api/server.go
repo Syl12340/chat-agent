@@ -542,6 +542,7 @@ func New(c Config) (*Server, error) {
 	s.startScheduler()
 	s.startTopicScheduler()
 	s.startPushScheduler()
+	s.startLocalExpiry()
 	s.restoreRemoteRecoveries()
 	s.restoreCapacityQueue()
 	if s.qqofficial != nil {
@@ -719,7 +720,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 // version is the service version reported by /api/status.
-const version = "0.7.109"
+const version = "0.7.110"
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	model := s.config.Agent.Model

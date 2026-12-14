@@ -27,6 +27,7 @@ func (q *localQueue) openStream(device string) chan struct{} {
 	if q.streams[device] != nil {
 		return nil
 	}
+	q.pruneExpiredLocked(time.Now())
 	wake := make(chan struct{}, 1)
 	q.streams[device] = wake
 	return wake
@@ -36,6 +37,11 @@ func (q *localQueue) closeStream(device string) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	delete(q.streams, device)
+	for _, item := range q.inflight {
+		if item.device == device {
+			item.disconnectedAt = time.Now()
+		}
+	}
 	state := q.devices[device]
 	state.Online = false
 	state.LastSeen = time.Time{}

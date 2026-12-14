@@ -130,6 +130,12 @@ export function LayoutShell({
     onCloseArtifactDrawer()
   }
   const closeDrawerRef = useRef(closeDrawer)
+  const toggleContext = () => {
+    if (showDrawer && !library) { closeDrawer(); return }
+    if (library) onCloseLibrary()
+    setDrawerPinned(true)
+    setContextOpen(true)
+  }
   closeDrawerRef.current = closeDrawer
   useEffect(() => {
     if (artifactDrawer.open) {
@@ -191,7 +197,7 @@ export function LayoutShell({
           type="button"
           className={css.newChatBtn}
           disabled={navigationLocked}
-          onClick={onNewChat}
+          onClick={() => { onSetMobileDrawerOpen(false); onNewChat() }}
           title="开始新会话"
         >
           <span aria-hidden="true">＋</span>
@@ -318,16 +324,11 @@ export function LayoutShell({
 
           <div className={css.topbarRight}>
             {isDemo && <span className={css.demoPill}>本地演示</span>}
-            <button type="button" className={css.iconBtn} aria-label="上下文与产物" aria-expanded={showDrawer}
-              onClick={() => {
-                if (library) { onCloseLibrary(); setDrawerPinned(true); setContextOpen(true) }
-                else if (showDrawer) closeDrawer()
-                else { setDrawerPinned(true); setContextOpen(true) }
-              }}><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M15 4v16" /></svg></button>
-            <button type="button" className={clsx(css.iconBtn, css.mobileMenuBtn)} aria-label="新建对话" disabled={navigationLocked} onClick={onNewChat}>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 4H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3v-7M9 15l1-4 8-8a2.1 2.1 0 0 1 3 3l-8 8-4 1Z" /></svg>
-            </button>
+            <button type="button" className={clsx(css.iconBtn, css.desktopContext)} aria-label="上下文与产物" aria-expanded={showDrawer}
+              onClick={toggleContext}><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M15 4v16" /></svg></button>
             <AdaptiveMenu label="会话更多" trigger={<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7" /><circle cx="12" cy="12" r="1.7" /><circle cx="19" cy="12" r="1.7" /></svg>}>
+              <button type="button" data-close-menu="true" disabled={navigationLocked} onClick={onNewChat}>新建对话</button>
+              <button type="button" className={css.mobileAction} data-close-menu="true" onClick={toggleContext}>上下文与产物</button>
               <button type="button" data-close-menu="true" onClick={onOpenLibrary}>资料与任务</button>
               <button type="button" data-close-menu="true" onClick={onExportChat} disabled={!currentSessionId}>导出 Markdown</button>
               <button type="button" data-close-menu="true" onClick={onCompactChat} disabled={navigationLocked || sessionBusy || !currentSessionId}>整理上下文</button>

@@ -93,15 +93,17 @@
   justify-content: space-between;
   gap: 10px;
   max-width: var(--canvas-max-width);
-  margin: 0 auto 6px;
-  padding: 6px 14px;
-  border-radius: var(--radius-pill);
+  margin: 0 auto;
+  padding: 0 8px 0 16px;
+  border-radius: var(--radius-md);
   background: var(--accent-soft);
   color: var(--accent-primary);
-  font-size: 12px;
+  font-size: 14px;
 }
 
 .noticeBar button {
+  min-height: 44px;
+  min-width: 44px;
   border: 0;
   background: transparent;
   color: inherit;
@@ -123,19 +125,28 @@
 .queueBar > button, .queueRow button {
   border: 0;
   white-space: nowrap;
-  min-height: 42px;
+  min-height: 44px;
+  min-width: 44px;
   background: transparent;
   color: var(--accent-primary);
   padding: 0 10px;
   font-weight: 550;
 }
 .queueBar > button:first-child {
+  display: inline-flex;
+  align-items: center;
   min-width: 0;
   gap: 5px;
   color: var(--ink-secondary);
   font-weight: 450;
 }
 .queueBar > button:first-child span { overflow: hidden; text-overflow: ellipsis; }
+.queueBar > button svg { flex: none; }
+.jobLink { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+.jobLink span { min-width: 0; overflow-wrap: anywhere; }
+.jobLink small { display: block; font-size: 13px; color: var(--ink-secondary); line-height: 20px; }
+.jobLink strong { flex: none; font-weight: 500; color: var(--ink-secondary); }
+.queueBar > button .attention { color: var(--accent-primary); }
 .queueRow {
   min-width: 0;
   display: flex;

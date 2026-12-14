@@ -30,7 +30,8 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: 13px;
+  line-height: 20px;
   color: var(--ink-secondary);
   padding: 0 4px;
 }
@@ -101,7 +102,9 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  min-height: 40px;
+  min-height: 44px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: 6px 14px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-card);
@@ -147,10 +150,9 @@
   font-size: var(--transcript-meta);
 }
 
-.actions > :first-child { margin-inline-start: -10px; }
-.actions > button { justify-content: center; min-width: 40px; min-height: 40px; }
+.actions > :first-child { margin-inline-start: -12px; }
+.actions > button { justify-content: center; min-width: 44px; min-height: 44px; }
 .actions > button svg { width: 19px; height: 19px; stroke: currentColor; stroke-width: 1.75; fill: none; stroke-linecap: round; stroke-linejoin: round; }
-@media (pointer: coarse) { .actions > button { min-width: 44px; min-height: 44px; } }
 .artifactBtn { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .artifactAction { flex: none; }
 

@@ -26,8 +26,20 @@ type Checkpoint struct {
 	StderrOffset       int             `json:"stderr_offset,omitempty"`
 	ReceiptStatus      string          `json:"receipt_status,omitempty"`
 	PendingOperationID string          `json:"pending_operation_id,omitempty"`
-	PendingApprovalID  string          `json:"pending_approval_id,omitempty"`
-	ArgumentDigest     string          `json:"argument_digest,omitempty"`
+	// Multi-job waits keep the first job in the legacy fields for old clients.
+	PendingOperations []ReceiptCursor `json:"pending_operations,omitempty"`
+	PendingApprovalID string          `json:"pending_approval_id,omitempty"`
+	ArgumentDigest    string          `json:"argument_digest,omitempty"`
+}
+
+// ReceiptCursor identifies a scoped, read-only status query. Checkpoints never
+// contain a command, terminal input, authorization or captured output.
+type ReceiptCursor struct {
+	Tool         string `json:"tool"`
+	OperationID  string `json:"operation_id"`
+	Status       string `json:"status"`
+	StdoutOffset int    `json:"stdout_offset,omitempty"`
+	StderrOffset int    `json:"stderr_offset,omitempty"`
 }
 
 type checkpointSinkKey struct{}

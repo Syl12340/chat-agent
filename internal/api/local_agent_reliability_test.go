@@ -96,13 +96,46 @@ func TestLocalJobStartRefusesAmbiguousEndpoint(t *testing.T) {
 	}
 }
 
-// The status page is the only thing that runs when no device is connected. Expiry
-// therefore cannot wait for a claim: an offline endpoint never asks for work.
+// A live connection can work indefinitely. Losing the device changes what
+// the host knows, not what happened on the other end.
+func TestLostEndpointDoesNotBlockForeverOrReplay(t *testing.T) {
+	q := newLocalQueue()
+	task := localagent.Task{Protocol: localagent.Protocol, OperationID: "op_lost", SessionID: "chat_lost", Kind: "exec", Action: "render"}
+	item := mustEnqueue(t, q, task, "dev-box", time.Minute)
+	q.openStream("dev-box")
+	if got, _ := q.claimTask("dev-box", nil, nil, true); got == nil {
+		t.Fatal("not claimed")
+	}
+	q.mu.Lock()
+	q.pruneExpiredLocked(time.Now().Add(2 * localReceiptGrace))
+	q.mu.Unlock()
+	if q.inflight[task.OperationID] == nil {
+		t.Fatal("interrupted a live stream")
+	}
+	q.closeStream("dev-box")
+	q.mu.Lock()
+	q.pruneExpiredLocked(time.Now().Add(localReceiptGrace + time.Second))
+	q.mu.Unlock()
+	if q.operations[task.OperationID].Status != "interrupted" || len(item.waiting) != 1 {
+		t.Fatal("lost endpoint kept a live operation")
+	}
+	if got, _ := q.claimTask("dev-box", nil, nil, true); got != nil {
+		t.Fatal("task replayed")
+	}
+	receipt := localagent.Receipt{Protocol: localagent.Protocol, OperationID: task.OperationID, RequestSHA256: localTaskDigest(task), Status: "completed"}
+	if _, _, err := q.complete("dev-box", receipt); err != nil || q.operations[task.OperationID].Status != "completed" {
+		t.Fatalf("late receipt: %v", err)
+	}
+}
+
 func TestExpiredTaskFailsWithoutAnyClaim(t *testing.T) {
 	server := localAgentServer()
 	scope := localTaskScope{SessionID: "chat_orphan", RoleID: "companion", RequestID: "req_orphan"}
 	task := scope.bind(localagent.Task{Protocol: localagent.Protocol, OperationID: "op_orphan", Kind: "exec", Action: "render"})
 	item := mustEnqueue(t, server.localQueue, task, "dev-box", -time.Second)
+	if view, ok := server.localQueue.scopedOperation(task.OperationID, scope.SessionID, scope.RoleID); !ok || view.Status != "failed" {
+		t.Fatalf("the agent's scoped query did not expire an offline task: %+v", view)
+	}
 
 	if _, operations := server.localQueue.snapshot(map[string]string{"dev-box": "token"}); len(operations) != 1 || operations[0].Status != "failed" {
 		t.Fatalf("operations = %+v, want one failed entry", operations)

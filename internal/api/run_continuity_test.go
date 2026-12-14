@@ -27,6 +27,22 @@ func TestParkedRunYieldsAndReclaimsSlot(t *testing.T) {
 	}
 }
 
+func TestReceiptRecoveryKeepsAllOriginalCursors(t *testing.T) {
+	point := probe.Checkpoint{WaitingTool: "workspace_shell", PendingOperationID: "job_a", StdoutOffset: 12}
+	if !strings.Contains(receiptRecoveryHint(point), "job_a") {
+		t.Fatal("legacy cursor lost")
+	}
+	point.PendingOperations = []probe.ReceiptCursor{
+		{Tool: "workspace_shell", OperationID: "job_a", StdoutOffset: 12, StderrOffset: 3},
+		{Tool: "local_job_status", OperationID: "op_b"},
+		{Tool: "local_job_start", OperationID: "bad"},
+	}
+	hint := receiptRecoveryHint(point)
+	if !strings.Contains(hint, "12、3") || strings.Count(hint, "job_a") != 1 || !strings.Contains(hint, "op_b") || strings.Contains(hint, "bad") {
+		t.Fatal(hint)
+	}
+}
+
 func TestChannelLedgerRecoveryIsSessionScoped(t *testing.T) {
 	cfg := Config{DataDir: t.TempDir(), Agent: probe.DefaultConfig(), AccessToken: strings.Repeat("a", 40), AstrBot: AstrBotConfig{Enabled: true, Secret: strings.Repeat("b", 40), RoleID: "companion"}}
 	cfg.Agent.Demo = true

@@ -63,13 +63,14 @@ type localPending struct {
 	waiting chan localagent.Receipt
 	// expiresAt is when the host stops handing this task out. An endpoint that
 	// claims a task and dies must not leave it queued forever.
-	expiresAt    time.Time
-	claimedAt    *time.Time
-	canceled     bool
-	cancelReason string
-	streamed     bool
-	output       chan localagent.StreamFrame
-	outputBytes  int
+	expiresAt      time.Time
+	claimedAt      *time.Time
+	disconnectedAt time.Time
+	canceled       bool
+	cancelReason   string
+	streamed       bool
+	output         chan localagent.StreamFrame
+	outputBytes    int
 }
 
 type localDeviceState struct {
@@ -278,6 +279,36 @@ func (q *localQueue) pruneExpiredLocked(now time.Time) {
 		}
 		q.pending[device] = kept
 	}
+	// An accepted task can still be running after a transport failure. Never
+	// replay it or claim cancellation. A matching late receipt can reconcile
+	// this interrupted entry, just as it can after a server restart.
+	for id, item := range q.inflight {
+		if item.claimedAt == nil || q.streams[item.device] != nil {
+			continue
+		}
+		last := *item.claimedAt
+		if item.disconnectedAt.After(last) {
+			last = item.disconnectedAt
+		}
+		if seen := q.devices[item.device].LastSeen; seen.After(last) {
+			last = seen
+		}
+		if now.Sub(last) < localReceiptGrace {
+			continue
+		}
+		view := q.operations[id]
+		completed := now.UTC()
+		view.Status, view.Error, view.CompletedAt = "interrupted", "电脑已离线，执行结果待确认，请查询原作业，勿重复提交", &completed
+		view.RetainUntil = completed.Add(localOperationRetention)
+		q.operations[id] = view
+		delete(q.inflight, id)
+		delete(q.canceled, id)
+		select {
+		case item.waiting <- localagent.Receipt{Protocol: localagent.Protocol, OperationID: id, Status: view.Status, Error: view.Error, CompletedAt: completed}:
+		default:
+		}
+		changed = true
+	}
 	for id, view := range q.operations {
 		if view.Status == "queued" || view.Status == "running" || view.Status == "cancel_requested" || view.RetainUntil.IsZero() || !now.After(view.RetainUntil) {
 			continue
@@ -302,16 +333,45 @@ func (q *localQueue) pruneExpiredLocked(now time.Time) {
 }
 
 const localExpiredError = "local task expired before a device claimed it"
+const localReceiptGrace = 10 * time.Minute
+
+// Expire unclaimed requests even when no dashboard or agent is polling.
+func (s *Server) startLocalExpiry() {
+	if len(s.config.LocalAgent.Devices) == 0 {
+		return
+	}
+	s.workWG.Add(1)
+	go func() {
+		defer s.workWG.Done()
+		ticker := time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-s.workCtx.Done():
+				return
+			case now := <-ticker.C:
+				q := s.localQueue
+				q.mu.Lock()
+				q.pruneExpiredLocked(now)
+				q.mu.Unlock()
+			}
+		}
+	}()
+}
 
 // forgetSession drops the tasks of one conversation. The task index is keyed by
 // operation rather than by session, so deleting the conversation removes nothing
 // on its own and a device could still claim work for a conversation that is gone.
-func (q *localQueue) forgetSession(sessionID string) {
-	if sessionID == "" {
-		return
-	}
+func (q *localQueue) forgetSession(sessionID string) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	return q.forgetSessionLocked(sessionID)
+}
+
+func (q *localQueue) forgetSessionLocked(sessionID string) error {
+	if sessionID == "" {
+		return nil
+	}
 	fail := func(item *localPending) {
 		select {
 		case item.waiting <- localagent.Receipt{Protocol: localagent.Protocol, OperationID: item.task.OperationID, Status: "canceled", Error: "local task canceled because its conversation was deleted"}:
@@ -347,7 +407,7 @@ func (q *localQueue) forgetSession(sessionID string) {
 		delete(q.canceled, id)
 		q.removeArtifactDir(id)
 	}
-	q.saveLocked()
+	return q.saveLocked()
 }
 
 // enqueue records a task before any device can see it. A task the ledger could not
@@ -359,6 +419,7 @@ func (q *localQueue) enqueue(task localagent.Task, device string, ttl time.Durat
 	defer q.mu.Unlock()
 	queued := q.pending[device]
 	previousView, hadView := q.operations[task.OperationID]
+	previousTask, hadTask := q.tasks[task.OperationID]
 	q.pending[device] = append(queued, item)
 	target := task.Path
 	if target == "" {
@@ -374,7 +435,11 @@ func (q *localQueue) enqueue(task localagent.Task, device string, ttl time.Durat
 		} else {
 			delete(q.operations, task.OperationID)
 		}
-		delete(q.tasks, task.OperationID)
+		if hadTask {
+			q.tasks[task.OperationID] = previousTask
+		} else {
+			delete(q.tasks, task.OperationID)
+		}
 		return nil, err
 	}
 	q.wakeStreamLocked(device)
@@ -393,6 +458,7 @@ func (q *localQueue) claimTask(device string, capabilities, actions []string, st
 	if !stream && q.streams[device] != nil {
 		return nil, ""
 	}
+	q.pruneExpiredLocked(now)
 	q.devices[device] = localDeviceState{DeviceID: device, Configured: true, Online: true, LastSeen: now.UTC(), Capabilities: append([]string(nil), capabilities...), Actions: append([]string(nil), actions...)}
 	if stream {
 		for _, item := range q.inflight {
@@ -406,19 +472,9 @@ func (q *localQueue) claimTask(device string, capabilities, actions []string, st
 		}
 	}
 	queued := q.pending[device]
-	for len(queued) > 0 {
+	if len(queued) > 0 {
 		item := queued[0]
 		queued = queued[1:]
-		if now.After(item.expiresAt) {
-			// Nobody is waiting any more; drop it rather than hand it out.
-			item.waiting <- localagent.Receipt{Protocol: localagent.Protocol, OperationID: item.task.OperationID, Status: "failed", Error: localExpiredError}
-			completed := now.UTC()
-			view := q.operations[item.task.OperationID]
-			view.Status, view.Error, view.CompletedAt = "failed", localExpiredError, &completed
-			q.operations[item.task.OperationID] = view
-			q.saveLocked()
-			continue
-		}
 		q.pending[device] = queued
 		q.inflight[item.task.OperationID] = item
 		item.streamed = stream
@@ -438,7 +494,6 @@ func (q *localQueue) claimTask(device string, capabilities, actions []string, st
 		task := item.task
 		return &task, ""
 	}
-	q.pending[device] = queued
 	return nil, ""
 }
 
@@ -685,6 +740,7 @@ func (q *localQueue) artifact(operationID, digest string) (localagent.Artifact, 
 func (q *localQueue) scopedOperation(operationID, sessionID, roleID string) (localOperationView, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	q.pruneExpiredLocked(time.Now())
 	view, ok := q.operations[operationID]
 	task, taskOK := q.tasks[operationID]
 	if !ok || !taskOK || task.SessionID != sessionID || task.RoleID != roleID {
@@ -938,6 +994,9 @@ func (s *Server) runLocalJobStatus(raw json.RawMessage, scope localTaskScope) (p
 // request ran on different machines from one call to the next.
 func (s *Server) localAgentDevice() (string, error) {
 	if device := strings.TrimSpace(s.config.LocalAgent.DefaultDevice); device != "" {
+		if _, ok := s.config.LocalAgent.Devices[device]; !ok {
+			return "", errors.New("the configured default computer is unavailable; check the endpoint configuration")
+		}
 		return device, nil
 	}
 	ids := make([]string, 0, len(s.config.LocalAgent.Devices))

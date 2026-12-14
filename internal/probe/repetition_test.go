@@ -330,6 +330,71 @@ func TestContinuousAgentParksOnlyMatchingReceipt(t *testing.T) {
 	}
 }
 
+type receiptSequence struct {
+	sequenceProvider
+	changed bool
+}
+
+func (p *receiptSequence) Stream(ctx context.Context, req ModelRequest, send func(Event)) (Message, error) {
+	for _, m := range req.Messages {
+		if m.Source == "runtime-context" && strings.Contains(m.Content, `"job_status_changed":{"tool":"job_status","operation_id":"task_b","status":"succeeded"`) {
+			p.changed = true
+		}
+	}
+	return p.sequenceProvider.Stream(ctx, req, send)
+}
+
+func TestWaitAnyReceipt(t *testing.T) {
+	a := ToolCall{Type: "function", Function: FunctionCall{Name: "job_status", Arguments: `{"operation_id":"task_a"}`}}
+	b := ToolCall{Type: "function", Function: FunctionCall{Name: "job_status", Arguments: `{"operation_id":"task_b"}`}}
+	for name, seq := range map[string]sequenceProvider{
+		"alternating": {calls: []ToolCall{a, b, a}},
+		"same step":   {calls: []ToolCall{a, a}, companions: []ToolCall{b, b}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			provider := &receiptSequence{sequenceProvider: seq}
+			cfg := DefaultConfig()
+			cfg.Provider, cfg.Model, cfg.ContinuousRun = provider, "fixture", true
+			var parked atomic.Bool
+			cfg.ParkReceipt = func(c context.Context, p Checkpoint, watch func(context.Context) error) error {
+				if !parked.CompareAndSwap(false, true) || provider.next != len(seq.calls) || p.State != CheckpointWaiting || p.PendingOperationID != "task_a" || len(p.PendingOperations) != 2 || p.PendingOperations[1].OperationID != "task_b" {
+					t.Fatalf("wrong wait %+v", p)
+				}
+				return watch(c)
+			}
+			cfg.Tools = []Tool{{Name: "job_status", PollIDField: "operation_id", Timeout: 250 * time.Millisecond, Parameters: json.RawMessage(`{"type":"object","properties":{"operation_id":{"type":"string"}},"required":["operation_id"],"additionalProperties":false}`),
+				Execute: func(c context.Context, raw json.RawMessage) (ToolResult, error) {
+					var args struct {
+						ID string `json:"operation_id"`
+					}
+					if err := json.Unmarshal(raw, &args); err != nil {
+						return ToolResult{}, err
+					}
+					value, err := AwaitReceipt(c, func(ctx context.Context) (string, error) {
+						if parked.Load() {
+							if args.ID == "task_a" {
+								<-ctx.Done()
+								return "", ctx.Err()
+							}
+							return `{"operation_id":"task_b","status":"succeeded"}`, nil
+						}
+						return fmt.Sprintf(`{"operation_id":%q,"status":"running"}`, args.ID), nil
+					})
+					return ToolResult{Output: value}, err
+				}}}
+			agent, err := New(cfg, NewSession())
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if err := Run(ctx, agent, cfg.Timeout, "wait", nil); err != nil || !parked.Load() || !provider.changed || provider.finalOnly {
+				t.Fatalf("parked=%v changed=%v final=%v err=%v", parked.Load(), provider.changed, provider.finalOnly, err)
+			}
+		})
+	}
+}
+
 func TestContinuousRunOutlivesStepBudget(t *testing.T) {
 	provider := &sequenceProvider{}
 	for _, arg := range []string{`{"value":"one"}`, `{"value":"two"}`, `{"value":"three"}`} {

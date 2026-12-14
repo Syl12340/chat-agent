@@ -40,10 +40,10 @@
   --sidebar-rail: 68px;
   --topbar-height: 52px;
   --drawer-default: 460px;
-  --line-height-reading: 1.65;
+  --line-height-reading: 1.625;
   --transcript-text: 16px;
-  --transcript-meta: 13px;
-  --transcript-row-height: 36px;
+  --transcript-meta: 14px;
+  --transcript-row-height: 44px;
   --dur-fast: 150ms;
   --dur-medium: 220ms;
   --z-sidebar: 20;

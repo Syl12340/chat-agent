@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"chat-agent/internal/localagent"
 	"chat-agent/internal/probe"
 	"chat-agent/internal/roles"
 	"chat-agent/internal/turns"
@@ -123,7 +124,21 @@ func TestProposalReviewAndConversationDeletion(t *testing.T) {
 	s.mu.Lock()
 	delete(s.runs, session.ID)
 	s.mu.Unlock()
+	task := localagent.Task{Protocol: localagent.Protocol, OperationID: "op_busy", SessionID: session.ID, Kind: "exec", Action: "render"}
+	mustEnqueue(t, s.localQueue, task, "dev-box", time.Minute)
+	if s.localQueue.claim("dev-box", nil, nil) == nil {
+		t.Fatal("claim failed")
+	}
+	request("DELETE", base, "", 409)
+	if _, _, err := s.localQueue.complete("dev-box", localagent.Receipt{Protocol: localagent.Protocol, OperationID: task.OperationID, RequestSHA256: localTaskDigest(task), Status: "completed"}); err != nil {
+		t.Fatal(err)
+	}
+	task.OperationID = "op_pending"
+	mustEnqueue(t, s.localQueue, task, "dev-box", time.Minute)
 	request("DELETE", base, "", 200)
+	if s.localQueue.claim("dev-box", nil, nil) != nil {
+		t.Fatal("deleted session still offered work")
+	}
 	if _, err = os.Stat(filepath.Join(s.config.DataDir, probe.AgentID, session.ID+".jsonl")); !os.IsNotExist(err) {
 		t.Fatalf("journal remains after delete: %v", err)
 	}

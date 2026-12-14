@@ -83,8 +83,11 @@ export function ComposerDock({
     const el = textareaRef.current
     if (!el) return
     const resize = () => {
+      const top = el.scrollTop
+      const follow = top + el.clientHeight >= el.scrollHeight - 1 || el.selectionEnd === el.value.length
       el.style.height = 'auto'
-      el.style.height = Math.min(el.scrollHeight, 180) + 'px'
+      el.style.height = el.scrollHeight + 'px'
+      el.scrollTop = follow ? el.scrollHeight : top
     }
     resize()
     const observer = new ResizeObserver(resize)
@@ -122,18 +125,18 @@ export function ComposerDock({
       >
         {drafts.length > 0 && (
           <div className={css.drafts} aria-label="待发送图片">
-            {drafts.map(draft => (
+            {drafts.map((draft, index) => (
               <div key={draft.id} className={css.draftItem}>
                 <img src={draft.url} alt={draft.name || '待发送图片'} />
                 {onRemoveDraft && (
                   <button
                     type="button"
                     className={css.draftRemove}
-                    aria-label="移除图片"
+                    aria-label={`移除图片 ${index + 1}，共 ${drafts.length} 张`}
                     disabled={disabled || isSubmitting}
                     onClick={() => onRemoveDraft(draft.id)}
                   >
-                    ×
+                    <span aria-hidden="true">×</span>
                   </button>
                 )}
               </div>

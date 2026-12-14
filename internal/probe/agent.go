@@ -622,6 +622,13 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 	lastResults := []ToolResult{}
 	lastFailures := map[string]bool{}
 	var repetition repetitionHistory
+	var pendingReceipts receiptGroup
+	var receiptChange *ReceiptCursor
+	wake := func() bool {
+		a.supplementMu.Lock()
+		defer a.supplementMu.Unlock()
+		return len(a.supplements) != 0
+	}
 	forceFinal := a.config.ReplyOnly
 	for turn := 0; ; turn++ {
 		if err := ctx.Err(); err != nil {
@@ -635,6 +642,10 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 		toolsAllowed := !forceFinal && !turnBoundary && !toolBoundary
 		step := a.stepContext(turn, calls, toolsAllowed)
 		step.ExternalContent = externalInput
+		step.receiptChange, receiptChange = receiptChange, nil
+		if wake() {
+			pendingReceipts = nil
+		}
 		assembly, err := a.assemble(ctx, step)
 		if err != nil {
 			return err
@@ -685,6 +696,8 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 		batchKey := batchDigest(signatures)
 		repeated := batchKey == lastBatch && len(lastResults) == len(response.ToolCalls)
 		loopKey, onlyPolls := loopBatchKey(signatures, pollKeys)
+		var observed receiptGroup
+		monitorStep := onlyPolls && a.config.ContinuousRun && a.config.ParkReceipt != nil && len(response.ToolCalls) <= MaxReceiptGroup
 		looping := repetition.repeats(loopKey)
 		if looping {
 			forceFinal = true
@@ -743,24 +756,12 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 					}
 				}
 				callCtx := context.WithValue(toolCtx, externalContentKey{}, externalInput)
-				if onlyPolls && repeated && len(lastResults) == 1 && pollPending(lastResults[0]) {
-					if a.config.ContinuousRun && a.config.ParkReceipt != nil {
-						point := Checkpoint{State: CheckpointWaiting, Step: turn, CallID: call.ID, WaitingTool: call.Function.Name}
-						_, point.PendingOperationID, _ = strings.Cut(pollKeys[i], "\x00")
-						var cursor struct {
-							Out    int `json:"stdout_offset"`
-							Err    int `json:"stderr_offset"`
-							Offset int `json:"offset"`
-						}
-						_ = json.Unmarshal([]byte(call.Function.Arguments), &cursor)
-						point.StdoutOffset, point.StderrOffset = max(cursor.Offset, cursor.Out), max(cursor.Offset, cursor.Err)
-						callCtx = context.WithValue(callCtx, monitorKey{}, receiptMonitor{point: point, park: a.config.ParkReceipt, mark: state, check: a.config.CheckRun})
-					}
-					callCtx = context.WithValue(callCtx, receiptWaitKey{}, receiptWait{lastResults[0].Output, func() bool {
-						a.supplementMu.Lock()
-						defer a.supplementMu.Unlock()
-						return len(a.supplements) != 0
-					}})
+				if monitorStep {
+					point := receiptPoint(turn, call, pollKeys[i])
+					callCtx = context.WithValue(callCtx, monitorKey{}, receiptMonitor{point: point, park: a.config.ParkReceipt, mark: state, check: a.config.CheckRun, capture: observed.capture(signatures[i])})
+				}
+				if onlyPolls && repeated && len(lastResults) == 1 && len(pendingReceipts) < 2 && pollPending(lastResults[0]) {
+					callCtx = context.WithValue(callCtx, receiptWaitKey{}, receiptWait{lastResults[0].Output, wake})
 				}
 				callCtx = context.WithValue(callCtx, admittedForInvestigation{}, assembly.Tools)
 				callCtx = context.WithValue(callCtx, checkpointSinkKey{}, func(point Checkpoint) {
@@ -803,6 +804,15 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 		}
 		if repetition.add(loopKey, onlyPolls, response.ToolCalls, results, pollKeys) {
 			forceFinal = true
+		}
+		var park bool
+		pendingReceipts, park = pendingReceipts.merge(observed, results, assembly.Tools)
+		if park && !forceFinal {
+			receiptChange, err = pendingReceipts.park(ctx, wake)
+			pendingReceipts = nil
+			if err != nil {
+				return err
+			}
 		}
 		lastBatch, lastResults = batchKey, results
 		clear(lastFailures)

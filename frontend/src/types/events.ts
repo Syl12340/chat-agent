@@ -175,7 +175,13 @@ export interface SessionHistoryPayload {
   turns: TurnRecord[]
   queue_paused?: boolean
   recovery?: RecoveryCheckpoint | null
-  waiting?: { pending_operation_id: string; waiting_tool: string; receipt_status: string; step: number } | null
+  waiting?: {
+    pending_operation_id: string
+    waiting_tool: string
+    receipt_status: string
+    step: number
+    pending_operations?: Array<{ tool: string; operation_id: string; status: string; stdout_offset?: number; stderr_offset?: number }>
+  } | null
   activity?: { id: string; title?: string; kind?: string; progress?: string; revision?: number } | null
   channel?: ChannelInfo | null
   reply_rhythm?: string
