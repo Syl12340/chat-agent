@@ -26,6 +26,25 @@ from astrbot.api.star import Context, Star
 
 
 MAX_DELIVERY_WORKERS = 32
+MAX_DELIVERY_BACKLOG = 64
+
+
+class _InterruptFlag(asyncio.Event):
+    """Interrupt flag for one delivery.
+
+    Setting it means a newer inbound message arrived for this conversation. It also
+    advances the conversation's sequence, so replies that were already queued before
+    that message become stale and must not be sent.
+    """
+
+    def __init__(self, on_set):
+        super().__init__()
+        self._on_set = on_set
+
+    def set(self):
+        if not self.is_set():
+            self._on_set()
+        super().set()
 
 
 def _message_segments(chain):
@@ -84,6 +103,7 @@ class Main(Star):
         self._poll_task = None
         self._delivery_queues = {}
         self._delivery_workers = set()
+        self._delivery_epoch = {}
         self._delivery_slots = None
         if self.config.get("enabled", False):
             self._poll_task = asyncio.create_task(self._poll_deliveries())
@@ -168,6 +188,7 @@ class Main(Star):
         if segments:
             payload.update(version=2, text="", segments=segments)
         try:
+            self._mark_interrupted(payload["conversation_id"])
             active = self._inflight.get(payload["conversation_id"])
             if active is not None:
                 active.set()
@@ -185,6 +206,11 @@ class Main(Star):
         interval = max(250, min(5000, int(self.config.get("poll_interval_ms", 800)))) / 1000
         while not self._closing:
             try:
+                # Claiming more work than the bridge can hold only turns deliveries
+                # into claim timeouts. Stop claiming while the queues are full.
+                if sum(queue.qsize() for queue in self._delivery_queues.values()) >= MAX_DELIVERY_BACKLOG:
+                    await asyncio.sleep(interval)
+                    continue
                 status, delivery = await asyncio.to_thread(self._request, "GET", "/hooks/astrbot/v1/deliveries/next", None, True)
                 if status == 200 and isinstance(delivery, dict):
                     self._dispatch_delivery(delivery)
@@ -204,6 +230,10 @@ class Main(Star):
         # multi-bubble delivery or an ACK retry in one chat must not stop polling or
         # hold up every other conversation. A global semaphore bounds the workers.
         target = str(delivery.get("target", ""))
+        # Remember the conversation's inbound sequence this reply belongs to. A later
+        # inbound message advances it and makes this reply stale before it is sent.
+        delivery = dict(delivery)
+        delivery["_epoch"] = self._delivery_epoch.get(target, 0)
         queue = self._delivery_queues.get(target)
         if queue is None:
             queue = asyncio.Queue()
@@ -213,19 +243,74 @@ class Main(Star):
             task.add_done_callback(self._delivery_workers.discard)
         queue.put_nowait(delivery)
 
+    def _mark_interrupted(self, target):
+        self._delivery_epoch[target] = self._delivery_epoch.get(target, 0) + 1
+
+    def _delivery_is_stale(self, delivery):
+        # A scheduled reminder is its own promise and is not an answer to the message
+        # the user just interrupted.
+        if delivery.get("proactive"):
+            return False
+        epoch = delivery.get("_epoch")
+        if epoch is None:
+            return False
+        return epoch != self._delivery_epoch.get(str(delivery.get("target", "")), 0)
+
     async def _delivery_worker(self, target, queue):
         try:
             while True:
-                delivery = await queue.get()
                 try:
+                    delivery = queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    # Idle target: retire the worker and forget its queue. No await
+                    # happened since the last get, so a dispatch cannot have raced us.
+                    if self._delivery_queues.get(target) is queue:
+                        del self._delivery_queues[target]
+                    self._delivery_workers.discard(asyncio.current_task())
+                    return
+                try:
+                    if self._delivery_is_stale(delivery):
+                        await self._discard_stale(delivery)
+                        continue
                     if self._delivery_slots is None:
                         self._delivery_slots = asyncio.Semaphore(MAX_DELIVERY_WORKERS)
                     async with self._delivery_slots:
-                        await self._deliver(delivery)
+                        if self._delivery_is_stale(delivery):
+                            await self._discard_stale(delivery)
+                        else:
+                            await self._deliver(delivery)
                 finally:
                     queue.task_done()
         except asyncio.CancelledError:
             return
+
+    async def _discard_stale(self, delivery):
+        """A reply claimed before a newer inbound message. Nothing was sent: settle it
+        as failed with zero confirmed bubbles so it never goes out later."""
+        delivery_id = str(delivery.get("delivery_id", ""))
+        messages = delivery.get("messages", [])
+        if not delivery_id:
+            return
+        receipt = {"delivery_id": delivery_id, "state": "failed"}
+        if delivery.get("progress_receipts") and isinstance(messages, list) and messages:
+            receipt.update(confirmed_bubbles=0, planned_bubbles=len(messages))
+        await self._post_ack(delivery_id, receipt)
+
+    async def _post_ack(self, delivery_id, receipt):
+        path = f"/hooks/astrbot/v1/deliveries/{quote(delivery_id, safe='')}/ack"
+        for delay in (0, 1, 3):
+            if delay:
+                await asyncio.sleep(delay)
+            try:
+                status, _ = await asyncio.to_thread(self._request, "POST", path, receipt)
+                if 200 <= status < 300:
+                    return
+                if status < 500 and status not in (408, 429):
+                    logger.warning(f"chat-agent gateway rejected ack: HTTP {status}")
+                    return
+            except Exception as error:
+                logger.error(f"chat-agent gateway ack failed: {type(error).__name__}")
+        logger.warning("chat-agent gateway ack was not confirmed")
 
     async def _deliver(self, delivery):
         delivery_id = str(delivery.get("delivery_id", ""))
@@ -233,7 +318,7 @@ class Main(Star):
         messages = delivery.get("messages", [])
         state = "sent"
         sent = 0
-        interrupted = asyncio.Event()
+        interrupted = _InterruptFlag(lambda: self._mark_interrupted(target))
         self._inflight[target] = interrupted
         try:
             if not delivery_id or not target or not isinstance(messages, list) or not messages:
@@ -270,23 +355,10 @@ class Main(Star):
             self._inflight.pop(target, None)
         if not delivery_id:
             return
-        path = f"/hooks/astrbot/v1/deliveries/{quote(delivery_id, safe='')}/ack"
         receipt = {"delivery_id": delivery_id, "state": state}
         if delivery.get("progress_receipts") and isinstance(messages, list) and messages:
             receipt.update(confirmed_bubbles=sent, planned_bubbles=len(messages))
-        for delay in (0, 1, 3):
-            if delay:
-                await asyncio.sleep(delay)
-            try:
-                status, _ = await asyncio.to_thread(self._request, "POST", path, receipt)
-                if 200 <= status < 300:
-                    return
-                if status < 500 and status not in (408, 429):
-                    logger.warning(f"chat-agent gateway rejected ack: HTTP {status}")
-                    return
-            except Exception as error:
-                logger.error(f"chat-agent gateway ack failed: {type(error).__name__}")
-        logger.warning("chat-agent gateway ack was not confirmed")
+        await self._post_ack(delivery_id, receipt)
 
     async def terminate(self):
         self._closing = True

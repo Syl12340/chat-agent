@@ -131,3 +131,29 @@ func TestAstrBotAckDeliveryAtomicWithClaimTimeout(t *testing.T) {
 		t.Fatalf("final record = %+v", record)
 	}
 }
+
+// An old gateway sends only the state. Missing counts mean "no new progress", not
+// zero: a legacy ACK after a counted 3/3 must not reset the confirmed prefix.
+func TestAstrBotLegacyAckWithoutCountsKeepsConfirmedProgress(t *testing.T) {
+	app, server, secret, id := newAstrBotAckFixture(t)
+	if _, ok, err := app.astrbot.store.ClaimPending(); err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	counted := map[string]any{"delivery_id": id, "state": "sent", "confirmed_bubbles": 3, "planned_bubbles": 3}
+	if code := postAstrBotAck(t, server, secret, id, counted); code != http.StatusOK {
+		t.Fatalf("counted settlement: HTTP %d", code)
+	}
+	legacy := map[string]any{"delivery_id": id, "state": "sent"}
+	if code := postAstrBotAck(t, server, secret, id, legacy); code != http.StatusOK {
+		t.Fatalf("legacy ACK without counts: HTTP %d, want idempotent 200", code)
+	}
+	record, _ := app.astrbot.store.Outbox(id)
+	if record.State != "sent" || record.Confirmed != 3 || record.Planned != 3 {
+		t.Fatalf("legacy ACK reset the counts: %+v", record)
+	}
+	// The planned total is fixed and confirmed never goes backwards.
+	changedPlan := map[string]any{"delivery_id": id, "state": "sent", "confirmed_bubbles": 2, "planned_bubbles": 2}
+	if code := postAstrBotAck(t, server, secret, id, changedPlan); code != http.StatusConflict {
+		t.Fatalf("changing the planned total or lowering confirmed: HTTP %d, want 409", code)
+	}
+}

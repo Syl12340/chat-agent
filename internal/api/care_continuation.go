@@ -66,11 +66,18 @@ func (s *Server) chatContinuationSource(id string, sess *probe.Session, now time
 	if message.Origin == "supplement" {
 		// Only an actually consumed supplement belonging to this completed
 		// private batch can create a new invitation. A newer refusal wins.
-		for _, note := range items {
+		// A long turn can collect more supplements than the transcript window shows:
+		// List holds the last 32 turns, so with 32 supplements the batch root was gone.
+		// Read the whole newest batch by its persisted IDs instead.
+		batch, _, batchErr := s.turns.LatestBatch(id)
+		if batchErr != nil {
+			return "", "", batchErr
+		}
+		for _, note := range batch {
 			if note.Status != "supplement" || note.BatchID == "" || note.SupplementID != message.ID || note.Content != message.Content || note.Origin.ConversationKind == "group" || now.Sub(note.CreatedAt) < continuationIdle || now.Sub(note.CreatedAt) > continuationAge {
 				continue
 			}
-			for _, root := range items {
+			for _, root := range batch {
 				if root.ID == note.BatchID && root.BatchID == root.ID && root.Status == "completed" && root.Origin.ConversationKind != "group" && root.StartIndex >= floor && root.StartIndex <= index && index < root.EndIndex {
 					return message.ID, subject, nil
 				}

@@ -8,6 +8,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"chat-agent/internal/storage"
@@ -29,8 +30,14 @@ const (
 type watchedReceipt struct {
 	cursor            ReceiptCursor
 	signature, digest [32]byte
-	read              func(context.Context) (string, error)
-	monitor           receiptMonitor
+	// raw is the receipt text the watch started from. Change detection compares
+	// business state against it, not the whole JSON byte-for-byte (heartbeats tick).
+	raw     string
+	read    func(context.Context) (string, error)
+	monitor receiptMonitor
+	// reading is shared by every copy of this value: only one read for a job may be
+	// outstanding at a time, so a backend ignoring its deadline cannot pile up.
+	reading *atomic.Bool
 }
 
 type receiptGroup []watchedReceipt
@@ -89,6 +96,7 @@ func (g *receiptGroup) capture(signature string) func(receiptMonitor, string, fu
 		*g = append(*g, watchedReceipt{
 			cursor:    ReceiptCursor{Tool: p.WaitingTool, OperationID: p.PendingOperationID, Status: status, StdoutOffset: p.StdoutOffset, StderrOffset: p.StderrOffset},
 			signature: sha256.Sum256([]byte(signature)), digest: sha256.Sum256([]byte(value)), read: read, monitor: m,
+			raw: value, reading: new(atomic.Bool),
 		})
 	}
 }
@@ -164,7 +172,10 @@ func (r watchedReceipt) refresh(ctx context.Context) (changed *ReceiptCursor, er
 		}
 		return nil, readErr
 	}
-	if sha256.Sum256([]byte(value)) == r.digest {
+	if _, valid := validReceiptHeader(value, r.cursor.OperationID); !valid {
+		return nil, errors.New("invalid receipt during status refresh")
+	}
+	if !receiptChangedSignificantly(r.raw, value) {
 		return nil, nil
 	}
 	c := r.cursor
@@ -237,9 +248,9 @@ func (g receiptGroup) park(ctx context.Context, wake func() bool) (changed *Rece
 //
 // A failed read is retried on the next round; three in a row is taken as the job
 // being unreachable, which wakes the model with an explicit "unavailable" state. A
-// round that ends without an answer must not hold the scheduler: the readers are
-// canceled and only briefly joined, so one stuck backend cannot keep the turn
-// parked forever.
+// valid read resets that counter even when nothing changed. A round has a budget, and
+// readers it has already canceled are only briefly joined: one backend that ignores
+// its deadline can delay only its own round, and never stacks readers behind it.
 func (g receiptGroup) waitAny(ctx context.Context, wake func() bool, failures []int) (*ReceiptCursor, error) {
 	round, cancel := context.WithCancel(ctx)
 	type update struct {
@@ -249,8 +260,17 @@ func (g receiptGroup) waitAny(ctx context.Context, wake func() bool, failures []
 	}
 	results := make(chan update, len(g))
 	var reads sync.WaitGroup
+	started := 0
 	for i, r := range g {
+		if r.reading != nil && !r.reading.CompareAndSwap(false, true) {
+			// The previous round's read for this job has not returned yet.
+			continue
+		}
+		started++
 		reads.Go(func() {
+			if r.reading != nil {
+				defer r.reading.Store(false)
+			}
 			cursor, err := r.refresh(round)
 			results <- update{i, cursor, err}
 		})
@@ -270,12 +290,19 @@ func (g receiptGroup) waitAny(ctx context.Context, wake func() bool, failures []
 			}
 		}
 	}()
+	if started == 0 {
+		return nil, nil
+	}
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
-	for left := len(g); left > 0; {
+	budget := time.NewTimer(g.roundBudget())
+	defer budget.Stop()
+	for left := started; left > 0; {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		case <-budget.C:
+			return nil, nil
 		case <-tick.C:
 			if wake() {
 				return nil, nil
@@ -294,10 +321,28 @@ func (g receiptGroup) waitAny(ctx context.Context, wake func() bool, failures []
 				}
 				continue
 			}
+			// A valid read, changed or not, ends the failure streak for this job.
+			failures[result.index] = 0
 			if result.cursor != nil {
 				return result.cursor, result.err
 			}
 		}
 	}
 	return nil, nil
+}
+
+// roundBudget is the longest a round waits for its readers: the longest read deadline
+// plus a little grace for the wake tick.
+func (g receiptGroup) roundBudget() time.Duration {
+	longest := time.Duration(0)
+	for _, r := range g {
+		d := r.monitor.limit
+		if d <= 0 || d > 12*time.Second {
+			d = 12 * time.Second
+		}
+		if d > longest {
+			longest = d
+		}
+	}
+	return longest + 50*time.Millisecond
 }

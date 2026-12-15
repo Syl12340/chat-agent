@@ -92,6 +92,7 @@ def make_main(send=None):
     main._poll_task = None
     main._delivery_queues = {}
     main._delivery_workers = set()
+    main._delivery_epoch = {}
     main._delivery_slots = None
     main.acks = []
     main.sent = []
@@ -183,6 +184,62 @@ class DeliveryInterruptionTests(unittest.IsolatedAsyncioTestCase):
         ack = main.acks[-1][1]
         self.assertEqual(ack["state"], "failed")
         self.assertEqual(ack["confirmed_bubbles"], 0)
+
+    async def test_interruption_stops_a_queued_reply_claimed_before_it(self):
+        sent, started, allow = [], asyncio.Event(), asyncio.Event()
+
+        async def send(target, chain):
+            sent.append(chain.text)
+            if chain.text == "one":
+                started.set()
+                await allow.wait()
+            return True
+
+        main = make_main(send)
+        main._dispatch_delivery({"delivery_id": "first", "target": "conv", "messages": ["one", "one-tail"], "progress_receipts": True})
+        main._dispatch_delivery({"delivery_id": "second", "target": "conv", "messages": ["two"], "progress_receipts": True})
+        await asyncio.wait_for(started.wait(), 1)
+        main._inflight["conv"].set()
+        allow.set()
+        await asyncio.wait_for(main._delivery_queues["conv"].join(), 2)
+        self.assertEqual(sent, ["one"], "a queued reply claimed before the interruption was still sent")
+        acks = {path.split("/")[-2]: payload for path, payload in main.acks}
+        self.assertEqual((acks["first"]["state"], acks["first"]["confirmed_bubbles"], acks["first"]["planned_bubbles"]), ("unknown", 1, 2))
+        self.assertEqual((acks["second"]["state"], acks["second"]["confirmed_bubbles"], acks["second"]["planned_bubbles"]), ("failed", 0, 1))
+        await main.terminate()
+
+    async def test_a_reply_queued_after_the_interruption_is_still_sent(self):
+        sent, started, allow = [], asyncio.Event(), asyncio.Event()
+
+        async def send(target, chain):
+            sent.append(chain.text)
+            if chain.text == "one":
+                started.set()
+                await allow.wait()
+            return True
+
+        main = make_main(send)
+        main._dispatch_delivery({"delivery_id": "first", "target": "conv", "messages": ["one"], "progress_receipts": True})
+        await asyncio.wait_for(started.wait(), 1)
+        main._inflight["conv"].set()
+        main._dispatch_delivery({"delivery_id": "fresh", "target": "conv", "messages": ["new"], "progress_receipts": True})
+        allow.set()
+        await asyncio.wait_for(main._delivery_queues["conv"].join(), 2)
+        self.assertEqual(sent, ["one", "new"])
+        await main.terminate()
+
+
+class DeliveryLifecycleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_idle_targets_release_their_worker_and_queue(self):
+        main = make_main()
+        for i in range(40):
+            main._dispatch_delivery({"delivery_id": f"d{i}", "target": f"conv{i}", "messages": ["three"], "progress_receipts": True})
+        await asyncio.wait_for(
+            asyncio.gather(*(q.join() for q in list(main._delivery_queues.values()))), 2
+        )
+        self.assertEqual(len(main.sent), 40)
+        self.assertEqual(len(main._delivery_workers), 0, "idle targets kept their workers")
+        self.assertEqual(len(main._delivery_queues), 0, "idle targets kept their queues")
 
 
 if __name__ == "__main__":

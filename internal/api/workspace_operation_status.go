@@ -107,7 +107,7 @@ func (s *Server) workspaceOperationStatus(w http.ResponseWriter, r *http.Request
 		return
 	}
 	kind, operation := r.PathValue("kind"), r.PathValue("operation")
-	if kind == "local_job_status" && r.Method == http.MethodGet {
+	if kind == "local_job_status" {
 		kind = "local_job"
 	}
 	q := r.URL.Query()

@@ -531,6 +531,63 @@ func validLocalArtifact(item localagent.Artifact) bool {
 	return err == nil && strings.ToLower(item.SHA256) == item.SHA256
 }
 
+// operationSnapshot keeps the pieces a receipt or cancellation changes for one
+// operation. If the durable write fails they go back exactly as they were, so nobody
+// is told about a state that only exists in memory.
+type operationSnapshot struct {
+	id                   string
+	view                 localOperationView
+	hadView              bool
+	receipt              localagent.Receipt
+	hadReceipt           bool
+	order                []string
+	hadCanceled          bool
+	inflight             *localPending
+	hadInflight          bool
+	inflightCanceled     bool
+	inflightCancelReason string
+}
+
+func (q *localQueue) snapshotOperation(id string) operationSnapshot {
+	view, hadView := q.operations[id]
+	receipt, hadReceipt := q.receipts[id]
+	inflight, hadInflight := q.inflight[id]
+	_, hadCanceled := q.canceled[id]
+	s := operationSnapshot{id: id, view: view, hadView: hadView, receipt: receipt, hadReceipt: hadReceipt,
+		order: append([]string(nil), q.order...), hadCanceled: hadCanceled, inflight: inflight, hadInflight: hadInflight}
+	if inflight != nil {
+		s.inflightCanceled, s.inflightCancelReason = inflight.canceled, inflight.cancelReason
+	}
+	return s
+}
+
+func (q *localQueue) restoreOperation(s operationSnapshot) {
+	if s.hadView {
+		q.operations[s.id] = s.view
+	} else {
+		delete(q.operations, s.id)
+	}
+	if s.hadReceipt {
+		q.receipts[s.id] = s.receipt
+	} else {
+		delete(q.receipts, s.id)
+	}
+	if s.hadCanceled {
+		q.canceled[s.id] = true
+	} else {
+		delete(q.canceled, s.id)
+	}
+	if s.hadInflight {
+		q.inflight[s.id] = s.inflight
+	} else {
+		delete(q.inflight, s.id)
+	}
+	if s.inflight != nil {
+		s.inflight.canceled, s.inflight.cancelReason = s.inflightCanceled, s.inflightCancelReason
+	}
+	q.order = s.order
+}
+
 // complete settles a receipt. The bool values are "was inflight" and "reconciled an
 // interrupted operation"; only the second means recovery should look at the turn,
 // because a repeated receipt must not re-read the disk.
@@ -556,6 +613,7 @@ func (q *localQueue) complete(device string, receipt localagent.Receipt) (*local
 		if found && view.DeviceID == device && view.ClaimedAt != nil && view.Status == "interrupted" && receipt.Protocol == localagent.Protocol && receipt.RequestSHA256 == view.RequestSHA && (!taskStored || localTaskDigest(storedTask) == view.RequestSHA) {
 			switch receipt.Status {
 			case "completed", "failed", "rejected", "canceled":
+				snap := q.snapshotOperation(receipt.OperationID)
 				q.receipts[receipt.OperationID] = receipt
 				q.order = append(q.order, receipt.OperationID)
 				for len(q.order) > localReceiptKeep {
@@ -574,8 +632,13 @@ func (q *localQueue) complete(device string, receipt localagent.Receipt) (*local
 				view.RetainUntil = completed.Add(localOperationRetention)
 				q.operations[receipt.OperationID] = view
 				err := q.saveLocked()
+				if err != nil {
+					q.restoreOperation(snap)
+					q.mu.Unlock()
+					return nil, false, false, err
+				}
 				q.mu.Unlock()
-				return nil, false, true, err
+				return nil, false, true, nil
 			}
 		}
 		if found && view.DeviceID == device && view.Status == "canceled" && receipt.Protocol == localagent.Protocol && receipt.RequestSHA256 == view.RequestSHA {
@@ -602,6 +665,7 @@ func (q *localQueue) complete(device string, receipt localagent.Receipt) (*local
 		q.mu.Unlock()
 		return nil, false, false, errors.New("receipt status is invalid")
 	}
+	snap := q.snapshotOperation(receipt.OperationID)
 	delete(q.inflight, receipt.OperationID)
 	delete(q.canceled, receipt.OperationID)
 	view := q.operations[receipt.OperationID]
@@ -623,6 +687,13 @@ func (q *localQueue) complete(device string, receipt localagent.Receipt) (*local
 		q.order = q.order[1:]
 	}
 	saveErr := q.saveLocked()
+	if saveErr != nil {
+		// Nothing is confirmed until the receipt is on disk. Keep the task inflight and
+		// its waiter unanswered so the same receipt can be submitted again.
+		q.restoreOperation(snap)
+		q.mu.Unlock()
+		return nil, false, false, saveErr
+	}
 	q.wakeStreamLocked(device)
 	q.mu.Unlock()
 	if ok && item.waiting != nil {
@@ -643,11 +714,15 @@ func (q *localQueue) complete(device string, receipt localagent.Receipt) (*local
 // receipt instead of pretending a request rolled work back.
 func (q *localQueue) cancel(operationID string, reason string) bool {
 	q.mu.Lock()
+	snap := q.snapshotOperation(operationID)
 	var found *localPending
+	var pendingDevice string
+	var previousPending []*localPending
 	queuedCancellation := false
 	for device, queued := range q.pending {
 		for index, item := range queued {
 			if item.task.OperationID == operationID {
+				pendingDevice, previousPending = device, queued
 				q.pending[device] = append(append([]*localPending(nil), queued[:index]...), queued[index+1:]...)
 				// An operation must not sit in both maps; clearing the inflight entry
 				// here is belt and braces for that state, and a no-op on the normal path.
@@ -680,7 +755,16 @@ func (q *localQueue) cancel(operationID string, reason string) bool {
 			view.Status, view.CompletedAt = "cancel_requested", nil
 		}
 		q.operations[operationID] = view
-		q.saveLocked()
+		if err := q.saveLocked(); err != nil {
+			// The cancellation is not confirmed until it is durable. Put the task and
+			// any running flag back; the caller can retry.
+			q.restoreOperation(snap)
+			if pendingDevice != "" {
+				q.pending[pendingDevice] = previousPending
+			}
+			q.mu.Unlock()
+			return false
+		}
 		q.wakeStreamLocked(found.device)
 	}
 	q.mu.Unlock()

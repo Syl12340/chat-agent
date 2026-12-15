@@ -7,7 +7,7 @@ import type { SessionInfo } from '../types/events.ts'
 import css from './LayoutShell.module.css'
 
 export interface ArtifactDrawerState {
-  shellJob?: { session: string; id: string }
+  shellJob?: { session: string; id: string; kind?: 'workspace_shell' | 'web_script' | 'local_job' }
   open: boolean
   title: string
   eyebrow?: string
@@ -424,8 +424,8 @@ export function LayoutShell({
             ) : (
               <>
                 {artifactDrawer.shellJob && artifactDrawer.shellJob.session === currentSessionId && (
-                  <WorkspaceJobDetail key={`${currentSessionId}/${artifactDrawer.shellJob.id}`}
-                    session={currentSessionId} id={artifactDrawer.shellJob.id} kind="workspace_shell" />
+                  <WorkspaceJobDetail key={`${currentSessionId}/${artifactDrawer.shellJob.kind || 'workspace_shell'}/${artifactDrawer.shellJob.id}`}
+                    session={currentSessionId} id={artifactDrawer.shellJob.id} kind={artifactDrawer.shellJob.kind || 'workspace_shell'} />
                 )}
                 {artifactDrawer.location && (
                   <p className={css.drawerMeta}>{artifactDrawer.location}</p>

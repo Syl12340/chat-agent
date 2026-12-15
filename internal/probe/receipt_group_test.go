@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -12,9 +13,11 @@ const runningReceipt = `{"operation_id":"op_a","status":"running"}`
 
 func watchedReceiptFor(id string, read func(context.Context) (string, error), digestValue string) watchedReceipt {
 	return watchedReceipt{
-		cursor: ReceiptCursor{Tool: "local_job_status", OperationID: id, Status: "running"},
-		digest: sha256.Sum256([]byte(digestValue)),
-		read:   read,
+		cursor:  ReceiptCursor{Tool: "local_job_status", OperationID: id, Status: "running"},
+		digest:  sha256.Sum256([]byte(digestValue)),
+		raw:     digestValue,
+		reading: new(atomic.Bool),
+		read:    read,
 		monitor: receiptMonitor{
 			parent: context.Background(),
 			point:  Checkpoint{Step: 1, PendingOperationID: id, WaitingTool: "local_job_status"},
@@ -31,7 +34,9 @@ func TestReceiptGroupWaitAnyUnblocksOnStuckReadWhenCanceled(t *testing.T) {
 	t.Cleanup(func() { close(stuck) })
 	g := receiptGroup{
 		watchedReceiptFor("op_stuck", func(context.Context) (string, error) { <-stuck; return "", nil }, runningReceipt),
-		watchedReceiptFor("op_ok", func(context.Context) (string, error) { return runningReceipt, nil }, runningReceipt),
+		watchedReceiptFor("op_ok", func(context.Context) (string, error) {
+			return `{"operation_id":"op_ok","status":"running"}`, nil
+		}, `{"operation_id":"op_ok","status":"running"}`),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {

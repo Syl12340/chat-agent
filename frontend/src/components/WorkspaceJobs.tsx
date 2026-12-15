@@ -48,7 +48,10 @@ const start: Cursor = { out: 0, err: 0 }
 export function WorkspaceJobDetail({ session, kind, id, onChange }: {
   session: string; kind: Job['kind']; id: string; onChange?: () => void
 }) {
-  const url = `/api/sessions/${encodeURIComponent(session)}/operations/${kind}/${encodeURIComponent(id)}`
+  // Older gateways only offer the local_job_status read alias (GET) for local jobs.
+  const [legacyKind, setLegacyKind] = useState(false)
+  const effectiveKind = kind === 'local_job' && legacyKind ? 'local_job_status' : kind
+  const url = `/api/sessions/${encodeURIComponent(session)}/operations/${effectiveKind}/${encodeURIComponent(id)}`
   const [pages, setPages] = useState<Cursor[]>([start])
   const cursor = pages[pages.length - 1] || start
   const selectedURL = pages.length === 1 ? url : `${url}?stdout_offset=${cursor.out}&stderr_offset=${cursor.err}`
@@ -66,10 +69,18 @@ export function WorkspaceJobDetail({ session, kind, id, onChange }: {
       try {
         const next = await chatStore.client.json<Detail>(selectedURL, { signal: controller.signal })
         if (controller.signal.aborted) return
+        if (!next || typeof next.status !== 'string') {
+          // Not a job view: an old gateway answers the canonical kind with []/404.
+          if (kind === 'local_job' && !legacyKind) { setLegacyKind(true); return }
+          setDetail({ status: 'unavailable', detail: '无法读取此作业的回执' })
+          return
+        }
         setDetail(next)
         if (['running', 'queued', 'cancel_requested'].includes(next.status)) timer = setTimeout(poll, 2000)
       } catch {
-        if (!controller.signal.aborted) setDetail({ status: 'unavailable', detail: '无法读取此作业的回执' })
+        if (controller.signal.aborted) return
+        if (kind === 'local_job' && !legacyKind) { setLegacyKind(true); return }
+        setDetail({ status: 'unavailable', detail: '无法读取此作业的回执' })
       }
     }
     void poll()

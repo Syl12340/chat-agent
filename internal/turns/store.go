@@ -642,6 +642,26 @@ func (s *Store) List(id string) ([]Turn, bool, error) {
 	return out, st.Paused, nil
 }
 
+// TurnsByPrefix returns every turn whose ID equals prefix or starts with "prefix-",
+// across the whole bounded ledger rather than the on-screen window. Recovery attempt
+// counting used the 32-turn window, so supplements could push an earlier attempt out
+// of view and make the next retry reuse an existing request ID.
+func (s *Store) TurnsByPrefix(id, prefix string) ([]Turn, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, err := s.load(id)
+	if err != nil {
+		return nil, err
+	}
+	out := []Turn{}
+	for _, r := range st.Items {
+		if r.ID == prefix || strings.HasPrefix(r.ID, prefix+"-") {
+			out = append(out, cloneTurn(r.Turn))
+		}
+	}
+	return out, nil
+}
+
 // LatestBatch returns every turn of the newest batch, oldest first.
 //
 // List bounds itself to the transcript window a screen can show. Recovery must not

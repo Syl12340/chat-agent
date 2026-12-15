@@ -3,14 +3,15 @@ package probe
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"time"
 )
 
 type monitorKey struct{}
 type receiptMonitor struct {
-	parent     context.Context
-	point      Checkpoint
-	limit      time.Duration
+	parent context.Context
+	point  Checkpoint
+	limit  time.Duration
 	// maxWait caps how long one job may keep a turn parked. Zero means the default
 	// bound below; tests may set a shorter one.
 	maxWait    time.Duration
@@ -63,6 +64,23 @@ func receiptChangedSignificantly(prevRaw, currRaw string) bool {
 	return curr.ExitCode != nil && *curr.ExitCode != *prev.ExitCode
 }
 
+// validReceiptHeader reports whether raw is a well-formed receipt for the expected
+// operation carrying a status the host knows. Failure accounting is only reset by a
+// receipt that passes this: malformed JSON must not look like a healthy read.
+func validReceiptHeader(raw, operationID string) (receiptHeader, bool) {
+	var header receiptHeader
+	if json.Unmarshal([]byte(raw), &header) != nil || header.ID == "" || header.ID != operationID {
+		return header, false
+	}
+	switch header.Status {
+	case "queued", "running", "pending", "cancel_requested",
+		"succeeded", "completed", "failed", "canceled", "rejected", "outcome_unknown", "interrupted":
+	default:
+		return header, false
+	}
+	return header, true
+}
+
 // observe never calls a generic dispatcher. The registered tool supplies its
 // own read-only closure. Each read keeps a deadline.
 func (m receiptMonitor) observe(value string, wake func() bool, read func(context.Context) (string, error)) (string, error) {
@@ -91,6 +109,7 @@ func (m receiptMonitor) observe(value string, wake func() bool, read func(contex
 	wait, cancelWait := context.WithTimeout(wait, bound)
 	defer cancelWait()
 	failures := 0
+	unreachable := false
 	err := m.park(wait, m.point, func(ctx context.Context) error {
 		ticker := time.NewTicker(receiptMonitorTick)
 		defer ticker.Stop()
@@ -99,6 +118,18 @@ func (m receiptMonitor) observe(value string, wake func() bool, read func(contex
 			case <-ctx.Done():
 				return ctx.Err()
 			case <-ticker.C:
+			}
+			// Authorization and the run check come before any read, including the one
+			// after a wake: a revoked watcher must not make one extra call.
+			if m.check != nil {
+				if err := m.check(); err != nil {
+					return err
+				}
+			}
+			if m.authorized != nil {
+				if err := m.authorized(ctx); err != nil {
+					return err
+				}
 			}
 			if wake() {
 				// A wake signal is not a receipt: read once with a short deadline so
@@ -110,16 +141,6 @@ func (m receiptMonitor) observe(value string, wake func() bool, read func(contex
 				cancelFresh()
 				return nil
 			}
-			if m.check != nil {
-				if err := m.check(); err != nil {
-					return err
-				}
-			}
-			if m.authorized != nil {
-				if err := m.authorized(ctx); err != nil {
-					return err
-				}
-			}
 			limit := m.limit
 			if limit <= 0 || limit > 12*time.Second {
 				limit = 12 * time.Second
@@ -127,34 +148,36 @@ func (m receiptMonitor) observe(value string, wake func() bool, read func(contex
 			child, cancelRead := context.WithTimeout(ctx, limit)
 			current, readErr := read(child)
 			cancelRead()
-			if readErr != nil {
-				// A failed read is retried. Three in a row is an unreachable job and is
-				// reported so the caller can check it another way.
-				failures++
-				if failures >= receiptRefreshFailures {
-					return nil
+			if readErr == nil {
+				if _, valid := validReceiptHeader(current, m.point.PendingOperationID); valid {
+					// Only a valid receipt resets the failure count. Garbage must not.
+					failures = 0
+					if receiptChangedSignificantly(value, current) {
+						value = current
+						return nil
+					}
+					continue
 				}
-				continue
 			}
-			failures = 0
-			var header receiptHeader
-			if json.Unmarshal([]byte(current), &header) != nil {
-				// A receipt that cannot be read is not evidence of a state change.
-				// Retry it like a failed read; three in a row wakes the caller.
-				failures++
-				if failures >= receiptRefreshFailures {
-					return nil
-				}
-				continue
-			}
-			if receiptChangedSignificantly(value, current) {
-				value = current
+			// A failed or unreadable attempt is retried. Three in a row is an
+			// unreachable job: report it with the last confirmed state instead of
+			// returning the old receipt as if the job were still running.
+			failures++
+			if failures >= receiptRefreshFailures {
+				unreachable = true
 				return nil
 			}
 		}
 	})
 	if err != nil {
 		return "", err
+	}
+	if unreachable {
+		status, _ := readReceipt(value, m.point.PendingOperationID)
+		if status == "" {
+			status = "unknown"
+		}
+		return value, fmt.Errorf("作业状态暂时无法读取（最后确认：%s）；请稍后按原编号查询，不要重新提交", status)
 	}
 	return value, nil
 }

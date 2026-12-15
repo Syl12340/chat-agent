@@ -283,6 +283,24 @@ async function saveNativeSession(token: string) {
   await bridge?.save(token).catch(() => {})
 }
 
+// The one mapping from a tool name to the operation kind the drawer shows. The service
+// exposes local jobs as local_job; local_job_status is only its read alias, so every
+// entry point (tool row, waiting bar, workspace list) has to open the same detail.
+export function operationKind(toolName: string): 'workspace_shell' | 'web_script' | 'local_job' | '' {
+  switch (toolName) {
+    case 'workspace_shell':
+    case 'workspace_env':
+      return 'workspace_shell'
+    case 'web_script':
+      return 'web_script'
+    case 'local_job':
+    case 'local_job_status':
+      return 'local_job'
+    default:
+      return ''
+  }
+}
+
 export class ChatStore {
   private listeners = new Set<() => void>()
   private token = ''
@@ -345,6 +363,9 @@ export class ChatStore {
   private pendingMemoryCount = 0
   private surfaces: PersistentSurfaceItem[] = []
   private surfaceCursor = ''
+  // Cards loaded through "load earlier": a plain first-page refresh must keep them,
+  // or a task settlement (which triggers a first-page refresh) wipes the loaded page.
+  private surfaceEarlierIds = new Set<string>()
   private liveOverlay: LiveStreamOverlay | null = null
   private approvalStates = new Map<string, ApprovalRecordState>()
   private imageBlobCache = new Map<string, Promise<string>>()
@@ -465,6 +486,16 @@ export class ChatStore {
       previewImageUrl: this.previewImageUrl,
     }
     return this.cachedSnapshot
+  }
+
+  // True when reloading would throw away something the user has not sent yet: a draft
+  // in any session, parked images, an upload in flight or a submission awaiting its
+  // receipt. A shell update must prompt instead of reloading over it.
+  hasUnsavedWork(): boolean {
+    if (this.draftText.trim() || this.draftImages.length) return true
+    for (const text of this.sessionDrafts.values()) if (text.trim()) return true
+    for (const drafts of this.parkedImages.values()) if (drafts.length) return true
+    return Boolean(this.pendingSubmission || this.imageBusy || this.isSubmitting)
   }
 
   setDeviceAuthHooks(hooks: { renew: () => Promise<string>; onUnauthorized: () => void }): void {
@@ -598,6 +629,7 @@ export class ChatStore {
     this.history = null
     this.surfaces = []
     this.surfaceCursor = ''
+    this.surfaceEarlierIds.clear()
     this.liveOverlay = null
     this.contracts.clear()
     this.approvalStates.clear()
@@ -642,6 +674,7 @@ export class ChatStore {
     if (!sessionId || !this.token) {
       this.surfaces = []
       this.surfaceCursor = ''
+      this.surfaceEarlierIds.clear()
       this.emit()
       return
     }
@@ -653,8 +686,12 @@ export class ChatStore {
       if (request !== this.surfaceRequest || sessionId !== this.currentSessionId) return
       const items = Array.isArray(res?.items) ? res.items : []
       const existing = new Set(items.map(item => item.id))
+      if (earlier) {
+        for (const item of items) this.surfaceEarlierIds.add(item.id)
+      }
       this.surfaces = [...items, ...this.surfaces.filter(item =>
-        !existing.has(item.id) && (earlier || (res.next && item.view.turn_id && this.history?.turns.some(t => t.id === item.view.turn_id))))]
+        !existing.has(item.id) && (earlier || this.surfaceEarlierIds.has(item.id) ||
+          (res.next && item.view.turn_id && this.history?.turns.some(t => t.id === item.view.turn_id))))]
       this.surfaceCursor = res.next || ''
       this.emit()
     } catch {
@@ -935,6 +972,7 @@ export class ChatStore {
         this.history = null
         this.surfaces = []
         this.surfaceCursor = ''
+        this.surfaceEarlierIds.clear()
         removeSessionStorage(SESSION_KEY)
         const next = this.sessions.find(s => !s.unavailable)
         if (next) await this.selectSession(next.id)
@@ -1654,6 +1692,7 @@ export class ChatStore {
     this.previewImageUrl = ''
     this.surfaces = []
     this.surfaceCursor = ''
+    this.surfaceEarlierIds.clear()
     this.contracts.clear()
     this.closeArtifactDrawer()
   }
@@ -1802,9 +1841,11 @@ export class ChatStore {
   async lookupOperationInDrawer(toolName: string, operationId: string): Promise<void> {
     const sid = this.currentSessionId
     if (!sid) return
-    if (toolName === 'workspace_shell') {
+    const kind = operationKind(toolName)
+    if (kind) {
+      const title = kind === 'workspace_shell' ? '命令输出' : kind === 'web_script' ? '网页任务' : '电脑作业'
       this.closeArtifactDrawer()
-      this.artifactDrawer = { open: true, title: '命令输出', eyebrow: '工作区作业', shellJob: { session: sid, id: operationId } }
+      this.artifactDrawer = { open: true, title, eyebrow: '工作区作业', shellJob: { session: sid, id: operationId, kind } }
       this.emit()
       return
     }

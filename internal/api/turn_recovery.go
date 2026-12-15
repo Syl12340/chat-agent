@@ -173,14 +173,24 @@ func (s *Server) recoverableCheckpoint(id string, historySize int) (*turnCheckpo
 		return nil, turns.Turn{}
 	}
 	point, err := s.readTurnCheckpoint(id)
-	if err != nil || point.Step < 1 || point.HistoryEnd <= root.StartIndex || point.HistoryEnd > historySize {
+	if err != nil || point.Step < 1 || point.HistoryEnd > historySize {
 		return nil, turns.Turn{}
 	}
 	// A recovery turn can be interrupted before it writes a checkpoint of its own, so
 	// the saved RequestID may name the root it was resumed from instead of the newest
-	// batch root. Follow that one link; any other mismatch is a stale file.
-	source := recoveryID(point.RequestID)
-	if point.RequestID != root.ID && source != root.ID && !strings.HasPrefix(root.ID, source+"-") {
+	// batch root. Only that one parent link is accepted.
+	if point.RequestID != root.ID {
+		source := recoveryID(point.RequestID)
+		if source != root.ID && !strings.HasPrefix(root.ID, source+"-") {
+			return nil, turns.Turn{}
+		}
+		// The inherited position belongs to the batch before recovery. The new batch
+		// starts at or after that saved position, so equality is legitimate only for
+		// this case; an ordinary checkpoint still has to be strictly inside its batch.
+		if point.HistoryEnd < root.StartIndex {
+			return nil, turns.Turn{}
+		}
+	} else if point.HistoryEnd <= root.StartIndex {
 		return nil, turns.Turn{}
 	}
 	return &point, root
@@ -199,7 +209,7 @@ func (s *Server) recoverTurn(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, "服务正在关闭")
 		return
 	}
-	items, paused, err := s.turns.List(id)
+	_, paused, err := s.turns.List(id)
 	if err != nil {
 		turnFailure(w, err)
 		return
@@ -207,12 +217,16 @@ func (s *Server) recoverTurn(w http.ResponseWriter, r *http.Request) {
 	// Each recovery attempt is its own turn. A finished or still-running attempt is
 	// answered idempotently; one that was interrupted again may be retried with the
 	// next request ID, up to a bound that stops a restart loop from spinning forever.
+	// The whole ledger is scanned: supplements can push earlier attempts out of the
+	// 32-turn display window that List returns.
 	base := recoveryID(previous)
 	attempts := 0
-	for _, item := range items {
-		if item.ID != base && !strings.HasPrefix(item.ID, base+"-") {
-			continue
-		}
+	recovers, err := s.turns.TurnsByPrefix(id, base)
+	if err != nil {
+		turnFailure(w, err)
+		return
+	}
+	for _, item := range recovers {
 		attempts++
 		if item.Status == "interrupted" || item.Status == "failed" {
 			continue

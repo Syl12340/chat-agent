@@ -187,6 +187,13 @@ function ChatApp() {
           return
         }
         if (reloadingShell || next === shellController) return
+        if (chatStore.hasUnsavedWork()) {
+          // A new shell is live, but reloading now would drop unsent text or images in
+          // some session. Prompt instead; the user refreshes once the composer is clear.
+          shellController = next
+          setUpdateReady(true)
+          return
+        }
         // A newer worker now serves this page. Reload exactly once so a live draft never
         // mixes the previous JS and CSS with the new shell's assets.
         reloadingShell = true
@@ -352,6 +359,10 @@ function ChatApp() {
   }
 
   const refreshShell = async () => {
+    if (chatStore.hasUnsavedWork()) {
+      chatStore.setNotice('还有未发送的草稿或图片，请先发送或清空后再刷新界面。')
+      return
+    }
     setUpdating(true)
     const registration = shellWorker.current
     if (registration?.waiting) {
@@ -409,7 +420,7 @@ function ChatApp() {
     tool: waiting.waiting_tool, operation_id: waiting.pending_operation_id, status: waiting.receipt_status,
   }] : []
   const openJob = (job: typeof jobs[number]) =>
-    void chatStore.lookupOperationInDrawer(job.tool === 'workspace_env' ? 'workspace_shell' : job.tool, job.operation_id)
+    void chatStore.lookupOperationInDrawer(job.tool, job.operation_id)
   const jobTitles: Record<string, string> = {
     workspace_env: '环境任务', workspace_shell: '沙箱命令', local_job_status: '电脑作业', web_script: '网页任务',
   }
@@ -423,7 +434,7 @@ function ChatApp() {
   const updateNotice = (updateReady || (snap.config?.version && snap.config.version !== __CA_RELEASE__)) && (
     <div className={appCss.noticeBar} role="status">
       <span>界面已更新</span>
-      <button type="button" disabled={updating || snap.isStreaming || snap.isSubmitting || Boolean(snap.draftText || snap.draftImages.length)}
+      <button type="button" disabled={updating || snap.isStreaming || chatStore.hasUnsavedWork()}
         onClick={() => void refreshShell()}>{updating ? '正在刷新…' : '刷新界面'}</button>
     </div>
   )

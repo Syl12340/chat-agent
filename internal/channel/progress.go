@@ -64,6 +64,11 @@ func (s *Store) AcknowledgeDeliveryWithProgress(id, state string, confirmed, tot
 			record.Planned != 0 && record.Planned != total || record.Confirmed > confirmed {
 			return ErrConflict
 		}
+	} else {
+		// An old gateway omits both counts. That means "no new progress", not zero:
+		// keep the confirmed prefix and the planned total already recorded. Counts only
+		// move forward; overwriting them with zeros made progress go 3/3 → 0/0.
+		confirmed, total = record.Confirmed, record.Planned
 	}
 	allowed := record.State == state || ValidOutboxTransition(record.State, state) ||
 		record.State == "unknown" && (state == "sent" || state == "failed")
