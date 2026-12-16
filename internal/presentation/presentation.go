@@ -6,8 +6,10 @@ package presentation
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -321,6 +323,61 @@ func validateNode(node *Node, depth int, budget Budget, count *int, version int)
 		}
 	}
 	return nil
+}
+
+// Normalize snaps calculator defaults onto the grid their range input can actually
+// reach: min + k*step for an integer k <= floor((max-min)/step). A default inside
+// [min,max] can still be unreachable (min 0, max 10, step 6 reaches only 0 and 6);
+// the browser then settles the handle on one number while the label and the formula
+// would still use the unreachable default. Same rule as the client's snapToStep.
+func Normalize(view *View) {
+	if view == nil {
+		return
+	}
+	normalizeNode(&view.Root)
+}
+
+func normalizeNode(node *Node) {
+	if node == nil {
+		return
+	}
+	if node.Type == "calc_interactive" {
+		for i := range node.Sliders {
+			node.Sliders[i].Default = snapSlider(node.Sliders[i])
+		}
+	}
+	for i := range node.Children {
+		normalizeNode(&node.Children[i])
+	}
+	for i := range node.Actions {
+		Normalize(node.Actions[i].Effect.View)
+	}
+}
+
+func snapSlider(slider Slider) float64 {
+	step := slider.Step
+	if step <= 0 {
+		step = 1
+	}
+	span := slider.Max - slider.Min
+	if span <= 0 {
+		return slider.Default
+	}
+	last := math.Floor(span/step + 1e-9)
+	index := math.Round((slider.Default - slider.Min) / step)
+	if index < 0 {
+		index = 0
+	}
+	if index > last {
+		index = last
+	}
+	value := slider.Min + index*step
+	// Binary floats put 3 * 0.1 at 0.30000000000000004; keep twelve significant
+	// digits so the stored default is the number the slider shows.
+	if rounded, err := strconv.ParseFloat(strconv.FormatFloat(value, 'g', 12, 64), 64); err == nil {
+		return rounded
+	}
+	return value
 }
 
 func validCalculator(node *Node) bool {

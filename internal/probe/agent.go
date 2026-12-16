@@ -697,7 +697,7 @@ func RunMessages(ctx context.Context, a *Agent, timeout time.Duration, inputs []
 		repeated := batchKey == lastBatch && len(lastResults) == len(response.ToolCalls)
 		loopKey, onlyPolls := loopBatchKey(signatures, pollKeys)
 		var observed receiptGroup
-		monitorStep := onlyPolls && a.config.ContinuousRun && a.config.ParkReceipt != nil && len(response.ToolCalls) <= MaxReceiptGroup
+		monitorStep := onlyPolls && a.config.ContinuousRun && a.config.ParkReceipt != nil
 		looping := repetition.repeats(loopKey)
 		if looping {
 			forceFinal = true

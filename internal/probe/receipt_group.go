@@ -18,6 +18,14 @@ import (
 // normally; it must never wait for a subset before dispatching other calls.
 const MaxReceiptGroup = 16
 
+// receiptRoundReads bounds how many watched jobs one waitAny round reads. A group
+// larger than this is observed in rotation: every identity stays in the group and
+// the starting point moves each round, so no job is silently dropped from coverage.
+const receiptRoundReads = 16
+
+// receiptRoundSeed rotates the starting point of each observation round.
+var receiptRoundSeed atomic.Uint64
+
 const (
 	// Three failed reads in a row is taken as the job being unreachable. One
 	// transient failure must not wake the model with a made-up state.
@@ -88,10 +96,6 @@ func (g *receiptGroup) capture(signature string) func(receiptMonitor, string, fu
 		if !pending || !storage.ValidID(p.WaitingTool) {
 			return
 		}
-		if len(*g) >= MaxReceiptGroup {
-			log.Printf("receipt group truncated at %d operations tool=%q operation=%q step=%d", MaxReceiptGroup, p.WaitingTool, p.PendingOperationID, p.Step)
-			return
-		}
 		m.capture = nil
 		*g = append(*g, watchedReceipt{
 			cursor:    ReceiptCursor{Tool: p.WaitingTool, OperationID: p.PendingOperationID, Status: status, StdoutOffset: p.StdoutOffset, StderrOffset: p.StderrOffset},
@@ -116,7 +120,7 @@ func (g receiptGroup) merge(current receiptGroup, results []ToolResult, tools *T
 	if len(current) == 0 || len(current) != len(results) {
 		return nil, false
 	}
-	next := make(receiptGroup, 0, MaxReceiptGroup)
+	next := make(receiptGroup, 0, len(current)+len(g))
 	unchanged := true
 	for i, r := range current {
 		if next.find(r.cursor) != -1 || !pollPending(results[i]) || r.digest != sha256.Sum256([]byte(results[i].Output)) {
@@ -133,10 +137,6 @@ func (g receiptGroup) merge(current receiptGroup, results []ToolResult, tools *T
 			continue
 		}
 		if next.find(old.cursor) < 0 {
-			if len(next) == MaxReceiptGroup {
-				log.Printf("receipt group truncated at %d operations tool=%q operation=%q", MaxReceiptGroup, old.cursor.Tool, old.cursor.OperationID)
-				return nil, false
-			}
 			next = append(next, old)
 		}
 	}
@@ -209,6 +209,9 @@ func (g receiptGroup) park(ctx context.Context, wake func() bool) (changed *Rece
 		point.PendingOperations = append(point.PendingOperations, r.cursor)
 	}
 	m.mark(point)
+	if len(g) > receiptRoundReads {
+		log.Printf("receipt group rotating at %d reads per round tool=%q operations=%d step=%d", receiptRoundReads, g[0].cursor.Tool, len(g), m.point.Step)
+	}
 	failures := make([]int, len(g))
 	err = m.park(ctx, point, func(c context.Context) error {
 		ticker := time.NewTicker(650 * time.Millisecond)
@@ -261,7 +264,18 @@ func (g receiptGroup) waitAny(ctx context.Context, wake func() bool, failures []
 	results := make(chan update, len(g))
 	var reads sync.WaitGroup
 	started := 0
-	for i, r := range g {
+	// Read at most receiptRoundReads jobs this round, starting where the previous
+	// round stopped: a group of N jobs is covered every ceil(N/receiptRoundReads)
+	// rounds instead of being cut down to a fixed subset.
+	limit := len(g)
+	if limit > receiptRoundReads {
+		limit = receiptRoundReads
+	}
+	roundNo := receiptRoundSeed.Add(1) - 1
+	seed := int((roundNo * receiptRoundReads) % uint64(len(g)))
+	for k := 0; k < limit; k++ {
+		i := (seed + k) % len(g)
+		r := g[i]
 		if r.reading != nil && !r.reading.CompareAndSwap(false, true) {
 			// The previous round's read for this job has not returned yet.
 			continue

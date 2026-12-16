@@ -53,6 +53,9 @@ func (s surfaceStore) put(sessionID, roleID string, view presentation.View, expe
 	if !validID(sessionID) || !validID(roleID) || !validID(view.ID) || expectedRevision < 0 {
 		return persistentSurface{}, errSurfaceInvalid
 	}
+	// Store the default a range handle can reach; cards written before this rule
+	// existed are normalized on load with the same function.
+	presentation.Normalize(&view)
 	doc, err := s.load(sessionID, roleID)
 	if err != nil {
 		return persistentSurface{}, err
@@ -139,6 +142,11 @@ func (s surfaceStore) load(sessionID, roleID string) (surfaceDocument, error) {
 	}
 	if s.cardID != "" && (len(doc.Items) != 1 || doc.Items[0].ID != s.cardID || doc.Items[0].View.TurnID == "" || turnCardID(doc.Items[0].View.Surface, doc.Items[0].View.TurnID) != s.cardID) {
 		return surfaceDocument{}, errSurfaceInvalid
+	}
+	// Lazy migration of history cards: an off-grid calculator default from an older
+	// build is snapped to the reachable value every reader sees.
+	for i := range doc.Items {
+		presentation.Normalize(&doc.Items[i].View)
 	}
 	return doc, nil
 }
