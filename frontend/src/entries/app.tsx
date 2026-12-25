@@ -11,6 +11,8 @@ import { ActivitiesPanel } from '../components/sections/ActivitiesPanel.tsx'
 import { CareSection } from '../components/sections/CareSection.tsx'
 import { CoursewareView } from '../components/sections/CoursewareView.tsx'
 import { InboxTasksPanel } from '../components/sections/InboxTasksPanel.tsx'
+import { JobBoard } from '../components/WorkspaceJobs.tsx'
+import { MenuIcon } from '../components/MenuIcon.tsx'
 import { AuthOverlay } from '../components/AuthOverlay.tsx'
 import { ComposerDock } from '../components/ComposerDock.tsx'
 import { LayoutShell } from '../components/LayoutShell.tsx'
@@ -55,7 +57,7 @@ function readRailCollapsed(): boolean {
 }
 
 const LIBRARY = [
-  ['tasks', '待办', InboxTasksPanel], ['activities', '共同活动', ActivitiesPanel],
+  ['tasks', '待办', InboxTasksPanel], ['jobs', '作业', JobBoard], ['activities', '共同活动', ActivitiesPanel],
   ['courseware', '课件', CoursewareView], ['care', '关怀', CareSection],
 ] as const
 
@@ -427,6 +429,7 @@ function ChatApp() {
   const jobItems = jobs.map(job => (
     <button type="button" data-close-menu="true" className={appCss.jobLink}
       key={job.tool + '/' + job.operation_id} onClick={() => openJob(job)}>
+      <MenuIcon name={job.tool === 'web_script' ? 'jobs' : job.tool === 'local_job_status' ? 'devices' : 'sandbox'} />
       <span>{jobTitles[job.tool] || '后台作业'}<small>{job.operation_id}</small></span>
       <strong>{job.status === 'queued' ? '排队中' : job.status === 'cancel_requested' ? '正在取消' : job.status === 'running' ? '运行中' : '等待中'}</strong>
     </button>
@@ -480,17 +483,17 @@ function ChatApp() {
         onOpenLibrary={() => { chatStore.closeArtifactDrawer(); setLibraryTarget(undefined); setLibraryTab('tasks') }}
         onCloseLibrary={() => { setLibraryTab(null); setLibraryTarget(undefined) }}
         library={snap.authenticated && LibrarySection && <>
-          <nav className={modalCss.settingsPages} aria-label="资料分类">
-            <div className={modalCss.row}>
-              {LIBRARY.map(([id, label]) => <button key={id} type="button" aria-pressed={id === libraryTab}
-                onClick={() => { setLibraryTarget(undefined); setLibraryTab(id) }}>{label}</button>)}
-            </div>
+          <nav className={modalCss.libraryTabs} aria-label="资料分类">
+            {LIBRARY.map(([id, label]) => <button key={id} type="button" aria-pressed={id === libraryTab} aria-label={label}
+              onClick={() => { setLibraryTarget(undefined); setLibraryTab(id) }}>
+              <MenuIcon name={id} />{id === 'activities' ? '活动' : label}
+            </button>)}
           </nav>
           <div className={modalCss.libraryBody}>
             {libraryTab === 'courseware'
               ? <CoursewareView key={`courseware:${libraryTarget?.id || snap.roleID}`} roleId={libraryTarget?.role_id || snap.roleID || 'companion'}
                   initialDocument={libraryTarget?.id} initialOffset={libraryTarget?.offset} />
-              : <LibrarySection key={`${snap.roleID}:${libraryTab}`} roleId={snap.roleID || 'companion'} />}
+              : <LibrarySection key={libraryTab === 'jobs' ? 'jobs' : `${snap.roleID}:${libraryTab}`} roleId={snap.roleID || 'companion'} />}
           </div>
         </>}
         pendingBadgeCount={snap.pendingMemoryCount}

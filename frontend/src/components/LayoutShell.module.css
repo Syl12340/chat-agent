@@ -188,7 +188,7 @@
   align-items: center;
   gap: 10px;
   width: 100%;
-  min-height: 38px;
+  min-height: 44px;
   padding: 6px 10px;
   border: 0;
   border-radius: var(--radius-sm);
@@ -366,7 +366,7 @@
 }
 .sheetHandle { display: none; }
 
-.mobileMenuBtn, .mobileAction {
+.mobileMenuBtn, button.mobileAction[data-close-menu] {
   display: none;
 }
 
@@ -544,7 +544,7 @@
   .mobileMenuBtn {
     display: inline-flex;
   }
-  .mobileAction { display: block; }
+  button.mobileAction[data-close-menu] { display: flex; }
   .railToggleBtn, .desktopContext {
     display: none;
   }

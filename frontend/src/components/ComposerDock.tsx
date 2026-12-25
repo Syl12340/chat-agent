@@ -1,4 +1,5 @@
 import { AdaptiveMenu } from './AdaptiveMenu.tsx'
+import { MenuIcon } from './MenuIcon.tsx'
 import { useLayoutEffect, useRef } from 'react'
 import clsx from 'clsx'
 import { type ModelState } from '../model-thinking/ModelThinking.tsx'
@@ -208,6 +209,7 @@ export function ComposerDock({
         <div className={css.toolbar}>
           <div className={css.toolbarLeft}>
             <AdaptiveMenu label="添加附件" trigger={<svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M4 12h16M12 4v16" /></svg>} disabled={disabled || isSubmitting}>
+              <div className={css.attachments}>
                 <button
                   type="button"
                   data-close-menu="true"
@@ -217,7 +219,7 @@ export function ComposerDock({
                     fileInputRef.current?.click()
                   }}
                 >
-                  <span>上传图片（最多 3 张）</span>
+                  <MenuIcon name="photo" size={24} /><span>上传图片</span>
                 </button>
                 {canPickCamera && onPickCamera && (
                   <button
@@ -229,7 +231,7 @@ export function ComposerDock({
                         cameraInputRef.current?.click()
                     }}
                   >
-                    <span>拍照上传</span>
+                    <MenuIcon name="camera" size={24} /><span>拍照</span>
                   </button>
                 )}
                 {onOpenCourseware && (
@@ -242,25 +244,21 @@ export function ComposerDock({
                         onOpenCourseware()
                     }}
                   >
-                    <span>挂载课件资料</span>
+                    <MenuIcon name="courseware" size={24} /><span>课件资料</span>
                   </button>
                 )}
-                {canVoiceInput && onVoiceInput && (
-                  <button
-                    type="button"
-                    data-close-menu="true"
-                    className={css.menuItem}
-                    onClick={() => {
-                        onVoiceInput()
-                    }}
-                  >
-                    <span>语音输入</span>
-                  </button>
-                )}
+              </div>
+              <small className={css.attachmentHint}>{canPickImages ? `已添加 ${drafts.length} / 3 张图片` : '当前模型不支持图片'}</small>
+              {canVoiceInput && onVoiceInput && (
+                <button type="button" data-close-menu="true" onClick={() => onVoiceInput()}>
+                  <MenuIcon name="mic" /><span>语音输入</span>
+                </button>
+              )}
               {hostWorkspaceEnabled !== null && onToggleHostWorkspace && (
                 <button type="button" data-close-menu="true" aria-pressed={hostWorkspaceEnabled}
                   disabled={disabled} onClick={onToggleHostWorkspace}>
-                  {hostWorkspaceLabel} · {hostWorkspaceEnabled ? '已挂载，点击关闭' : '未挂载，点击开启'}
+                  <MenuIcon name="sandbox" /><span>{hostWorkspaceLabel}</span>
+                  <span className={css.workspaceStatus}>{hostWorkspaceEnabled ? '已开启' : '已关闭'}</span>
                 </button>
               )}
             </AdaptiveMenu>

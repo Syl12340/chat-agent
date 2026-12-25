@@ -3,8 +3,13 @@
 .panel { position:fixed;box-sizing:border-box;max-width:none;overscroll-behavior:contain;inset:var(--top,60px) auto auto var(--left,12px);margin:0;width:min(320px,calc(100vw - 24px));max-height:82dvh;overflow:auto;padding:12px;border:1px solid var(--border-subtle);border-radius:20px;background:var(--surface-popover,var(--surface-elevated));color:var(--ink-primary);box-shadow:var(--shadow-elevated); }
 .panel::backdrop {background:transparent}
 .panel header {position:sticky;top:-12px;z-index:1;background:var(--surface-popover,var(--surface-elevated));display:flex;align-items:center;justify-content:space-between;padding:0 8px 8px;font-size:14px}
-.panel header button {border:0;background:transparent;min-width:44px;min-height:44px;color:var(--ink-secondary)}
+.panel header button {display:grid;place-items:center;border:0;background:transparent;min-width:44px;min-height:44px;color:var(--ink-secondary)}
+.panel header strong {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .items {display:grid;grid-template-columns:minmax(0,1fr);gap:4px}
-.items > button {text-align:left;min-height:40px;border:0;border-radius:8px;padding:8px 12px;font:inherit;font-size:14px;color:var(--ink-primary);background:transparent}
-.items > button:hover {background:var(--surface-hover,var(--surface-sidebar))}
+.items > button {display:flex;gap:14px;align-items:center;text-align:left;min-height:44px;border:0;border-radius:12px;padding:8px 12px;font:inherit;font-size:15px;color:var(--ink-primary);background:transparent;overflow-wrap:anywhere}
+.items > button > svg {flex:none}
+.items > button:disabled {opacity:.48}
+.items > button[aria-live] {color:var(--status-danger)}
+.items > button:hover:not(:disabled) {background:var(--surface-hover,var(--surface-sidebar))}
+.items > hr {border:0;border-top:1px solid var(--border-subtle);margin:4px 12px}
 @media(max-width:767px){.panel {inset:auto 0 calc(100dvh - var(--ca-viewport-height,100dvh));margin:0;width:100%;max-height:min(82dvh,calc(var(--ca-viewport-height,100dvh) - 20px));border:0;border-radius:24px 24px 0 0;padding:16px 16px max(16px,env(safe-area-inset-bottom));}.panel::backdrop{background:var(--scrim-backdrop)}.items > button{min-height:48px}.panel::before{content:'';display:block;width:32px;height:4px;border-radius:4px;background:var(--ink-tertiary);margin:0 auto 12px}}

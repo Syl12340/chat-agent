@@ -43,3 +43,63 @@
   user-select: text;
 }
 .detail summary { cursor: pointer; min-height: 36px; color: var(--ink-secondary); }
+
+.filters { display: flex; align-items: center; justify-content: space-between; }
+.filters div { display: flex; gap: 4px; }
+.filters button {
+  display: grid;
+  place-items: center;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 10px;
+  font: inherit;
+  font-size: 14px;
+  border: 0;
+  border-radius: 12px;
+  color: var(--ink-secondary);
+  background: transparent;
+}
+.filters button:hover { background: var(--surface-hover); }
+.filters button[aria-pressed=true] { background: var(--surface-canvas); color: var(--ink-primary); }
+.job {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 60px;
+  padding: 10px 8px;
+  border: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  background: transparent;
+  text-align: start;
+  color: var(--ink-primary);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+.job:hover { background: var(--surface-hover); }
+.job span { min-width: 0; }
+.job b { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 550; }
+.job svg { color: var(--ink-secondary); }
+.job span:last-of-type { text-align: end; font-size: 13px; }
+.job span[data-live=true] { color: var(--accent-primary); }
+.job small { display: block; margin-top: 5px; color: var(--ink-secondary); font-size: 12px; }
+.editor {
+  box-sizing: border-box;
+  margin: auto;
+  width: min(38rem, calc(100vw - 24px));
+  max-height: calc(100dvh - 32px);
+  padding: 20px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 20px;
+  background: var(--surface-card);
+  color: var(--ink-primary);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+.editor::backdrop { background: rgb(0 0 0 / 45%); }
+.editor textarea { height: clamp(120px, 36dvh, 28rem); line-height: 1.6; resize: vertical; }
+.editor input, .editor textarea { box-sizing: border-box; font: inherit; font-size: 16px; }
+.editor button { min-height: 44px; }
+.editor p { margin: 0; font-size: 13px; line-height: 1.6; }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { WorkspaceJobDetail } from './WorkspaceJobs.tsx'
 import { AdaptiveMenu } from './AdaptiveMenu.tsx'
+import { MenuIcon } from './MenuIcon.tsx'
 import { ConfirmActionItem } from './ConfirmActionItem.tsx'
 import clsx from 'clsx'
 import type { SessionInfo } from '../types/events.ts'
@@ -251,7 +252,7 @@ export function LayoutShell({
                           {item.title || '新会话'}
                         </button>
                         <AdaptiveMenu label={`会话操作：${item.title || '新会话'}`} trigger="⋯" disabled={navigationLocked || (active ? sessionBusy : !!item.active)}>
-                          <ConfirmActionItem onConfirm={() => onDeleteSession(item)}>删除会话</ConfirmActionItem>
+                          <ConfirmActionItem onConfirm={() => onDeleteSession(item)}><MenuIcon name="trash" />删除会话</ConfirmActionItem>
                         </AdaptiveMenu>
                       </div>
                     </div>
@@ -270,7 +271,7 @@ export function LayoutShell({
                   onOpenLibrary()
                 }}
               >
-                <span>资料与活动</span>
+                <MenuIcon name="library" /><span>资料与任务</span>
                 {pendingBadgeCount > 0 && <span className={css.badgeCount}>{pendingBadgeCount}</span>}
               </button>
               <button
@@ -281,12 +282,12 @@ export function LayoutShell({
                   onOpenSettings()
                 }}
               >
-                <span>设置</span>
+                <MenuIcon name="settings" /><span>设置</span>
               </button>
             </div>
           </>
         )}
-        {railOnly && <button type="button" className={css.footerBtn} title="设置" aria-label="设置" onClick={onOpenSettings}>⚙</button>}
+        {railOnly && <button type="button" className={css.footerBtn} title="设置" aria-label="设置" onClick={onOpenSettings}><MenuIcon name="settings" /></button>}
       </aside>
 
       <main className={css.mainPanel}>
@@ -327,13 +328,15 @@ export function LayoutShell({
             <button type="button" className={clsx(css.iconBtn, css.desktopContext)} aria-label="上下文与产物" aria-expanded={showDrawer}
               onClick={toggleContext}><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M15 4v16" /></svg></button>
             <AdaptiveMenu label="会话更多" trigger={<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7" /><circle cx="12" cy="12" r="1.7" /><circle cx="19" cy="12" r="1.7" /></svg>}>
-              <button type="button" data-close-menu="true" disabled={navigationLocked} onClick={onNewChat}>新建对话</button>
-              <button type="button" className={css.mobileAction} data-close-menu="true" onClick={toggleContext}>上下文与产物</button>
-              <button type="button" data-close-menu="true" onClick={onOpenLibrary}>资料与任务</button>
-              <button type="button" data-close-menu="true" onClick={onExportChat} disabled={!currentSessionId}>导出 Markdown</button>
-              <button type="button" data-close-menu="true" onClick={onCompactChat} disabled={navigationLocked || sessionBusy || !currentSessionId}>整理上下文</button>
-              <button type="button" data-close-menu="true" onClick={onOpenSettings}>设置</button>
-              <ConfirmActionItem disabled={navigationLocked || sessionBusy || !currentSessionId} onConfirm={onResetChat}>重置对话上下文</ConfirmActionItem>
+              <button type="button" data-close-menu="true" disabled={navigationLocked} onClick={onNewChat}><MenuIcon name="compose" />新建对话</button>
+              <button type="button" className={css.mobileAction} data-close-menu="true" onClick={toggleContext}><MenuIcon name="panel" />上下文与产物</button>
+              <button type="button" data-close-menu="true" onClick={onOpenLibrary}><MenuIcon name="library" />资料与任务</button>
+              <hr />
+              <button type="button" data-close-menu="true" onClick={onExportChat} disabled={!currentSessionId}><MenuIcon name="export" />导出 Markdown</button>
+              <button type="button" data-close-menu="true" onClick={onCompactChat} disabled={navigationLocked || sessionBusy || !currentSessionId}><MenuIcon name="compress" />整理上下文</button>
+              <button type="button" data-close-menu="true" onClick={onOpenSettings}><MenuIcon name="settings" />设置</button>
+              <hr />
+              <ConfirmActionItem disabled={navigationLocked || sessionBusy || !currentSessionId} onConfirm={onResetChat}><MenuIcon name="reset" />重置对话上下文</ConfirmActionItem>
             </AdaptiveMenu>
           </div>
         </header>

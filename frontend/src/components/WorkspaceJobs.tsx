@@ -1,15 +1,11 @@
-import { useEffect, useState } from 'react'
-import { chatStore } from '../store/chatStore.ts'
+import { useEffect, useRef, useState } from 'react'
+import { collectJobs, inFlight, type BoardJob, type Job } from './jobBoard.ts'
+import { ResultEditor } from './ResultEditor.tsx'
+import { MenuIcon } from './MenuIcon.tsx'
+import { chatStore, useChatStore } from '../store/chatStore.ts'
 import type { WorkspaceFileLink } from './toolMeta.ts'
 import css from './Modals.module.css'
 import jobCSS from './WorkspaceJobs.module.css'
-
-interface Job {
-  id: string
-  kind: 'workspace_shell' | 'web_script' | 'local_job'
-  updated?: string
-  status: string
-}
 
 interface Detail {
   status: string
@@ -50,6 +46,95 @@ const networkNames: Record<string, string> = {
 type Cursor = { out: number; err: number }
 const start: Cursor = { out: 0, err: 0 }
 
+const kinds = { workspace_shell: '工作区命令', local_job: '本地设备', web_script: '网页脚本' }
+const pageSize = 12
+
+export function JobBoard() {
+  const snap = useChatStore()
+  const [page, setPage] = useState(0)
+  const [refresh, setRefresh] = useState(0)
+  const [activeOnly, setActiveOnly] = useState(false)
+  const [result, setResult] = useState<Awaited<ReturnType<typeof collectJobs>>>()
+  const [loading, setLoading] = useState(false)
+  const [opening, setOpening] = useState(false)
+  const [error, setError] = useState('')
+  const mounted = useRef(false)
+  const pages = Math.max(1, Math.ceil(snap.sessions.length / pageSize))
+  const current = Math.min(page, pages - 1)
+  const group = snap.sessions.slice(current * pageSize, (current + 1) * pageSize)
+  const ids = JSON.stringify(group.filter(item => !item.unavailable).map(item => item.id))
+  const titles = new Map(group.map(item => [item.id, item.title || '未命名对话']))
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    let timer: ReturnType<typeof setTimeout>
+    async function load() {
+      const data = await collectJobs(JSON.parse(ids), id =>
+        chatStore.client.json<Job[]>(`/api/sessions/${encodeURIComponent(id)}/operations`, { signal }), signal)
+      if (signal.aborted) return
+      setResult(data)
+      setLoading(false)
+      if (data.rows.some(row => inFlight(row.status))) timer = setTimeout(load, 10000)
+    }
+    setLoading(true)
+    setResult(undefined)
+    void load()
+    return () => { controller.abort(); clearTimeout(timer) }
+  }, [ids, refresh])
+
+  async function open(job: BoardJob) {
+    setError('')
+    setOpening(true)
+    try {
+      if (snap.currentSessionId !== job.session) await chatStore.selectSession(job.session)
+      if (!mounted.current) return
+      const now = chatStore.getSnapshot()
+      if (now.currentSessionId !== job.session || now.isLoading || !now.authenticated) {
+        setError('未能打开原会话，请稍后重试。')
+        return
+      }
+      await chatStore.lookupOperationInDrawer(job.kind, job.id)
+    } finally {
+      if (mounted.current) setOpening(false)
+    }
+  }
+
+  const rows = result?.rows.filter(job => titles.has(job.session) && (!activeOnly || inFlight(job.status))) || []
+  const unavailable = (result?.unavailable || 0) + group.filter(item => item.unavailable).length
+  return <section className={css.section} aria-label="跨会话作业">
+    <div className={jobCSS.filters}>
+      <div role="group" aria-label="作业状态">
+        <button type="button" aria-pressed={!activeOnly} onClick={() => setActiveOnly(false)}>全部</button>
+        <button type="button" aria-pressed={activeOnly} onClick={() => setActiveOnly(true)}>进行中</button>
+      </div>
+      <button type="button" aria-label="刷新作业" disabled={loading} onClick={() => setRefresh(i => i + 1)}><MenuIcon name="reset" size={18} /></button>
+    </div>
+    {pages > 1 && <div className={css.row}>
+      <button type="button" className={css.btn} disabled={!current} onClick={() => setPage(current - 1)}>上一组</button>
+      <span>第 {current + 1} / {pages} 组会话</span>
+      <button type="button" className={css.btn} disabled={current + 1 >= pages} onClick={() => setPage(current + 1)}>下一组</button>
+    </div>}
+    {error && <p className={css.error} role="alert">{error}</p>}
+    {unavailable > 0 && <p role="status" className={css.muted}>{unavailable} 个会话的作业列表不完整</p>}
+    {!result ? <p role="status">正在汇总作业…</p> : !rows.length && <p className={css.muted}>
+      {activeOnly ? '当前范围没有可见的进行中作业' : '当前范围没有可见的近期作业'}
+    </p>}
+    {rows.map(job => <button type="button" className={jobCSS.job} key={`${job.session}/${job.kind}/${job.id}`}
+      disabled={opening || snap.isLoading || snap.isSubmitting || snap.isCompacting || snap.imageBusy}
+      title="在原会话打开作业" onClick={() => void open(job)}>
+      <span><b>{titles.get(job.session)}</b><small>{kinds[job.kind]} · {job.id.slice(0, 8)}</small></span>
+      <span data-live={inFlight(job.status)}>{labels[job.status] || job.status}
+        <small>{job.updated && new Date(job.updated).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</small>
+      </span>
+      <MenuIcon name="next" size={15} />
+    </button>)}
+  </section>
+}
+
 export function WorkspaceJobDetail({ session, kind, id, onChange }: {
   session: string; kind: Job['kind']; id: string; onChange?: () => void
 }) {
@@ -81,7 +166,7 @@ export function WorkspaceJobDetail({ session, kind, id, onChange }: {
           return
         }
         setDetail(next)
-        if (['pending', 'running', 'queued', 'cancel_requested'].includes(next.status)) timer = setTimeout(poll, 2000)
+        if (inFlight(next.status)) timer = setTimeout(poll, 2000)
       } catch {
         if (controller.signal.aborted) return
         if (kind === 'local_job' && !legacyKind) { setLegacyKind(true); return }
@@ -159,6 +244,8 @@ export function WorkspaceJobDetail({ session, kind, id, onChange }: {
       {output && navigator.clipboard && <button type="button" className={css.btn}
         onClick={() => void navigator.clipboard.writeText(output).then(() => setCopied(true), () => setNotice('请长按选中输出后复制'))}>{copied ? '已复制' : '复制本页'}</button>}
     </div>}
+    {output && !inFlight(detail.status) && <ResultEditor roleId={chatStore.getSnapshot().roleID}
+      label="编辑本页副本" title={`作业-${id.slice(0, 8)}-第${pages.length}页`} text={output} />}
     {tail && <details><summary>查看输出末尾</summary><pre>{tail}</pre></details>}
   </section>
 }

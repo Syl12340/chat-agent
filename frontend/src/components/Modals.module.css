@@ -290,7 +290,9 @@
 .settingsModal { width: min(840px, 92vw); height: min(640px, 85dvh); }
 .settingsLayout { display: grid; grid-template-columns: 196px minmax(0, 1fr); flex: 1; min-height: 0; }
 .settingsNav { padding: 16px 12px; background: var(--surface-sidebar); display: flex; flex-direction: column; gap: 6px; overflow-y: auto; }
-.settingsNav button { border: 0; border-radius: 10px; background: transparent; color: var(--ink-secondary); text-align: left; padding: 12px; font: inherit; }
+.settingsNav button { display: flex; align-items: center; gap: 12px; border: 0; border-radius: 12px; background: transparent; color: var(--ink-secondary); text-align: left; padding: 12px; font: inherit; }
+.settingsNav svg, .settingsPages svg { flex: none; }
+.settingsNav button svg:last-child { display: none; margin-inline-start: auto; color: var(--ink-secondary); }
 .settingsNav button:hover { background: var(--surface-hover); }
 .settingsNav button[aria-current] { background: var(--accent-soft); color: var(--ink-primary); }
 .settingsDetail { min-width: 0; grid-template-columns: minmax(0, 1fr); align-content: start; overscroll-behavior: contain; }
@@ -309,7 +311,7 @@
 }
 .settingsPages button {
   display: flex;
-  justify-content: space-between;
+  gap: 12px;
   align-items: center;
   min-height: 44px;
   padding: 8px 12px;
@@ -319,7 +321,24 @@
   text-align: start;
 }
 .settingsPages button:hover { background: var(--surface-hover); }
-.settingsPages button[aria-pressed="true"] { background: var(--accent-soft); }
+.settingsPages button span { flex: 1; }
+.libraryTabs { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
+.libraryTabs button {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 5px;
+  padding: 6px 0;
+  min-height: 60px;
+  color: var(--ink-secondary);
+  font: inherit;
+  font-size: 12px;
+  background: transparent;
+  border-radius: 16px;
+  border: 0;
+}
+.libraryTabs button:hover { background: var(--surface-hover); }
+.libraryTabs button[aria-pressed=true] { background: var(--accent-soft); color: var(--accent-primary); font-weight: 600; }
 .libraryBody { display: grid; gap: 12px; min-width: 0; margin-block-start: 12px; }
 .searchResult {
   display: grid;
@@ -359,6 +378,7 @@
   .settingsLayout { display: block; overflow: hidden; }
   .settingsNav, .settingsDetail { height: 100%; }
   .settingsNav button { min-height: 48px; }
+  .settingsNav button svg:last-child { display: block; }
   .settingsDetail { display: none; }
   .settingsDetailOpen .settingsNav { display: none; }
   .settingsDetailOpen .settingsDetail { display: grid; }

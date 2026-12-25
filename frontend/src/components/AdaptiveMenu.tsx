@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import css from './AdaptiveMenu.module.css'
+import { MenuIcon } from './MenuIcon.tsx'
 
 /** One top-layer surface: anchored on desktop, a sheet on narrow screens. */
 export function AdaptiveMenu({ label, trigger, children, disabled = false }: {
@@ -33,12 +34,12 @@ export function AdaptiveMenu({ label, trigger, children, disabled = false }: {
       }
     }} onKeyDown={event => {
       if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) || /INPUT|TEXTAREA|SELECT/.test((event.target as HTMLElement).tagName)) return
-      const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
+      const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')).filter(b => b.getClientRects().length)
       const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
       const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (index + (event.key === 'ArrowUp' ? -1 : 1) + buttons.length) % buttons.length
       event.preventDefault(); buttons[next]?.focus()
     }}>
-      <header><strong>{label}</strong><button type="button" aria-label={`关闭${label}`} onClick={() => panel.current?.close()}>×</button></header>
+      <header><strong>{label}</strong><button type="button" aria-label={`关闭${label}`} onClick={() => panel.current?.close()}><MenuIcon name="close" size={18} /></button></header>
       <div className={css.items} onClick={event => {
         const button = (event.target as HTMLElement).closest('button')
         if (button?.dataset.closeMenu === 'true') panel.current?.close()

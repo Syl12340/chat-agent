@@ -3,6 +3,7 @@ import clsx from 'clsx'
 import { chatStore, useChatStore } from '../store/chatStore.ts'
 import css from './Modals.module.css'
 import { ConfirmActionItem } from './ConfirmActionItem.tsx'
+import { MenuIcon } from './MenuIcon.tsx'
 import { useModalFocus } from '../hooks/useModalFocus.ts'
 import { RoleDetailDrilldown } from './sections/RoleDetailDrilldown.tsx'
 import { RoleProposalsSection } from './sections/RoleProposalsSection.tsx'
@@ -27,6 +28,10 @@ const PAGES = {
   models: [['usage', '对话模型用量']],
 } as const
 type SettingsPage = (typeof PAGES)[keyof typeof PAGES][number][0]
+const pageIcons = {
+  role: 'compose', proposals: 'tasks', life: 'activities', memory: 'memory',
+  topics: 'channels', devices: 'devices', companion: 'care', usage: 'models',
+} as const
 
 export type ThemePreference = 'auto' | 'light' | 'dark'
 const THEME_STORAGE_KEY = 'chat-theme-mode'
@@ -313,7 +318,9 @@ export function SettingsModal({ open, onClose, memoryTarget }: {
           <nav className={css.settingsNav} aria-label="设置分组">
             {GROUPS.map(([id, label]) => <button key={id} type="button"
               aria-current={group === id ? 'page' : undefined}
-              onClick={() => { setGroup(id); setPage(null); setDetailOpen(true); setStatusMsg(''); focusDetail() }}>{label}</button>)}
+              onClick={() => { setGroup(id); setPage(null); setDetailOpen(true); setStatusMsg(''); focusDetail() }}>
+              <MenuIcon name={id} />{label}<MenuIcon name="next" size={16} />
+            </button>)}
           </nav>
         <div data-settings-detail tabIndex={-1} className={clsx(css.modalBody, css.settingsDetail)}>
           {page ? <>
@@ -333,7 +340,7 @@ export function SettingsModal({ open, onClose, memoryTarget }: {
           {group in PAGES && <div className={css.settingsPages}>
             {PAGES[group as keyof typeof PAGES].map(([id, label]) => (
               <button key={id} type="button" data-settings-page={id} onClick={() => { setPage(id); focusDetail() }}>
-                <span>{label}</span><span aria-hidden="true">›</span>
+                <MenuIcon name={pageIcons[id]} /><span>{label}</span><MenuIcon name="next" size={16} />
               </button>
             ))}
           </div>}

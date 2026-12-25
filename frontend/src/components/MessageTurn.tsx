@@ -1,4 +1,5 @@
 import { AdaptiveMenu } from './AdaptiveMenu.tsx'
+import { MenuIcon } from './MenuIcon.tsx'
 import { ConfirmActionItem } from './ConfirmActionItem.tsx'
 import { useEffect, useState } from 'react'
 import clsx from 'clsx'
@@ -368,7 +369,7 @@ export function MessageTurn({
 
           {turn.deleteTurnId && onDeleteTurn && (
             <AdaptiveMenu label="回答操作" trigger={<svg viewBox="0 0 24 24" aria-hidden="true"><path strokeWidth="3.5" d="M5 12h.01M12 12h.01M19 12h.01" /></svg>}>
-              <ConfirmActionItem onConfirm={onDeleteTurn}>删除这轮记录</ConfirmActionItem>
+              <ConfirmActionItem onConfirm={onDeleteTurn}><MenuIcon name="trash" />删除这轮记录</ConfirmActionItem>
             </AdaptiveMenu>
           )}
           {turn.onCare && (

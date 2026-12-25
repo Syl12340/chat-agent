@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { chatStore } from '../../store/chatStore.ts'
 import css from '../Modals.module.css'
+import { ResultEditor, uploadDocument } from '../ResultEditor.tsx'
 import { useSectionRequest, type SectionProps } from './useSectionRequest.ts'
 
 interface CoursewareItem {
@@ -81,6 +82,9 @@ export function CoursewareView({ roleId, initialDocument, initialOffset = 0 }: S
         requestAnimationFrame(() => document.getElementById(`courseware-${id}`)?.focus())
       }}>← 课件</button>
       <h3>{selected.name}</h3>
+      {/\.(md|markdown|txt)$/i.test(selected.name) && <ResultEditor key={selected.id}
+        label="编辑原文副本" roleId={roleId} title={selected.name.replace(/\.[^.]+$/, '') + '-副本'}
+        documentId={selected.id} onSaved={reload} />}
       {selected.media_type === 'application/pdf' && <button className={css.btn} type="button"
         onClick={() => setOriginal(value => !value)}>{original ? '查看提取文本' : '查看 PDF 原页'}</button>}
       {readError && <p className={css.error} role="alert">{readError}</p>}
@@ -103,18 +107,7 @@ export function CoursewareView({ roleId, initialDocument, initialOffset = 0 }: S
     const file = files?.[0]
     if (!file) return
     try {
-      if (file.size > 16 * 1024 * 1024) throw new Error('课件不能超过 16 MiB')
-      const dataURL = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader()
-        reader.onload = () => resolve(String(reader.result ?? ''))
-        reader.onerror = () => reject(new Error('无法读取课件'))
-        reader.readAsDataURL(file)
-      })
-      const base64 = dataURL.slice(dataURL.indexOf(',') + 1)
-      await chatStore.client.json(`/api/courseware?role_id=${encodeURIComponent(roleId)}`, {
-        method: 'POST',
-        body: JSON.stringify({ name: file.name, media_type: file.type || 'application/octet-stream', data_base64: base64 }),
-      })
+      await uploadDocument(roleId, file)
       setMsg('课件已上传并完成提取。')
       reload()
     } catch (err) {
