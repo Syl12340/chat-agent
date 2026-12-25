@@ -240,14 +240,13 @@ func (s *Server) resumeTurns(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
-// taskContracts answers with the four-level view of every turn in a session, so a
-// page can render task state from one source instead of deriving it per message.
+// Keep the overview bounded but include the owner of a long visible batch.
 func (s *Server) taskContracts(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.get(w, r); !ok {
 		return
 	}
 	id := r.PathValue("id")
-	items, _, err := s.turns.List(id)
+	items, err := s.turns.TaskWindow(id)
 	if err != nil {
 		turnFailure(w, err)
 		return
@@ -266,18 +265,12 @@ func (s *Server) taskContract(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	items, _, err := s.turns.List(id)
+	turn, err := s.turns.Get(id, r.PathValue("turn"))
 	if err != nil {
 		turnFailure(w, err)
 		return
 	}
-	for _, turn := range items {
-		if turn.ID == r.PathValue("turn") {
-			writeJSON(w, 200, turns.ContractOf(id, turn))
-			return
-		}
-	}
-	fail(w, http.StatusNotFound, "没有这个任务")
+	writeJSON(w, 200, turns.ContractOf(id, turn))
 }
 
 func (s *Server) withdrawTurn(w http.ResponseWriter, r *http.Request) {
@@ -419,7 +412,7 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 					c.InteractiveApproval = batch[0].Origin.Kind == "" && !s.publicChannelSession(id)
 					if strings.HasPrefix(root, recoveryRequestPrefix) {
 						c.UntrustedInput = true
-						if point, pointErr := s.readTurnCheckpoint(id); pointErr == nil && recoveryID(point.RequestID) == root {
+						if point, pointErr := s.readTurnCheckpoint(id); pointErr == nil && recoveryChain(point.RequestID, root) != nil {
 							c.ResumePlan = point.Plan
 						}
 					}

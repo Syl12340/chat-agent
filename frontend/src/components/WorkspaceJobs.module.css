@@ -10,6 +10,24 @@
   overflow-wrap: anywhere;
 }
 .detail strong { margin-inline-end: auto; }
+.file {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  background: var(--surface-card);
+  text-align: start;
+  color: var(--accent-primary);
+  font: inherit;
+  cursor: pointer;
+}
+.file b { display: block; overflow-wrap: anywhere; color: var(--ink-primary); font-weight: 550; }
+.file small { color: var(--ink-secondary); font-size: 12px; }
+.file:hover { background: var(--surface-elevated); }
 .meta { color: var(--ink-secondary); font-variant-numeric: tabular-nums; }
 .detail pre {
   margin: 0;

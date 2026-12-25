@@ -1,6 +1,7 @@
 // Bundles the React entries into web/dist, which is what the Go binary embeds.
 // The source tree is TypeScript; nothing in web/ is hand-written React.
 import esbuild from 'esbuild'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -45,11 +46,27 @@ if (check) {
   if (stale.length) {
     console.error('Run npm run build in frontend/ and keep the generated files with the source.')
     process.exitCode = 1
-  } else {
-    console.log('Frontend outputs match a clean build.')
   }
 } else {
   for (const [file, info] of Object.entries(result.metafile.outputs)) {
     console.log(`${path.relative(root, path.resolve(here, file))}  ${(info.bytes / 1024).toFixed(1)} KiB`)
   }
+}
+
+// A same-version hotfix still needs a new worker and a separate atomic
+// shell cache. The existing waiting-worker flow protects live drafts.
+const workerPath = path.join(root, 'web', 'sw.js')
+const worker = fs.readFileSync(workerPath, 'utf8')
+const marker = /^const CACHE = 'chat-shell-[^']+';/m
+if (!marker.test(worker)) throw new Error('Missing service worker cache key')
+if (!process.exitCode) {
+  const digest = createHash('sha256')
+  for (const file of ['app.js', 'app.css']) digest.update(fs.readFileSync(path.join(outdir, file)))
+  digest.update(fs.readFileSync(path.join(root, 'web', 'index.html'), 'utf8').replaceAll('\r\n', '\n'))
+  digest.update(worker.replace(marker, '').replaceAll('\r\n', '\n'))
+  const key = `chat-shell-${version}.${digest.digest('hex').slice(0, 16)}`
+  const next = worker.replace(marker, `const CACHE = '${key}';`)
+  if (check && next !== worker) throw new Error('Stale web/sw.js cache key. Run npm run build in frontend/.')
+  if (next !== worker) fs.writeFileSync(workerPath, next)
+  if (check) console.log('Frontend outputs and shell cache key match a clean build.')
 }

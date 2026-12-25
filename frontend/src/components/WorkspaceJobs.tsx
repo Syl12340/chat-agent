@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { chatStore } from '../store/chatStore.ts'
+import type { WorkspaceFileLink } from './toolMeta.ts'
 import css from './Modals.module.css'
 import jobCSS from './WorkspaceJobs.module.css'
 
@@ -12,6 +13,9 @@ interface Job {
 
 interface Detail {
   status: string
+  operation_id?: string
+  artifacts?: number
+  files?: WorkspaceFileLink[]
   device_id?: string
   output?: string
   error?: string
@@ -32,7 +36,8 @@ interface Detail {
 
 const labels: Record<string, string> = {
   queued: '排队中', completed: '已完成', unavailable: '暂不可用',
-  running: '运行中', cancel_requested: '正在取消', canceled: '已取消',
+  running: '运行中', cancel_requested: '正在取消', canceled: '已取消', pending: '等待中',
+  interrupted: '已中断', rejected: '已拒绝',
   succeeded: '已完成', failed: '失败', timed_out: '已超时',
   outcome_unknown: '结果未知', SANDBOX_UNAVAILABLE: '执行环境不可用',
 }
@@ -69,14 +74,14 @@ export function WorkspaceJobDetail({ session, kind, id, onChange }: {
       try {
         const next = await chatStore.client.json<Detail>(selectedURL, { signal: controller.signal })
         if (controller.signal.aborted) return
-        if (!next || typeof next.status !== 'string') {
+        if (!next || typeof next.status !== 'string' || (next.operation_id && next.operation_id !== id)) {
           // Not a job view: an old gateway answers the canonical kind with []/404.
           if (kind === 'local_job' && !legacyKind) { setLegacyKind(true); return }
           setDetail({ status: 'unavailable', detail: '无法读取此作业的回执' })
           return
         }
         setDetail(next)
-        if (['running', 'queued', 'cancel_requested'].includes(next.status)) timer = setTimeout(poll, 2000)
+        if (['pending', 'running', 'queued', 'cancel_requested'].includes(next.status)) timer = setTimeout(poll, 2000)
       } catch {
         if (controller.signal.aborted) return
         if (kind === 'local_job' && !legacyKind) { setLegacyKind(true); return }
@@ -85,7 +90,7 @@ export function WorkspaceJobDetail({ session, kind, id, onChange }: {
     }
     void poll()
     return () => { controller.abort(); clearTimeout(timer) }
-  }, [selectedURL, refresh, canceling])
+  }, [selectedURL, refresh, canceling, legacyKind, kind, id])
 
   async function cancel() {
     if (canceling) return
@@ -114,6 +119,12 @@ export function WorkspaceJobDetail({ session, kind, id, onChange }: {
   const hasNext = kind === 'workspace_shell' && detail.more && (next.out > cursor.out || next.err > cursor.err)
   const output = [detail.output, detail.stdout, detail.stderr].filter(Boolean).join('\n')
   const tail = detail.capture_truncated && [detail.stdout_tail, detail.stderr_tail].filter(Boolean).join('\n')
+  const local = kind === 'local_job'
+  const files = local && Array.isArray(detail.files) ? detail.files.filter(f =>
+    f && typeof f.name === 'string' && f.name && typeof f.sha256 === 'string' && /^[a-f0-9]{64}$/.test(f.sha256) &&
+    Number.isSafeInteger(f.bytes) && f.bytes >= 0 && f.download_url === `/api/local-agent/artifacts/${encodeURIComponent(id)}/${f.sha256}`
+  ) : []
+  const missing = local && Math.max(detail.artifacts || 0, detail.files?.length || 0) > files.length
   return <section className={jobCSS.detail} aria-label="作业详情">
     <div className={css.row}>
       <strong role="status">{labels[detail.status] || detail.status}</strong>
@@ -121,10 +132,20 @@ export function WorkspaceJobDetail({ session, kind, id, onChange }: {
       {['running', 'queued'].includes(detail.status) && <button type="button" className={css.btn} disabled={canceling}
         onClick={() => void cancel()}>{canceling ? '正在取消…' : '取消此作业'}</button>}
     </div>
+    {(notice || detail.detail || detail.error) && <div role="status">{notice || detail.detail || detail.error}</div>}
+    {files.map((file, i) => <button key={file.sha256 + ':' + i} type="button" className={jobCSS.file}
+      onClick={() => {
+        if (chatStore.getSnapshot().currentSessionId === session) {
+          void chatStore.openArtifact({ name: file.name, download: file.download_url })
+        }
+      }}>
+      <span><b>{file.name}</b><small>{file.bytes.toLocaleString()} 字节</small></span>
+      <span>打开</span>
+    </button>)}
+    {missing && <div role="status">部分文件暂时无法取回，请刷新原作业。</div>}
     <div className={jobCSS.meta}>{[detail.device_id, `作业 ${id}`,
       detail.exit_code !== undefined ? '退出码 ' + detail.exit_code : '', detail.network ? networkNames[detail.network] || detail.network : '',
     ].filter(Boolean).join(' · ')}</div>
-    {(notice || detail.detail || detail.error) && <div role="status">{notice || detail.detail || detail.error}</div>}
     {detail.status === 'outcome_unknown' && <div>尚未收到最终回执，请核对原作业后再决定是否重试。</div>}
     {kind === 'workspace_shell' && detail.stdout_bytes !== undefined && <div className={jobCSS.meta}>
       标准输出 {detail.stdout_bytes.toLocaleString()} B · 错误输出 {(detail.stderr_bytes || 0).toLocaleString()} B

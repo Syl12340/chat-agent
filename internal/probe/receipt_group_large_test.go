@@ -51,7 +51,7 @@ func TestReceiptGroupRotatesReadsAcrossMoreThanSixteenJobs(t *testing.T) {
 			return text, nil
 		}, text))
 	}
-	failures := make([]int, len(g))
+	failures := &receiptSweep{}
 	for round := 0; round < 2; round++ {
 		changed, err := g.waitAny(context.Background(), func() bool { return false }, failures)
 		if err != nil || changed != nil {
@@ -68,6 +68,36 @@ func TestReceiptGroupRotatesReadsAcrossMoreThanSixteenJobs(t *testing.T) {
 	}
 	if total != 2*receiptRoundReads {
 		t.Fatalf("two rounds read %d jobs, want %d (bounded per round)", total, 2*receiptRoundReads)
+	}
+}
+
+func TestReceiptGroupsRotateIndependently(t *testing.T) {
+	var groups [2]receiptGroup
+	var sweeps [2]receiptSweep
+	var seen [2][32]atomic.Int32
+	for n := range groups {
+		for i := range seen[n] {
+			id := fmt.Sprintf("op_%d_%02d", n, i)
+			raw := largeGroupReceipt(id)
+			groups[n] = append(groups[n], watchedReceiptFor(id, func(context.Context) (string, error) {
+				seen[n][i].Add(1)
+				return raw, nil
+			}, raw))
+		}
+	}
+	for range 2 {
+		for n, g := range groups {
+			if c, err := g.waitAny(t.Context(), func() bool { return false }, &sweeps[n]); err != nil || c != nil {
+				t.Fatalf("unexpected wake %v %v", c, err)
+			}
+		}
+	}
+	for n := range seen {
+		for i := range seen[n] {
+			if seen[n][i].Load() != 1 {
+				t.Fatalf("group %d missed or repeated operation %d", n, i)
+			}
+		}
 	}
 }
 

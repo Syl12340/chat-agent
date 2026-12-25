@@ -61,7 +61,7 @@ func TestReceiptGroupAlternatingFailureDoesNotAccumulate(t *testing.T) {
 		}
 		return raw, nil
 	}, raw)}
-	failures := make([]int, 1)
+	failures := &receiptSweep{}
 	for round := 1; round <= 5; round++ {
 		changed, err := g.waitAny(context.Background(), func() bool { return false }, failures)
 		if err != nil {
@@ -130,7 +130,7 @@ func TestReceiptGroupSlowReaderDoesNotBlockLaterRounds(t *testing.T) {
 	fast := watchedReceiptFor("op_fast", func(context.Context) (string, error) { return fastRaw, nil }, fastRaw)
 	fast.monitor.limit = 10 * time.Millisecond
 	g := receiptGroup{slow, fast}
-	failures := make([]int, 2)
+	failures := &receiptSweep{}
 	start := time.Now()
 	if changed, err := g.waitAny(context.Background(), func() bool { return false }, failures); err != nil || changed != nil {
 		t.Fatalf("first round = %+v %v", changed, err)
@@ -147,6 +147,9 @@ func TestReceiptGroupSlowReaderDoesNotBlockLaterRounds(t *testing.T) {
 	}
 	if got := slowReads.Load(); got != 1 {
 		t.Fatalf("the stuck job was read %d times; readers stacked behind it", got)
+	}
+	if c, err := g.waitAny(t.Context(), func() bool { return false }, failures); err != nil || c == nil || c.OperationID != "op_slow" || c.Status != "unavailable" {
+		t.Fatalf("unresponsive status reader did not release the wait: %+v %v", c, err)
 	}
 	close(stalled)
 }

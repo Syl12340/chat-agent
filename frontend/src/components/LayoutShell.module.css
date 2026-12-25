@@ -343,20 +343,18 @@
 }
 
 .scrollLatest {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 6;
+  /* Reserve space above the dock. A floating pill covered the final row
+     of follow-up buttons, especially with the keyboard open. */
+  display: block;
+  margin: 0 auto;
   min-height: 44px;
   padding: 0 14px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-pill);
-  background: var(--surface-card);
-  color: var(--ink-primary);
-  box-shadow: var(--shadow-elevated);
-  font-size: 12px;
+  border: 0;
+  background: transparent;
+  color: var(--accent-primary);
+  font-size: 13px;
   font-weight: 500;
+  cursor: pointer;
 }
 
 .drawerScrim {

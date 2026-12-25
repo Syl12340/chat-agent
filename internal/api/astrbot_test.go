@@ -93,7 +93,7 @@ func TestAstrBotTransportOnlyClosedLoop(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	messages, _ := delivery["messages"].([]any)
-	if modelCalls.Load() != 1 || delivery["target"] != "aiocqhttp:FriendMessage:42" || len(messages) != 2 {
+	if modelCalls.Load() != 1 || delivery["target"] != "aiocqhttp:FriendMessage:42" || delivery["source_message_id"] != "normal" || len(messages) != 2 {
 		t.Fatalf("delivery=%v calls=%d", delivery, modelCalls.Load())
 	}
 	deliveryID, _ := delivery["delivery_id"].(string)

@@ -23,8 +23,12 @@ const MaxReceiptGroup = 16
 // the starting point moves each round, so no job is silently dropped from coverage.
 const receiptRoundReads = 16
 
-// receiptRoundSeed rotates the starting point of each observation round.
-var receiptRoundSeed atomic.Uint64
+// Each parked group has its own traversal. Interleaving sessions must not
+// advance one another's cursor or reset another group's failure streaks.
+type receiptSweep struct {
+	next     int
+	failures []int
+}
 
 const (
 	// Three failed reads in a row is taken as the job being unreachable. One
@@ -127,7 +131,7 @@ func (g receiptGroup) merge(current receiptGroup, results []ToolResult, tools *T
 			return nil, false
 		}
 		idx := g.find(r.cursor)
-		if idx < 0 || g[idx].signature != r.signature || g[idx].digest != r.digest {
+		if idx < 0 || g[idx].signature != r.signature || !sameReceiptForWait(g[idx].raw, r.raw) {
 			unchanged = false
 		}
 		next = append(next, r)
@@ -212,7 +216,7 @@ func (g receiptGroup) park(ctx context.Context, wake func() bool) (changed *Rece
 	if len(g) > receiptRoundReads {
 		log.Printf("receipt group rotating at %d reads per round tool=%q operations=%d step=%d", receiptRoundReads, g[0].cursor.Tool, len(g), m.point.Step)
 	}
-	failures := make([]int, len(g))
+	var sweep receiptSweep
 	err = m.park(ctx, point, func(c context.Context) error {
 		ticker := time.NewTicker(650 * time.Millisecond)
 		defer ticker.Stop()
@@ -238,7 +242,7 @@ func (g receiptGroup) park(ctx context.Context, wake func() bool) (changed *Rece
 				}
 			}
 			var err error
-			changed, err = g.waitAny(c, wake, failures)
+			changed, err = g.waitAny(c, wake, &sweep)
 			if err != nil || changed != nil || wake() {
 				return err
 			}
@@ -247,39 +251,59 @@ func (g receiptGroup) park(ctx context.Context, wake func() bool) (changed *Rece
 	return changed, err
 }
 
-// waitAny reads every watched job once and reports the first that changed.
+// waitAny reads the next bounded set of jobs and reports the first change.
 //
 // A failed read is retried on the next round; three in a row is taken as the job
 // being unreachable, which wakes the model with an explicit "unavailable" state. A
 // valid read resets that counter even when nothing changed. A round has a budget, and
 // readers it has already canceled are only briefly joined: one backend that ignores
 // its deadline can delay only its own round, and never stacks readers behind it.
-func (g receiptGroup) waitAny(ctx context.Context, wake func() bool, failures []int) (*ReceiptCursor, error) {
+func (g receiptGroup) waitAny(ctx context.Context, wake func() bool, sweep *receiptSweep) (*ReceiptCursor, error) {
+	if len(g) == 0 {
+		return nil, nil
+	}
+	if len(sweep.failures) != len(g) {
+		sweep.failures = make([]int, len(g))
+		sweep.next = 0
+	}
+	failures := sweep.failures
+	failRead := func(i int) *ReceiptCursor {
+		failures[i]++
+		if failures[i] < receiptRefreshFailures {
+			return nil
+		}
+		c := g[i].cursor
+		c.Status = "unavailable"
+		return &c
+	}
 	round, cancel := context.WithCancel(ctx)
 	type update struct {
 		index  int
 		cursor *ReceiptCursor
 		err    error
 	}
-	results := make(chan update, len(g))
+	limit := min(len(g), receiptRoundReads)
+	results := make(chan update, limit)
 	var reads sync.WaitGroup
 	started := 0
 	// Read at most receiptRoundReads jobs this round, starting where the previous
 	// round stopped: a group of N jobs is covered every ceil(N/receiptRoundReads)
 	// rounds instead of being cut down to a fixed subset.
-	limit := len(g)
-	if limit > receiptRoundReads {
-		limit = receiptRoundReads
-	}
-	roundNo := receiptRoundSeed.Add(1) - 1
-	seed := int((roundNo * receiptRoundReads) % uint64(len(g)))
+	seed := sweep.next
+	sweep.next = (seed + limit) % len(g)
+	outstanding := make(map[int]bool, limit)
+	var unavailable *ReceiptCursor
 	for k := 0; k < limit; k++ {
 		i := (seed + k) % len(g)
 		r := g[i]
 		if r.reading != nil && !r.reading.CompareAndSwap(false, true) {
-			// The previous round's read for this job has not returned yet.
+			// Count a missed observation without starting a second blocked read.
+			if c := failRead(i); c != nil {
+				unavailable = c
+			}
 			continue
 		}
+		outstanding[i] = true
 		started++
 		reads.Go(func() {
 			if r.reading != nil {
@@ -299,13 +323,14 @@ func (g receiptGroup) waitAny(ctx context.Context, wake func() bool, failures []
 		select {
 		case <-drained:
 		case <-time.After(receiptDrainGrace):
-			for _, r := range g {
+			for i := range outstanding {
+				r := g[i]
 				log.Printf("receipt group reader still draining tool=%q operation=%q step=%d", r.cursor.Tool, r.cursor.OperationID, r.monitor.point.Step)
 			}
 		}
 	}()
-	if started == 0 {
-		return nil, nil
+	if started == 0 || unavailable != nil {
+		return unavailable, ctx.Err()
 	}
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
@@ -316,22 +341,28 @@ func (g receiptGroup) waitAny(ctx context.Context, wake func() bool, failures []
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-budget.C:
-			return nil, nil
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			for i := range outstanding {
+				if c := failRead(i); c != nil {
+					unavailable = c
+				}
+			}
+			return unavailable, nil
 		case <-tick.C:
 			if wake() {
 				return nil, nil
 			}
 		case result := <-results:
 			left--
+			delete(outstanding, result.index)
 			if result.err != nil {
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
-				failures[result.index]++
-				if failures[result.index] >= receiptRefreshFailures {
-					c := g[result.index].cursor
-					c.Status = "unavailable"
-					return &c, nil
+				if c := failRead(result.index); c != nil {
+					return c, nil
 				}
 				continue
 			}

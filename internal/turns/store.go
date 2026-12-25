@@ -464,6 +464,29 @@ func RecoveryRoot(items []Turn) (Turn, bool) {
 	return recoveryRoot(len(items), func(i int) Turn { return items[i] })
 }
 
+// RecoverySource checks complete, adjacent interrupted batches, including any
+// supplements. A matching recovery ID alone does not prove that the original
+// checkpoint still belongs to this conversation's unfinished work.
+func (s *Store) RecoverySource(id string, chain []string) (Turn, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, err := s.load(id)
+	if err != nil || len(chain) == 0 {
+		return Turn{}, false
+	}
+	end := len(st.Items)
+	var source Turn
+	for i := len(chain) - 1; i >= 0; i-- {
+		root, ok := recoveryRoot(end, func(j int) Turn { return st.Items[j].Turn })
+		if !ok || root.ID != chain[i] {
+			return Turn{}, false
+		}
+		source = root
+		end = root.Sequence - 1
+	}
+	return source, true
+}
+
 func recoveryRoot(n int, at func(int) Turn) (Turn, bool) {
 	if n == 0 {
 		return Turn{}, false
@@ -627,6 +650,17 @@ func (s *Store) LastModel(id string) string {
 }
 
 func (s *Store) List(id string) ([]Turn, bool, error) {
+	return s.list(id, false)
+}
+
+// TaskWindow includes the parent of a batch split by the display boundary.
+// A long chain of supplements must not hide the actual execution or its files.
+func (s *Store) TaskWindow(id string) ([]Turn, error) {
+	items, _, err := s.list(id, true)
+	return items, err
+}
+
+func (s *Store) list(id string, includeParent bool) ([]Turn, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st, err := s.load(id)
@@ -635,6 +669,17 @@ func (s *Store) List(id string) ([]Turn, bool, error) {
 	}
 	out := []Turn{}
 	start := max(0, len(st.Items)-32)
+	if includeParent && start > 0 {
+		first := st.Items[start]
+		if batch := first.BatchID; batch != "" && batch != first.ID {
+			for i := start - 1; i >= 0; i-- {
+				if st.Items[i].ID == batch {
+					out = append(out, cloneTurn(st.Items[i].Turn))
+					break
+				}
+			}
+		}
+	}
 	for _, r := range st.Items[start:] {
 		t := cloneTurn(r.Turn)
 		out = append(out, t)

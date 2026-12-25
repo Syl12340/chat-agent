@@ -58,17 +58,17 @@ func (s *Store) AcknowledgeDeliveryWithProgress(id, state string, confirmed, tot
 		}
 		return ErrNotFound
 	}
+	if total == 0 && confirmed == 0 {
+		// Legacy acknowledgements carry no new counts. Validate the inherited
+		// prefix against the verdict too: 1/3 is neither sent nor unsent.
+		confirmed, total = record.Confirmed, record.Planned
+	}
 	if total != 0 || confirmed != 0 {
 		if total < 1 || total > MaxReplyBubbles || confirmed < 0 || confirmed > total ||
 			state == "sent" && confirmed != total || state == "failed" && confirmed != 0 ||
 			record.Planned != 0 && record.Planned != total || record.Confirmed > confirmed {
 			return ErrConflict
 		}
-	} else {
-		// An old gateway omits both counts. That means "no new progress", not zero:
-		// keep the confirmed prefix and the planned total already recorded. Counts only
-		// move forward; overwriting them with zeros made progress go 3/3 → 0/0.
-		confirmed, total = record.Confirmed, record.Planned
 	}
 	allowed := record.State == state || ValidOutboxTransition(record.State, state) ||
 		record.State == "unknown" && (state == "sent" || state == "failed")
@@ -108,11 +108,15 @@ func (s *Store) Outbox(deliveryID string) (OutboxRecord, bool) {
 func (s *Store) Interrupted(r OutboxRecord) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.interruptedLocked(r, r.CreatedAt)
+}
+
+func (s *Store) interruptedLocked(r OutboxRecord, since time.Time) bool {
 	if s.closed {
 		return true
 	}
 	for _, in := range s.state.Inbox {
-		if in.ReceivedAt.After(r.CreatedAt) && in.AccountID == r.AccountID && in.TargetID == r.TargetID && in.Conversation == r.Conversation && in.Platform == r.Platform {
+		if in.ReceivedAt.After(since) && in.AccountID == r.AccountID && in.TargetID == r.TargetID && in.Conversation == r.Conversation && in.Platform == r.Platform {
 			return true
 		}
 	}

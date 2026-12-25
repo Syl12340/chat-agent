@@ -363,9 +363,8 @@ export class ChatStore {
   private pendingMemoryCount = 0
   private surfaces: PersistentSurfaceItem[] = []
   private surfaceCursor = ''
-  // Cards loaded through "load earlier": a plain first-page refresh must keep them,
-  // or a task settlement (which triggers a first-page refresh) wipes the loaded page.
-  private surfaceEarlierIds = new Set<string>()
+  // Reconcile the loaded page range, including removals on another device.
+  private surfacePages = 1
   private liveOverlay: LiveStreamOverlay | null = null
   private approvalStates = new Map<string, ApprovalRecordState>()
   private imageBlobCache = new Map<string, Promise<string>>()
@@ -629,7 +628,7 @@ export class ChatStore {
     this.history = null
     this.surfaces = []
     this.surfaceCursor = ''
-    this.surfaceEarlierIds.clear()
+    this.surfacePages = 1
     this.liveOverlay = null
     this.contracts.clear()
     this.approvalStates.clear()
@@ -670,29 +669,40 @@ export class ChatStore {
   }
 
   async refreshSurfaces(sessionId = this.currentSessionId, earlier = false): Promise<void> {
+    if (sessionId !== this.currentSessionId || (earlier && !this.surfaceCursor)) return
     const request = ++this.surfaceRequest
     if (!sessionId || !this.token) {
       this.surfaces = []
       this.surfaceCursor = ''
-      this.surfaceEarlierIds.clear()
+      this.surfacePages = 1
       this.emit()
       return
     }
     try {
-      const before = earlier ? this.surfaceCursor : ''
-      const res = await this.client.json<{ items?: PersistentSurfaceItem[]; next?: string }>(
-        `/api/sessions/${encodeURIComponent(sessionId)}/surfaces` + (before ? '?before=' + encodeURIComponent(before) : ''),
-      )
-      if (request !== this.surfaceRequest || sessionId !== this.currentSessionId) return
-      const items = Array.isArray(res?.items) ? res.items : []
-      const existing = new Set(items.map(item => item.id))
-      if (earlier) {
-        for (const item of items) this.surfaceEarlierIds.add(item.id)
+      const base = `/api/sessions/${encodeURIComponent(sessionId)}/surfaces`
+      let cursor = earlier ? this.surfaceCursor : ''
+      let pages = earlier ? this.surfacePages : 0
+      const until = this.surfacePages + (earlier ? 1 : 0)
+      const items = new Map<string, PersistentSurfaceItem>()
+      do {
+        const res = await this.client.json<{ items?: PersistentSurfaceItem[]; next?: string }>(
+          base + (cursor ? '?before=' + encodeURIComponent(cursor) : ''),
+        )
+        if (request !== this.surfaceRequest || sessionId !== this.currentSessionId) return
+        if (!Array.isArray(res?.items) && res?.items != null) return
+        for (const item of res?.items || []) {
+          if ((items.get(item.id)?.revision ?? 0) <= item.revision) items.set(item.id, item)
+        }
+        pages++
+        if (cursor && cursor === res.next) return
+        cursor = res.next || ''
+      } while (cursor && pages < until)
+      if (earlier) for (const item of this.surfaces) {
+        if (!items.has(item.id)) items.set(item.id, item)
       }
-      this.surfaces = [...items, ...this.surfaces.filter(item =>
-        !existing.has(item.id) && (earlier || this.surfaceEarlierIds.has(item.id) ||
-          (res.next && item.view.turn_id && this.history?.turns.some(t => t.id === item.view.turn_id))))]
-      this.surfaceCursor = res.next || ''
+      this.surfaces = [...items.values()]
+      this.surfaceCursor = cursor
+      this.surfacePages = pages
       this.emit()
     } catch {
       // Non-fatal: keep last confirmed surfaces while connection recovers
@@ -701,14 +711,22 @@ export class ChatStore {
 
   async deleteSurface(surfaceId: string, revision: number): Promise<void> {
     const sid = this.currentSessionId
+    const epoch = this.authEpoch
     if (!sid || !this.token) return
     try {
       await this.client.json(
         `/api/sessions/${encodeURIComponent(sid)}/surfaces/${encodeURIComponent(surfaceId)}?revision=${encodeURIComponent(String(revision))}`,
         { method: 'DELETE' },
       )
-      if (sid === this.currentSessionId) await this.refreshSurfaces(sid)
+      if (sid !== this.currentSessionId || epoch !== this.authEpoch) return
+      // Invalidate older list requests before publishing the confirmed removal.
+      // A failed follow-up refresh must not leave a deleted action clickable.
+      this.surfaceRequest++
+      this.surfaces = this.surfaces.filter(item => item.id !== surfaceId || item.revision > revision)
+      this.emit()
+      await this.refreshSurfaces(sid)
     } catch (error) {
+      if (sid !== this.currentSessionId || epoch !== this.authEpoch) return
       this.setNotice((error as Error).message || '移除持久化界面失败。')
       if (sid === this.currentSessionId) await this.refreshSurfaces(sid)
     }
@@ -972,7 +990,7 @@ export class ChatStore {
         this.history = null
         this.surfaces = []
         this.surfaceCursor = ''
-        this.surfaceEarlierIds.clear()
+        this.surfacePages = 1
         removeSessionStorage(SESSION_KEY)
         const next = this.sessions.find(s => !s.unavailable)
         if (next) await this.selectSession(next.id)
@@ -1692,7 +1710,7 @@ export class ChatStore {
     this.previewImageUrl = ''
     this.surfaces = []
     this.surfaceCursor = ''
-    this.surfaceEarlierIds.clear()
+    this.surfacePages = 1
     this.contracts.clear()
     this.closeArtifactDrawer()
   }

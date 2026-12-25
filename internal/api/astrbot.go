@@ -127,21 +127,20 @@ func (a *astrBotIntegration) TurnCompleted(_ context.Context, item TurnCompletio
 	if !ok || item.Origin.Kind != "channel" || item.Origin.Platform != mapping.Key.Platform || item.Origin.AccountID != mapping.Key.AccountID || item.Origin.ConversationKind != mapping.Key.ConversationKind || item.Origin.ConversationID != mapping.Key.ConversationID {
 		return nil
 	}
-	originated := false
+	var source channelstore.InboxRecord
 	for _, requestID := range item.RequestIDs {
-		if _, ok := a.store.InboxForRequest(item.SessionID, requestID); ok {
-			originated = true
-			break
+		if in, ok := a.store.InboxForRequest(item.SessionID, requestID); ok && !in.ReceivedAt.Before(source.ReceivedAt) {
+			source = in
 		}
 	}
-	if !originated {
+	if source.RequestID == "" {
 		return nil
 	}
 	text := channelstore.RenderText(item.Text)
 	if text == "" {
 		text = "[回复只包含当前消息渠道无法展示的内容，请在 chat-agent 网页中查看。]"
 	}
-	_, _, err := a.store.SettleDelivery(channelstore.DeliveryIntent{Platform: mapping.Key.Platform, AccountID: mapping.Key.AccountID, ConversationKind: mapping.Key.ConversationKind, SessionID: item.SessionID, RequestID: item.RequestID, TargetID: mapping.Key.ConversationID, Text: text}, item.RequestIDs)
+	_, _, err := a.store.SettleDelivery(channelstore.DeliveryIntent{Platform: mapping.Key.Platform, AccountID: mapping.Key.AccountID, ConversationKind: mapping.Key.ConversationKind, SessionID: item.SessionID, RequestID: item.RequestID, TargetID: mapping.Key.ConversationID, ReplySource: &source, Text: text}, item.RequestIDs)
 	return err
 }
 
@@ -278,7 +277,7 @@ func (s *Server) astrBotNextDelivery(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		if s.deliveryAllowed(s.astrbot.store, record) {
+		if s.deliveryAllowed(s.astrbot.store, record) && (record.Proactive || !s.astrbot.store.Interrupted(record)) {
 			break
 		}
 		// An identity may be revoked after the model settled a reply but before
@@ -298,7 +297,7 @@ func (s *Server) astrBotNextDelivery(w http.ResponseWriter, r *http.Request) {
 	})
 	s.astrbot.mu.Unlock()
 	messages := s.replyBubbles(record)
-	writeJSON(w, http.StatusOK, map[string]any{"delivery_id": record.DeliveryID, "progress_receipts": true, "target": record.TargetID, "conversation_kind": record.Conversation, "messages": messages, "proactive": record.Proactive})
+	writeJSON(w, http.StatusOK, map[string]any{"delivery_id": record.DeliveryID, "progress_receipts": true, "target": record.TargetID, "source_message_id": record.ReplyTo, "conversation_kind": record.Conversation, "messages": messages, "proactive": record.Proactive})
 }
 
 func (s *Server) astrBotAckDelivery(w http.ResponseWriter, r *http.Request) {

@@ -39,6 +39,13 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 	// execution stopped. Keep the controls available until then.
 	q := s.localQueue
 	q.mu.Lock()
+	// Do not register an irreversible deletion until the job index is readable.
+	if q.loadErr != nil {
+		q.mu.Unlock()
+		s.mu.Unlock()
+		fail(w, 503, "电脑作业索引不可用，尚未开始删除，请修复索引后重试")
+		return
+	}
 	q.pruneExpiredLocked(time.Now())
 	for _, task := range q.inflight {
 		if task.task.SessionID == id {

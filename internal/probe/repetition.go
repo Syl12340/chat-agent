@@ -206,11 +206,17 @@ func AwaitReceipt(ctx context.Context, read func(context.Context) (string, error
 	// Waiting is optional. A slow refresh near the tool deadline must not
 	// lose the last confirmed receipt or cancel the underlying operation.
 	value, err := read(ctx)
-	if err != nil || value != wait.previous {
+	if err != nil {
 		return value, err
 	}
 	if monitor, ok := ctx.Value(monitorKey{}).(receiptMonitor); ok && monitor.parent != nil {
+		if !sameReceiptForWait(wait.previous, value) {
+			return value, nil
+		}
 		return monitor.observe(value, wait.wake, read)
+	}
+	if value != wait.previous {
+		return value, nil
 	}
 	poll, cancel := context.WithDeadline(ctx, until)
 	defer cancel()

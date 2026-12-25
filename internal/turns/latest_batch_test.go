@@ -53,6 +53,10 @@ func TestLatestBatchKeepsItsRootOutsideTheDisplayWindow(t *testing.T) {
 	if _, ok := RecoveryRoot(window); ok {
 		t.Fatal("the display window must not look recoverable: it has no root")
 	}
+	tasks, err := store.TaskWindow(session)
+	if err != nil || len(tasks) != 33 || tasks[0].ID != root {
+		t.Fatalf("root missing from task overview: rows=%d err=%v", len(tasks), err)
+	}
 
 	stored, _, err := store.LatestBatch(session)
 	if err != nil {

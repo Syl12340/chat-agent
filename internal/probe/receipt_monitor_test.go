@@ -123,6 +123,25 @@ func TestReceiptMonitorWaitIsBounded(t *testing.T) {
 	}
 }
 
+func TestReceiptMonitorDeadlineSurvivesBlockedRead(t *testing.T) {
+	fastReceiptTick(t)
+	m := testMonitor(t.Context())
+	m.maxWait = 80 * time.Millisecond
+	blocked := make(chan struct{})
+	defer close(blocked)
+	start := time.Now()
+	_, err := m.observe(`{"operation_id":"job","status":"running"}`, func() bool { return false }, func(context.Context) (string, error) {
+		select {
+		case <-blocked:
+		case <-time.After(time.Second):
+		}
+		return "", nil
+	})
+	if err != context.DeadlineExceeded || time.Since(start) > 650*time.Millisecond {
+		t.Fatalf("read outlived wait budget: %v after %s", err, time.Since(start))
+	}
+}
+
 // The comparator ignores key order and timing fields, and notices real transitions.
 func TestReceiptChangedSignificantly(t *testing.T) {
 	base := `{"operation_id":"job","status":"running","updated_at":"1"}`
@@ -131,6 +150,12 @@ func TestReceiptChangedSignificantly(t *testing.T) {
 	}
 	if !receiptChangedSignificantly(base, `{"operation_id":"job","status":"completed"}`) {
 		t.Fatal("a status transition was missed")
+	}
+	if !sameReceiptForWait(base, `{"updated_at":"2","status":"running","operation_id":"job"}`) {
+		t.Fatal("a timestamp or key order prevented parking")
+	}
+	if sameReceiptForWait(base, `{"operation_id":"job","status":"running","stdout":"new result"}`) {
+		t.Fatal("new output was mistaken for a heartbeat")
 	}
 	if !receiptChangedSignificantly(base, `{"operation_id":"job","status":"running","interactive":true}`) {
 		t.Fatal("an interactive turn was missed")

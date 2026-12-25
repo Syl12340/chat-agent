@@ -104,6 +104,9 @@ class Main(Star):
         self._delivery_queues = {}
         self._delivery_workers = set()
         self._delivery_epoch = {}
+        self._inbound_sequence = 0
+        self._latest_message = {}
+        self._claimed_deliveries = 0
         self._delivery_slots = None
         if self.config.get("enabled", False):
             self._poll_task = asyncio.create_task(self._poll_deliveries())
@@ -188,10 +191,14 @@ class Main(Star):
         if segments:
             payload.update(version=2, text="", segments=segments)
         try:
-            self._mark_interrupted(payload["conversation_id"])
-            active = self._inflight.get(payload["conversation_id"])
-            if active is not None:
-                active.set()
+            target = payload["conversation_id"]
+            if self._latest_message.get(target) != message_id:
+                self._latest_message[target] = message_id
+                active = self._inflight.get(target)
+                if active is not None and not active.is_set():
+                    active.set()
+                else:
+                    self._mark_interrupted(target)
             status, response = await asyncio.to_thread(self._request, "POST", "/hooks/astrbot/v1/events", payload)
             reply = response.get("reply") if isinstance(response, dict) else None
             if reply:
@@ -208,12 +215,15 @@ class Main(Star):
             try:
                 # Claiming more work than the bridge can hold only turns deliveries
                 # into claim timeouts. Stop claiming while the queues are full.
-                if sum(queue.qsize() for queue in self._delivery_queues.values()) >= MAX_DELIVERY_BACKLOG:
+                # Count work held by a worker waiting for a send slot or an ACK,
+                # including deliveries already removed from their target queue.
+                if self._claimed_deliveries >= MAX_DELIVERY_BACKLOG:
                     await asyncio.sleep(interval)
                     continue
+                claim_started = self._inbound_sequence
                 status, delivery = await asyncio.to_thread(self._request, "GET", "/hooks/astrbot/v1/deliveries/next", None, True)
                 if status == 200 and isinstance(delivery, dict):
-                    self._dispatch_delivery(delivery)
+                    self._dispatch_delivery(delivery, claim_started)
                 elif status not in (204,):
                     await asyncio.sleep(max(interval, 2))
                     continue
@@ -225,15 +235,16 @@ class Main(Star):
                 continue
             await asyncio.sleep(interval)
 
-    def _dispatch_delivery(self, delivery):
+    def _dispatch_delivery(self, delivery, claim_started=None):
         # One ordered queue per conversation, driven by its own worker: a slow
         # multi-bubble delivery or an ACK retry in one chat must not stop polling or
         # hold up every other conversation. A global semaphore bounds the workers.
         target = str(delivery.get("target", ""))
-        # Remember the conversation's inbound sequence this reply belongs to. A later
-        # inbound message advances it and makes this reply stale before it is sent.
         delivery = dict(delivery)
-        delivery["_epoch"] = self._delivery_epoch.get(target, 0)
+        # A GET started before an interruption can return after it. New hosts
+        # identify the triggering message, old hosts get the pre-GET watermark.
+        source = delivery.get("source_message_id")
+        delivery["_epoch"] = self._inbound_sequence if source or claim_started is None else claim_started
         queue = self._delivery_queues.get(target)
         if queue is None:
             queue = asyncio.Queue()
@@ -242,19 +253,26 @@ class Main(Star):
             self._delivery_workers.add(task)
             task.add_done_callback(self._delivery_workers.discard)
         queue.put_nowait(delivery)
+        self._claimed_deliveries += 1
 
     def _mark_interrupted(self, target):
-        self._delivery_epoch[target] = self._delivery_epoch.get(target, 0) + 1
+        self._inbound_sequence += 1
+        self._delivery_epoch[target] = self._inbound_sequence
 
     def _delivery_is_stale(self, delivery):
         # A scheduled reminder is its own promise and is not an answer to the message
         # the user just interrupted.
         if delivery.get("proactive"):
             return False
+        target = str(delivery.get("target", ""))
+        source = delivery.get("source_message_id")
+        latest = self._latest_message.get(target)
+        if source and latest and source != latest:
+            return True
         epoch = delivery.get("_epoch")
         if epoch is None:
             return False
-        return epoch != self._delivery_epoch.get(str(delivery.get("target", "")), 0)
+        return epoch < self._delivery_epoch.get(target, 0)
 
     async def _delivery_worker(self, target, queue):
         try:
@@ -280,6 +298,7 @@ class Main(Star):
                         else:
                             await self._deliver(delivery)
                 finally:
+                    self._claimed_deliveries -= 1
                     queue.task_done()
         except asyncio.CancelledError:
             return
@@ -319,7 +338,8 @@ class Main(Star):
         state = "sent"
         sent = 0
         interrupted = _InterruptFlag(lambda: self._mark_interrupted(target))
-        self._inflight[target] = interrupted
+        if not delivery.get("proactive"):
+            self._inflight[target] = interrupted
         try:
             if not delivery_id or not target or not isinstance(messages, list) or not messages:
                 raise ValueError("invalid delivery")
@@ -352,7 +372,8 @@ class Main(Star):
             logger.error(f"chat-agent gateway delivery uncertain: {type(error).__name__}")
             state = "unknown"
         finally:
-            self._inflight.pop(target, None)
+            if self._inflight.get(target) is interrupted:
+                self._inflight.pop(target, None)
         if not delivery_id:
             return
         receipt = {"delivery_id": delivery_id, "state": state}

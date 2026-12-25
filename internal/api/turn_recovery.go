@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"chat-agent/internal/probe"
 	"chat-agent/internal/turns"
@@ -157,6 +156,18 @@ func recoveryAttemptID(previous string, attempt int) string {
 	return fmt.Sprintf("%s-%d", recoveryID(previous), attempt)
 }
 
+func recoveryChain(previous, current string) []string {
+	chain := []string{previous}
+	for i := 0; i < maxRecoveryAttempts; i++ {
+		rid := recoveryAttemptID(previous, i)
+		chain = append(chain, rid)
+		if current == rid {
+			return chain
+		}
+	}
+	return nil
+}
+
 // recoverableCheckpoint reports the saved step of the newest batch, together with
 // the batch root it belongs to.
 //
@@ -176,21 +187,17 @@ func (s *Server) recoverableCheckpoint(id string, historySize int) (*turnCheckpo
 	if err != nil || point.Step < 1 || point.HistoryEnd > historySize {
 		return nil, turns.Turn{}
 	}
-	// A recovery turn can be interrupted before it writes a checkpoint of its own, so
-	// the saved RequestID may name the root it was resumed from instead of the newest
-	// batch root. Only that one parent link is accepted.
+	// Retries may append history before reaching a fresh checkpoint. Compare
+	// against the batch that actually wrote the point, after proving lineage.
+	source := root
 	if point.RequestID != root.ID {
-		source := recoveryID(point.RequestID)
-		if source != root.ID && !strings.HasPrefix(root.ID, source+"-") {
+		source, ok = s.turns.RecoverySource(id, recoveryChain(point.RequestID, root.ID))
+		if !ok {
 			return nil, turns.Turn{}
 		}
-		// The inherited position belongs to the batch before recovery. The new batch
-		// starts at or after that saved position, so equality is legitimate only for
-		// this case; an ordinary checkpoint still has to be strictly inside its batch.
-		if point.HistoryEnd < root.StartIndex {
-			return nil, turns.Turn{}
-		}
-	} else if point.HistoryEnd <= root.StartIndex {
+	}
+	// A crash can leave the recorded end unset until recovery.
+	if point.HistoryEnd <= source.StartIndex || (source.EndIndex > 0 && point.HistoryEnd > source.EndIndex) {
 		return nil, turns.Turn{}
 	}
 	return &point, root

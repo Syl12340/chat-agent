@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"testing"
 
+	"chat-agent/internal/probe"
 	"chat-agent/internal/turns"
 )
 
@@ -41,5 +42,39 @@ func TestTurnRecoveryAfterInterruptedFirstRecoveryAtRealStartIndex(t *testing.T)
 	}
 	if want := recoveryAttemptID(root, 1); turn.ID != want {
 		t.Fatalf("second recovery id = %q, want %q", turn.ID, want)
+	}
+}
+
+func TestTurnRecoveryAfterRepeatedHistoryGrowth(t *testing.T) {
+	s, id, root, _ := newRecoveryFixture(t)
+	session, err := s.session(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := probe.DefaultConfig()
+	cfg.Demo = true
+	prev := root
+	for i := range 2 {
+		next := recoveryAttemptID(root, i)
+		if _, _, err := s.turns.ResumeCheckpoint(id, next, prev, "继续", "", ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.turns.Begin(id, len(session.Messages()), nil); err != nil {
+			t.Fatal(err)
+		}
+		agent, err := probe.New(cfg, session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := probe.Run(t.Context(), agent, cfg.Timeout, "继续", nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.turns.InterruptRunning(id, "中断", len(session.Messages())); err != nil {
+			t.Fatal(err)
+		}
+		prev = next
+	}
+	if w := postRecover(t, s, id, root); w.Code != http.StatusAccepted {
+		t.Fatalf("third recovery: %d %s", w.Code, w.Body)
 	}
 }

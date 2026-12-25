@@ -113,6 +113,11 @@ func TestAstrBotAckDeliveryAtomicWithClaimTimeout(t *testing.T) {
 	if !ok || record.State != "unknown" || record.Confirmed != 2 || record.Planned != 3 {
 		t.Fatalf("progress and state were not recorded together: %+v", record)
 	}
+	for _, verdict := range []string{"sent", "failed"} {
+		if code := postAstrBotAck(t, server, secret, id, map[string]any{"delivery_id": id, "state": verdict}); code != http.StatusConflict {
+			t.Fatalf("legacy %q contradicted a partial receipt: HTTP %d", verdict, code)
+		}
+	}
 	if _, claimed, err := app.astrbot.store.ClaimPending(); err != nil || claimed {
 		t.Fatal("an uncertain delivery was requeued")
 	}

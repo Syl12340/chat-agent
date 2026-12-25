@@ -55,8 +55,11 @@ type DeliveryIntent struct {
 	RequestID        string
 	TargetID         string
 	ReplyTo          string
-	Text             string
-	Proactive        bool
+	// Correlate a bridge reply with the latest inbound message in its batch.
+	// This metadata must not change the delivery ID across upgrades.
+	ReplySource *InboxRecord
+	Text        string
+	Proactive   bool
 }
 
 type StoreStats struct {
@@ -559,6 +562,16 @@ func (s *Store) SettleDelivery(intent DeliveryIntent, requestIDs []string) (Outb
 		}
 		now := time.Now().UTC()
 		record = OutboxRecord{Version: storeVersion, DeliveryID: deliveryID, SessionID: sessionID, RequestID: requestID, Platform: platform, AccountID: intent.AccountID, Conversation: kind, TargetID: targetID, ReplyTo: intent.ReplyTo, Proactive: intent.Proactive, ContentSHA256: contentDigest, Text: text, State: "pending", CreatedAt: now, UpdatedAt: now}
+		if source := intent.ReplySource; source != nil && !intent.Proactive {
+			if source.SessionID != sessionID || source.TargetID != targetID || source.Platform != platform ||
+				source.AccountID != intent.AccountID || source.Conversation != kind || !slices.Contains(requestIDs, source.RequestID) {
+				return OutboxRecord{}, false, ErrConflict
+			}
+			record.ReplyTo = source.ExternalID
+			if s.interruptedLocked(record, source.ReceivedAt) {
+				record.State, record.Text = "failed", ""
+			}
+		}
 		if kind == "private" {
 			if intent.Proactive {
 				for _, m := range s.state.Mappings {

@@ -1,9 +1,13 @@
 package probe
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
+	"sync/atomic"
 	"time"
 )
 
@@ -38,6 +42,23 @@ type receiptHeader struct {
 	Interactive bool   `json:"interactive"`
 	Error       string `json:"error"`
 	ExitCode    *int   `json:"exit_code"`
+}
+
+// At admission, give newly available output to the model before parking.
+// Once parked, normal log growth must not wake it on every line.
+func sameReceiptForWait(previous, current string) bool {
+	if previous == current {
+		return true
+	}
+	var a, b map[string]json.RawMessage
+	if json.Unmarshal([]byte(previous), &a) != nil || json.Unmarshal([]byte(current), &b) != nil || a == nil || b == nil {
+		return false
+	}
+	for _, key := range []string{"updated_at", "heartbeat_at", "elapsed_ms", "stdout_bytes", "stderr_bytes"} {
+		delete(a, key)
+		delete(b, key)
+	}
+	return maps.EqualFunc(a, b, func(x, y json.RawMessage) bool { return bytes.Equal(x, y) })
 }
 
 // receiptChangedSignificantly tells a real state change from a heartbeat. A running
@@ -110,6 +131,42 @@ func (m receiptMonitor) observe(value string, wake func() bool, read func(contex
 	defer cancelWait()
 	failures := 0
 	unreachable := false
+	// Only a read-only refresh may be detached. Keep one outstanding reader even
+	// when the status backend ignores cancellation, and never publish late data.
+	var reading atomic.Bool
+	refresh := func(ctx context.Context) (string, error) {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if !reading.CompareAndSwap(false, true) {
+			return "", context.DeadlineExceeded
+		}
+		type result struct {
+			value string
+			err   error
+		}
+		done := make(chan result, 1)
+		go func() {
+			var r result
+			defer func() {
+				if p := recover(); p != nil {
+					logToolPanic(m.point.WaitingTool, m.point.PendingOperationID, m.point.Step, "status refresh", p)
+					r.err = errors.New("status reader stopped unexpectedly")
+				}
+				reading.Store(false)
+				done <- r
+			}()
+			if r.err = ctx.Err(); r.err == nil {
+				r.value, r.err = read(ctx)
+			}
+		}()
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case r := <-done:
+			return r.value, r.err
+		}
+	}
 	err := m.park(wait, m.point, func(ctx context.Context) error {
 		ticker := time.NewTicker(receiptMonitorTick)
 		defer ticker.Stop()
@@ -135,19 +192,23 @@ func (m receiptMonitor) observe(value string, wake func() bool, read func(contex
 				// A wake signal is not a receipt: read once with a short deadline so
 				// the caller is not handed the state from before the wake.
 				freshCtx, cancelFresh := context.WithTimeout(ctx, 2*time.Second)
-				if fresh, freshErr := read(freshCtx); freshErr == nil {
+				fresh, freshErr := refresh(freshCtx)
+				if _, valid := validReceiptHeader(fresh, m.point.PendingOperationID); freshErr == nil && valid {
 					value = fresh
 				}
 				cancelFresh()
-				return nil
+				return ctx.Err()
 			}
 			limit := m.limit
 			if limit <= 0 || limit > 12*time.Second {
 				limit = 12 * time.Second
 			}
 			child, cancelRead := context.WithTimeout(ctx, limit)
-			current, readErr := read(child)
+			current, readErr := refresh(child)
 			cancelRead()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			if readErr == nil {
 				if _, valid := validReceiptHeader(current, m.point.PendingOperationID); valid {
 					// Only a valid receipt resets the failure count. Garbage must not.

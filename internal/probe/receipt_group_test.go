@@ -44,7 +44,7 @@ func TestReceiptGroupWaitAnyUnblocksOnStuckReadWhenCanceled(t *testing.T) {
 		cancel()
 	}()
 	start := time.Now()
-	changed, err := g.waitAny(ctx, func() bool { return false }, make([]int, len(g)))
+	changed, err := g.waitAny(ctx, func() bool { return false }, &receiptSweep{})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
@@ -85,7 +85,7 @@ func TestReceiptGroupRefreshTransientErrorRequiresThreshold(t *testing.T) {
 		attempts++
 		return "", errors.New("temporary read failure")
 	}, runningReceipt)}
-	failures := make([]int, len(g))
+	failures := &receiptSweep{}
 	for round := 1; round <= receiptRefreshFailures; round++ {
 		changed, err := g.waitAny(context.Background(), func() bool { return false }, failures)
 		if err != nil {

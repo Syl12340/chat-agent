@@ -131,6 +131,7 @@ type localQueue struct {
 	canceled   map[string]bool
 	streams    map[string]chan struct{}
 	statePath  string
+	loadErr    error
 }
 
 func newLocalQueue(paths ...string) *localQueue {
@@ -146,21 +147,13 @@ func newLocalQueue(paths ...string) *localQueue {
 	}
 	if len(paths) > 0 && paths[0] != "" {
 		q.statePath = paths[0]
-		_ = os.MkdirAll(filepath.Dir(q.statePath), 0700)
-		var saved []localOperationView
-		var tasks []localagent.Task
-		var receipts []localagent.Receipt
-		if raw, err := os.ReadFile(q.statePath); err == nil {
-			var state localQueueState
-			if json.Unmarshal(raw, &state) == nil && (state.Version == 2 || state.Version == 3) {
-				saved, receipts = state.Operations, state.Receipts
-				if state.Version == 3 {
-					tasks = state.Tasks
-				}
-			} else {
-				_ = json.Unmarshal(raw, &saved)
-			}
+		state, err := loadLocalQueue(q.statePath)
+		if err != nil {
+			log.Printf("local agent operation index unavailable; refusing new work: %v", err)
+			q.loadErr = errors.New("电脑作业索引读取失败，已保留原文件并暂停派发，请检查后重启")
+			return q
 		}
+		saved, receipts, tasks := state.Operations, state.Receipts, state.Tasks
 		if len(saved) > 0 || len(receipts) > 0 {
 			now := time.Now().UTC()
 			for _, view := range saved {
@@ -189,35 +182,51 @@ func newLocalQueue(paths ...string) *localQueue {
 				receipts = receipts[len(receipts)-localReceiptKeep:]
 			}
 			for _, receipt := range receipts {
-				if receipt.OperationID == "" {
+				view, ok := q.operations[receipt.OperationID]
+				if !ok || receipt.OperationID == "" || view.RequestSHA != "" && receipt.RequestSHA256 != view.RequestSHA {
 					continue
 				}
 				q.receipts[receipt.OperationID] = receipt
 				q.order = append(q.order, receipt.OperationID)
-				if view, ok := q.operations[receipt.OperationID]; ok {
-					view.Files = localOperationFiles(receipt)
-					view.Artifacts = len(view.Files)
-					q.operations[receipt.OperationID] = view
-				}
+				view.Files = localOperationFiles(receipt)
+				view.Artifacts = len(view.Files)
+				q.operations[receipt.OperationID] = view
 			}
-			q.saveLocked()
+			if err := q.saveLocked(); err != nil {
+				q.loadErr = errors.New("电脑作业索引无法保存，请检查存储后重启")
+			}
 		}
 	}
 	return q
 }
 
 func (q *localQueue) saveLocked() error {
+	if q.loadErr != nil {
+		return q.loadErr
+	}
 	if q.statePath == "" {
 		return nil
 	}
 	items := make([]localOperationView, 0, len(q.operations))
+	var history []localOperationView
 	for _, item := range q.operations {
-		items = append(items, item)
+		// A late receipt needs both the task identity and the original claim.
+		// Apply the history quota only to settled, unreferenced operations.
+		_, recent := q.receipts[item.OperationID]
+		if recent || item.Status == "queued" || item.Status == "running" || item.Status == "cancel_requested" ||
+			(item.Status == "interrupted" && item.ClaimedAt != nil) {
+			items = append(items, item)
+		} else {
+			history = append(history, item)
+		}
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].CreatedAt.After(items[j].CreatedAt) })
-	if len(items) > localOperationKeep {
-		items = items[:localOperationKeep]
-	}
+	sort.Slice(history, func(i, j int) bool {
+		if history[i].CreatedAt.Equal(history[j].CreatedAt) {
+			return history[i].OperationID < history[j].OperationID
+		}
+		return history[i].CreatedAt.After(history[j].CreatedAt)
+	})
+	items = append(items, history[:min(len(history), localOperationKeep)]...)
 	tasks := make([]localagent.Task, 0, len(items))
 	for _, item := range items {
 		if task, ok := q.tasks[item.OperationID]; ok {
@@ -225,19 +234,28 @@ func (q *localQueue) saveLocked() error {
 		}
 	}
 	receipts := make([]localagent.Receipt, 0, len(q.order))
-	for _, id := range q.order {
+	for _, id := range q.order[max(0, len(q.order)-localReceiptKeep):] {
 		if receipt, ok := q.receipts[id]; ok {
 			receipts = append(receipts, receipt)
 		}
 	}
 	raw, err := json.Marshal(localQueueState{Version: 3, Operations: items, Tasks: tasks, Receipts: receipts})
 	if err == nil {
-		err = storage.Replace(q.statePath, raw)
+		err = writeLocalQueue(q.statePath, raw)
 	}
 	if err != nil {
 		log.Printf("local agent operation state could not be saved")
 	}
 	return err
+}
+
+// Evict old receipt bodies only after the new index is committed. A failed
+// write must not lose the oldest receipt when restoreOperation rolls back.
+func (q *localQueue) trimReceiptsLocked() {
+	for len(q.order) > localReceiptKeep {
+		delete(q.receipts, q.order[0])
+		q.order = q.order[1:]
+	}
 }
 
 const (
@@ -417,6 +435,9 @@ func (q *localQueue) enqueue(task localagent.Task, device string, ttl time.Durat
 	item := &localPending{task: task, device: device, waiting: make(chan localagent.Receipt, 1), output: make(chan localagent.StreamFrame, 64), expiresAt: time.Now().Add(ttl)}
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if q.loadErr != nil {
+		return nil, q.loadErr
+	}
 	queued := q.pending[device]
 	previousView, hadView := q.operations[task.OperationID]
 	previousTask, hadTask := q.tasks[task.OperationID]
@@ -616,10 +637,6 @@ func (q *localQueue) complete(device string, receipt localagent.Receipt) (*local
 				snap := q.snapshotOperation(receipt.OperationID)
 				q.receipts[receipt.OperationID] = receipt
 				q.order = append(q.order, receipt.OperationID)
-				for len(q.order) > localReceiptKeep {
-					delete(q.receipts, q.order[0])
-					q.order = q.order[1:]
-				}
 				view.Files = localOperationFiles(receipt)
 				view.Status, view.Output, view.Error, view.Artifacts = receipt.Status, boundedLocalOutput(receipt.Output), receipt.Error, len(view.Files)
 				completed := receipt.CompletedAt
@@ -637,6 +654,7 @@ func (q *localQueue) complete(device string, receipt localagent.Receipt) (*local
 					q.mu.Unlock()
 					return nil, false, false, err
 				}
+				q.trimReceiptsLocked()
 				q.mu.Unlock()
 				return nil, false, true, nil
 			}
@@ -682,10 +700,6 @@ func (q *localQueue) complete(device string, receipt localagent.Receipt) (*local
 		q.operations[receipt.OperationID] = view
 	}
 	q.order = append(q.order, receipt.OperationID)
-	for len(q.order) > localReceiptKeep {
-		delete(q.receipts, q.order[0])
-		q.order = q.order[1:]
-	}
 	saveErr := q.saveLocked()
 	if saveErr != nil {
 		// Nothing is confirmed until the receipt is on disk. Keep the task inflight and
@@ -694,6 +708,7 @@ func (q *localQueue) complete(device string, receipt localagent.Receipt) (*local
 		q.mu.Unlock()
 		return nil, false, false, saveErr
 	}
+	q.trimReceiptsLocked()
 	q.wakeStreamLocked(device)
 	q.mu.Unlock()
 	if ok && item.waiting != nil {

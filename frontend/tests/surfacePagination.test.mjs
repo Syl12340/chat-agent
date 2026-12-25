@@ -28,4 +28,31 @@ test('a plain first-page refresh keeps cards loaded from an earlier page', async
   await s.refreshSurfaces('s0')
   assert.equal(s.getSnapshot().surfaces.length, 33)
   assert.ok(s.getSnapshot().surfaces.some(item => item.id === 'c32'))
+  assert.equal(s.getSnapshot().moreSurfaces, false)
+  // An authoritative refresh sees a deletion made by another device.
+  s.client.json = async () => ({ items: all.slice(0, 32) })
+  await s.refreshSurfaces('s0')
+  assert.equal(s.getSnapshot().surfaces.length, 32)
+})
+
+test('a confirmed delete wins against a late page even when refresh fails', async () => {
+  const s = new ChatStore()
+  s.token = 'fixture'
+  s.currentSessionId = 's0'
+  s.client.json = async url => String(url).includes('before=')
+    ? { items: all.slice(32) } : { items: all.slice(0, 32), next: 'c31' }
+  await s.refreshSurfaces('s0')
+  await s.refreshSurfaces('s0', true)
+  let release
+  s.client.json = () => new Promise(resolve => { release = resolve })
+  const late = s.refreshSurfaces('s0')
+  s.client.json = async (_url, options) => {
+    if (options?.method === 'DELETE') return { ok: true }
+    throw Error('offline')
+  }
+  await s.deleteSurface('c32', 1)
+  release({ items: all })
+  await late
+  assert.equal(s.getSnapshot().surfaces.length, 32)
+  assert.ok(!s.getSnapshot().surfaces.some(item => item.id === 'c32'))
 })

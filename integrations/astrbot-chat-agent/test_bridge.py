@@ -93,6 +93,9 @@ def make_main(send=None):
     main._delivery_queues = {}
     main._delivery_workers = set()
     main._delivery_epoch = {}
+    main._inbound_sequence = 0
+    main._latest_message = {}
+    main._claimed_deliveries = 0
     main._delivery_slots = None
     main.acks = []
     main.sent = []
@@ -143,6 +146,29 @@ class DeliveryConcurrencyTests(unittest.IsolatedAsyncioTestCase):
 
 
 class DeliveryInterruptionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_delayed_claim_and_waiters_are_scoped_to_their_source(self):
+        main = make_main()
+        main._delivery_slots = asyncio.Semaphore(0)
+        before = main._inbound_sequence
+        main._latest_message["conv"] = "new"
+        main._mark_interrupted("conv")
+        for label, extra in [
+            ("old", {"source_message_id": "old"}),
+            ("legacy", {}),
+            ("current", {"source_message_id": "new"}),
+            ("reminder", {"proactive": True}),
+        ]:
+            main._dispatch_delivery({"delivery_id": label, "target": "conv", "messages": [label], **extra}, before)
+        main._dispatch_delivery({"delivery_id": "other", "target": "other", "messages": ["other"]}, before)
+        await asyncio.sleep(0)
+        self.assertGreater(main._claimed_deliveries, sum(q.qsize() for q in main._delivery_queues.values()))
+        main._delivery_slots.release()
+        await asyncio.wait_for(asyncio.gather(*(q.join() for q in main._delivery_queues.values())), 2)
+        self.assertEqual([text for target, text in main.sent if target == "conv"], ["current", "reminder"])
+        self.assertIn(("other", "other"), main.sent)
+        self.assertEqual(main._claimed_deliveries, 0)
+        await main.terminate()
+
     async def test_first_bubble_interruption_sends_nothing(self):
         class Armed(dict):
             def __setitem__(self, key, value):
