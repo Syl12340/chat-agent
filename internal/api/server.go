@@ -612,6 +612,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/sessions/{id}/surfaces/{surface}", s.getSurface)
 	mux.HandleFunc("POST /api/sessions/{id}/surfaces/{surface}/review", s.gradeStudyReview)
 	mux.HandleFunc("POST /api/sessions/{id}/surfaces/{surface}/action", s.surfaceAction)
+	mux.HandleFunc("POST /api/sessions/{id}/documents/rewrite", s.rewriteDocument)
 	mux.HandleFunc("PUT /api/sessions/{id}/surfaces/{surface}", s.replaceSurface)
 	mux.HandleFunc("DELETE /api/sessions/{id}/surfaces/{surface}", s.deleteSurface)
 	mux.HandleFunc("GET /api/sessions/{id}/annotations", s.listAnnotations)

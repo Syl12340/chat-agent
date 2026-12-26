@@ -174,3 +174,56 @@
 @media (max-height: 480px) {
   .editor { max-height: var(--ca-viewport-height, 100dvh); }
 }
+
+/* Live document: selection rewrite toolbar, per-hunk review and exports. */
+.rewriteBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--ca-border, rgba(128, 128, 128, 0.25));
+  border-radius: 10px;
+  background: var(--ca-surface-soft, rgba(128, 128, 128, 0.06));
+}
+.rewriteHint { font-size: 12px; opacity: 0.75; }
+.rewriteBar input {
+  flex: 1;
+  min-width: 160px;
+  padding: 6px 8px;
+  border: 1px solid var(--ca-border, rgba(128, 128, 128, 0.3));
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+}
+.diffPanel { display: flex; flex-direction: column; gap: 10px; margin: 10px 0; }
+.diffHead { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; font-size: 13px; }
+.diffHead span { opacity: 0.7; }
+.diffHunk {
+  border: 1px solid var(--ca-border, rgba(128, 128, 128, 0.25));
+  border-radius: 10px;
+  padding: 8px 10px;
+}
+.diffHunkHead {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+.diffHunkActions { display: inline-flex; gap: 6px; }
+.diffLine {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.diffDel { background: rgba(215, 60, 60, 0.12); text-decoration: line-through; text-decoration-color: rgba(215, 60, 60, 0.55); }
+.diffAdd { background: rgba(40, 160, 90, 0.14); }
+.diffFoot { display: flex; flex-wrap: wrap; gap: 8px; }
+.editorExport { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }

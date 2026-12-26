@@ -7,6 +7,31 @@ import type { WorkspaceFileLink } from './toolMeta.ts'
 import css from './Modals.module.css'
 import jobCSS from './WorkspaceJobs.module.css'
 
+// A text or code artifact goes straight from the job detail into the live
+// ResultEditor: fetch its scoped content, then mount an already-open editor.
+function EditFileButton({ file, onError }: {
+  file: { name: string; download_url: string; bytes: number }
+  onError: (message: string) => void
+}) {
+  const [text, setText] = useState<string | null>(null)
+  const [loading, setLoading] = useState(false)
+  const textLike = /\.(md|markdown|txt|json|csv|tsv|log|ya?ml|go|ts|tsx|js|jsx|html?|css|py|sh|sql)$/i.test(file.name) || file.bytes <= 200_000
+  if (!textLike) return null
+  if (text !== null) return <ResultEditor roleId={chatStore.getSnapshot().roleID} autoOpen
+    label="在编辑器中打开" title={file.name.replace(/\.[^.]+$/, '')} text={text} />
+  return <button type="button" className={css.btn} disabled={loading} onClick={() => {
+    if (loading) return
+    setLoading(true)
+    void chatStore.client.request(file.download_url).then(async response => {
+      const blob = await response.blob()
+      if (blob.size > 1024 * 1024) throw new Error('编辑仅支持 1 MiB 以内的文本')
+      setText(await blob.text())
+    }).catch(error => {
+      onError((error as Error).message || '读取产物失败')
+    }).finally(() => setLoading(false))
+  }}>{loading ? '读取产物…' : '在编辑器中打开'}</button>
+}
+
 interface Detail {
   status: string
   operation_id?: string
@@ -253,15 +278,18 @@ export function WorkspaceJobDetail({ session, kind, id, onChange }: {
         onClick={() => void cancel()}>{canceling ? '正在取消…' : '取消此作业'}</button>}
     </div>
     {(notice || detail.detail || detail.error) && <div role="status">{notice || detail.detail || detail.error}</div>}
-    {files.map((file, i) => <button key={file.sha256 + ':' + i} type="button" className={jobCSS.file}
-      onClick={() => {
-        if (chatStore.getSnapshot().currentSessionId === session) {
-          void chatStore.openArtifact({ name: file.name, download: file.download_url })
-        }
-      }}>
-      <span><b>{file.name}</b><small>{file.bytes.toLocaleString()} 字节</small></span>
-      <span>打开</span>
-    </button>)}
+    {files.map((file, i) => <div key={file.sha256 + ':' + i} className={css.row}>
+      <button type="button" className={jobCSS.file}
+        onClick={() => {
+          if (chatStore.getSnapshot().currentSessionId === session) {
+            void chatStore.openArtifact({ name: file.name, download: file.download_url })
+          }
+        }}>
+        <span><b>{file.name}</b><small>{file.bytes.toLocaleString()} 字节</small></span>
+        <span>打开</span>
+      </button>
+      <EditFileButton file={file} onError={setNotice} />
+    </div>)}
     {missing && <div role="status">部分文件暂时无法取回，请刷新原作业。</div>}
     {local && (detail.artifacts_pending || 0) > 0 && <div role="status">
       {detail.artifacts_pending} 个附件待补交：命令已经结束，恢复原文件后只补传附件，不会重跑命令。
@@ -283,7 +311,7 @@ export function WorkspaceJobDetail({ session, kind, id, onChange }: {
         onClick={() => void navigator.clipboard.writeText(output).then(() => setCopied(true), () => setNotice('请长按选中输出后复制'))}>{copied ? '已复制' : '复制本页'}</button>}
     </div>}
     {output && !inFlight(detail.status) && <ResultEditor roleId={chatStore.getSnapshot().roleID}
-      label="编辑本页副本" title={`作业-${id.slice(0, 8)}-第${pages.length}页`} text={output} />}
+      label="在编辑器中打开" title={`作业-${id.slice(0, 8)}-第${pages.length}页`} text={output} />}
     {tail && <details><summary>查看输出末尾</summary><pre>{tail}</pre></details>}
   </section>
 }
