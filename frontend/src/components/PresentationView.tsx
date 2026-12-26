@@ -110,6 +110,42 @@ function toneClass(tone?: string): string | undefined {
   return undefined
 }
 
+// A guided lesson: the learner walks through ordered steps one at a time.
+// Navigation is local UI state — the steps stay part of the same view, so no
+// protocol round-trip is needed to move between them.
+function GuidedStep({
+  node, keyPrefix, onEffect, grade, openDiff, openDiffArtifact, canOpenArtifact, onAction,
+}: {
+  node: PresentationNode
+  keyPrefix: string
+  onEffect: (effect: PresentationEffect) => void
+  grade?: Grade | undefined
+  openDiff?: DiffAction | undefined
+  openDiffArtifact?: DiffAction | undefined
+  canOpenArtifact?: ((ref: string) => boolean) | undefined
+  onAction?: SurfaceActionHandler | undefined
+}) {
+  const steps = node.children || []
+  const [index, setIndex] = useState(0)
+  if (!steps.length) return null
+  const current = Math.min(Math.max(index, 0), steps.length - 1)
+  return (
+    <div className={css.guidedStep} data-guided-step="">
+      <div className={css.guidedHead}>
+        {node.label && <strong>{node.label}</strong>}
+        <span className={css.guidedCount} aria-live="polite">第 {current + 1} / {steps.length} 步</span>
+      </div>
+      <div className={css.guidedBody}>
+        {renderNode(steps[current], `${keyPrefix}:${current}`, onEffect, grade, openDiff, openDiffArtifact, canOpenArtifact, onAction)}
+      </div>
+      <div className={css.guidedNav}>
+        <button type="button" className={css.actionBtn} disabled={current === 0} onClick={() => setIndex(current - 1)}>上一步</button>
+        <button type="button" className={css.actionBtn} disabled={current >= steps.length - 1} onClick={() => setIndex(current + 1)}>下一步</button>
+      </div>
+    </div>
+  )
+}
+
 function renderNode(
   node: PresentationNode | undefined,
   keyPrefix: string,
@@ -145,6 +181,9 @@ function renderNode(
     case 'steps':
       return <ol key={keyPrefix} className={css.steps}>{node.children?.map((child, index) =>
         <li key={child.id || index}>{renderNode(child, `${keyPrefix}:${index}`, onEffect, grade, openDiff, openDiffArtifact, canOpenArtifact, onAction)}</li>)}</ol>
+    case 'guided_step':
+      return <GuidedStep key={keyPrefix} node={node} keyPrefix={keyPrefix} onEffect={onEffect} grade={grade}
+        openDiff={openDiff} openDiffArtifact={openDiffArtifact} canOpenArtifact={canOpenArtifact} onAction={onAction} />
     case 'compare_cards':
       return <div key={keyPrefix} className={css.comparison}>{node.children?.map((child, index) => (
         <section key={child.id || index}>

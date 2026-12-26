@@ -59,6 +59,7 @@ var knownNodeTypes = map[string]bool{
 	"calc_interactive": true, "artifact_diff": true, "text": true, "callout": true,
 	"empty_state": true, "metric": true, "progress": true, "table": true,
 	"actions": true, "choice_cards": true, "follow_up_strip": true,
+	"guided_step": true,
 }
 
 func problemsNode(node *Node, path string, depth int, count *int, version int, out *[]string) {
@@ -114,6 +115,15 @@ func problemsNode(node *Node, path string, depth int, count *int, version int, o
 	case "stack", "row", "steps":
 		if len(node.Children) == 0 {
 			*out = append(*out, path+".children: 容器不能为空")
+		}
+	case "guided_step":
+		if len(node.Children) < 2 || len(node.Children) > 8 {
+			*out = append(*out, fmt.Sprintf("%s.children: guided_step 需要 2–8 个步骤，实际 %d", path, len(node.Children)))
+		}
+		for i, step := range node.Children {
+			if strings.TrimSpace(step.Text) == "" && strings.TrimSpace(step.Label) == "" {
+				*out = append(*out, fmt.Sprintf("%s.children[%d]: 每个步骤需要 text 或 label", path, i))
+			}
 		}
 	case "calc_interactive":
 		problemsCalculator(node, path, out)

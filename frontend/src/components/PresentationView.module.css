@@ -225,3 +225,9 @@
 .comparison { grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); }
 .diff pre { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 0; }
 .choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); }
+
+.guidedStep { border: 1px solid var(--border-subtle); border-radius: 12px; padding: 12px 14px; background: var(--surface-card); }
+.guidedHead { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.guidedCount { font-size: 12px; color: var(--ink-secondary); white-space: nowrap; }
+.guidedBody { min-height: 44px; }
+.guidedNav { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }

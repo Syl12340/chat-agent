@@ -221,7 +221,7 @@ func validateNode(node *Node, depth int, budget Budget, count *int, version int)
 	if node.Tone != "" && node.Tone != "muted" && node.Tone != "info" && node.Tone != "success" && node.Tone != "warning" && node.Tone != "danger" {
 		return errors.New("invalid presentation tone")
 	}
-	isContainer := node.Type == "stack" || node.Type == "row" || node.Type == "steps" || node.Type == "compare_cards"
+	isContainer := node.Type == "stack" || node.Type == "row" || node.Type == "steps" || node.Type == "compare_cards" || node.Type == "guided_step"
 	prefix := ""
 	switch node.Type {
 	case "chart", "diagram", "quiz":
@@ -241,6 +241,10 @@ func validateNode(node *Node, depth int, budget Budget, count *int, version int)
 		}
 		if len(node.Children) == 0 {
 			return errors.New("empty presentation container")
+		}
+	case "guided_step":
+		if version == Version || len(node.Children) < 2 || len(node.Children) > 8 {
+			return errors.New("invalid guided step")
 		}
 	case "chart", "diagram", "quiz", "form_compact":
 		component, err := interactive.ParseComponent(string(node.Component))

@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { chatStore } from '../../store/chatStore.ts'
 import css from '../Modals.module.css'
 import { ResultEditor, uploadDocument } from '../ResultEditor.tsx'
+import { InteractiveChart } from '../InteractiveCharts.tsx'
+import { forecastPreset, masteryPreset, type StudyChartDefinition } from './studyCharts.ts'
 import { useSectionRequest, type SectionProps } from './useSectionRequest.ts'
 
 interface CoursewareItem {
@@ -97,6 +99,10 @@ export function CoursewareView({ roleId, initialDocument, initialOffset = 0 }: S
     }
   }, [selected, roleId, original])
 
+  const studyCharts: StudyChartDefinition[] = reviews && reviews.total > 0
+    ? [masteryPreset(reviews), forecastPreset(reviews.items)].filter((chart): chart is StudyChartDefinition => chart !== null)
+    : []
+
   if (selected) {
     const hasNext = excerpt && excerpt.source_ref.end > offset && excerpt.source_ref.end < (selected.text_bytes || 0)
     return <section className={css.section}>
@@ -159,6 +165,15 @@ export function CoursewareView({ roleId, initialDocument, initialOffset = 0 }: S
                 ))}
               </div>
             </div>
+          ))}
+        </section>
+      )}
+      {studyCharts.length > 0 && (
+        <section className={css.section} aria-label="学情图表">
+          <h3>学情图表</h3>
+          {studyCharts.map(chart => (
+            <InteractiveChart key={chart.title} type={chart.type} title={chart.title}
+              props={chart.props} source={JSON.stringify(chart.props)} />
           ))}
         </section>
       )}
