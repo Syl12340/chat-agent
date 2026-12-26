@@ -3,7 +3,6 @@
 package retrieval
 
 import (
-	"math"
 	"sort"
 	"strings"
 	"time"
@@ -144,31 +143,17 @@ func Rank(query string, documents []Document, limit int) []Match {
 	if query != "" && len(terms) == 0 {
 		return []Match{}
 	}
-	texts := make([]string, len(documents))
-	words := make([]map[string]bool, len(documents))
-	frequency := make([]int, len(terms))
-	for i, document := range documents {
-		texts[i] = strings.ToLower(bounded(document.Text, 4096))
-		words[i] = latinWords(texts[i])
-		for j, t := range terms {
-			if (!t.latin && strings.Contains(texts[i], t.text)) || (t.latin && words[i][t.text]) {
-				frequency[j]++
-			}
-		}
-	}
-	matches := []Match{}
+	// BM25 replaces the old unnormalised TF-IDF sum: term saturation (k1) and
+	// document-length normalisation (b) stop long notes winning on repetition.
+	scores := BM25Scores(query, documents)
+	matches := make([]Match, 0, len(documents))
 	phrase := strings.ToLower(bounded(query, 128))
 	for i := range documents {
-		score := 0.0
-		for j, t := range terms {
-			if (!t.latin && strings.Contains(texts[i], t.text)) || (t.latin && words[i][t.text]) {
-				score += 1 + math.Log(1+float64(len(documents))/float64(1+frequency[j]))
-			}
+		score := scores[i]
+		if score > 0 && len([]rune(phrase)) > 1 && strings.Contains(strings.ToLower(bounded(documents[i].Text, 4096)), phrase) {
+			score += 0.5
 		}
 		if query == "" || score > 0 {
-			if score > 0 && len([]rune(phrase)) > 1 && strings.Contains(texts[i], phrase) {
-				score += 2
-			}
 			matches = append(matches, Match{Index: i, Score: score})
 		}
 	}
