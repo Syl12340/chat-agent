@@ -24,7 +24,7 @@ func referenceJSON(value any) []byte {
 	return bytes.TrimSpace(data.Bytes())
 }
 
-func (s *Server) relatedActivities(role, query, boundID string, limit int) ([]companion.Activity, error) {
+func (s *Server) relatedActivities(ctx context.Context, role, query, boundID string, limit int) ([]companion.Activity, error) {
 	out := []companion.Activity{}
 	if strings.TrimSpace(query) == "" {
 		return out, nil
@@ -42,7 +42,7 @@ func (s *Server) relatedActivities(role, query, boundID string, limit int) ([]co
 		eligible = append(eligible, item)
 		docs = append(docs, retrieval.Document{ID: item.ID, Text: item.Title + "\n" + item.Goal + "\n" + item.Progress, UpdatedAt: item.UpdatedAt})
 	}
-	for _, match := range retrieval.Rank(query, docs, limit) {
+	for _, match := range s.hybridRank(ctx, query, docs, limit) {
 		out = append(out, eligible[match.Index])
 	}
 	return out, nil
@@ -77,7 +77,7 @@ func (s *Server) recallReferenceWithBaseline(ctx context.Context, role, query, p
 		if activity != nil {
 			boundID = activity.ID
 		}
-		related, err = s.relatedActivities(role, query, boundID, 2)
+		related, err = s.relatedActivities(ctx, role, query, boundID, 2)
 		if err != nil {
 			return "", err
 		}
