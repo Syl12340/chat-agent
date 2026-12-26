@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,8 +46,11 @@ type RootlessOCI struct {
 }
 
 func NewRootlessOCI(config OCIConfig) (*RootlessOCI, error) {
+	// The CPU quota is a deployment decision, not a guess: an omitted CPUMilli
+	// used to silently become "2 CPUs" regardless of how many guests the host
+	// had budgeted for. Fail closed instead; callers must name the quota.
 	if config.CPUMilli == 0 {
-		config.CPUMilli = min(2, runtime.GOMAXPROCS(0)) * 1000
+		return nil, fmt.Errorf("%w: OCI CPU quota (CPUMilli) must be set explicitly", ErrUnavailable)
 	}
 	if !imageID.MatchString(config.ImageID) || !filepath.IsAbs(config.SocketRoot) || !filepath.IsAbs(config.GraphRoot) ||
 		config.MemoryMiB < 128 || config.MemoryMiB > 8192 ||

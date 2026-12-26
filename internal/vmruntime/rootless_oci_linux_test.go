@@ -38,3 +38,17 @@ func TestOCILimitsFailClosed(t *testing.T) {
 		}
 	}
 }
+
+func TestOCIConfigRequiresExplicitCPUQuota(t *testing.T) {
+	base := OCIConfig{
+		ImageID: "sha256:" + strings.Repeat("a", 64), SocketRoot: "/run/guest",
+		GraphRoot: "/srv/guest", MemoryMiB: 384, PIDs: 96, DiskMiB: 4096,
+	}
+	if _, err := NewRootlessOCI(base); err == nil {
+		t.Fatal("missing CPU quota was silently defaulted instead of failing closed")
+	}
+	base.CPUMilli = 100
+	if _, err := NewRootlessOCI(base); err != nil {
+		t.Fatalf("explicit CPU quota rejected: %v", err)
+	}
+}
