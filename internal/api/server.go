@@ -146,6 +146,7 @@ type Server struct {
 	rhythm           *companion.RhythmStore
 	activities       *companion.ActivityStore
 	courseware       *courseware.Store
+	reviews          *courseware.ReviewStore
 	devices          *deviceauth.Store
 	// hostGrants narrows or widens host tooling per conversation at runtime.
 	hostGrants      *hostGrants
@@ -406,7 +407,13 @@ func New(c Config) (*Server, error) {
 		webClient.Close()
 		return nil, errors.Join(err, images.Close(), push.close(), topicStore.Close(), deviceStore.Close(), activityStore.Close(), turnStore.Close(), runtimeStore.Close(), lifeStore.Close(), companionStore.Close(), taskStore.Close(), mem.Close())
 	}
-	s := &Server{decision: decision.New(c.Decision), imagegen: imageGen, embedder: embedder, localQueue: newLocalQueue(filepath.Join(path, "local-agent", "operations.json")), approvals: probe.NewApprovalStore(), devices: deviceStore, activities: activityStore, courseware: coursewareStore, life: lifeStore, rhythm: rhythmStore, turns: turnStore, runtime: runtimeStore, workCtx: workCtx, workCancel: workCancel, careSlots: make(chan struct{}, 1), hostGrants: hostGrants, config: c, tokenHash: sha256.Sum256([]byte(c.AccessToken)), sessions: map[string]*probe.Session{}, runs: map[string]*runState{}, roles: roleManager, memory: mem, companion: companionStore, tasks: taskStore, web: webClient, location: location, transportGeneration: hex.EncodeToString(transportBytes[:]), transportStartedAt: time.Now().UTC()}
+	reviewStore, err := courseware.OpenReviews(filepath.Join(path, "reviews"))
+	if err != nil {
+		workCancel()
+		webClient.Close()
+		return nil, errors.Join(err, coursewareStore.Close(), images.Close(), push.close(), topicStore.Close(), deviceStore.Close(), activityStore.Close(), turnStore.Close(), runtimeStore.Close(), lifeStore.Close(), companionStore.Close(), taskStore.Close(), mem.Close())
+	}
+	s := &Server{decision: decision.New(c.Decision), imagegen: imageGen, embedder: embedder, localQueue: newLocalQueue(filepath.Join(path, "local-agent", "operations.json")), approvals: probe.NewApprovalStore(), devices: deviceStore, activities: activityStore, courseware: coursewareStore, reviews: reviewStore, life: lifeStore, rhythm: rhythmStore, turns: turnStore, runtime: runtimeStore, workCtx: workCtx, workCancel: workCancel, careSlots: make(chan struct{}, 1), hostGrants: hostGrants, config: c, tokenHash: sha256.Sum256([]byte(c.AccessToken)), sessions: map[string]*probe.Session{}, runs: map[string]*runState{}, roles: roleManager, memory: mem, companion: companionStore, tasks: taskStore, web: webClient, location: location, transportGeneration: hex.EncodeToString(transportBytes[:]), transportStartedAt: time.Now().UTC()}
 	s.modelConfigs = modelConfigs
 	s.vmManager = c.VMManager
 	// Built-in plugins: each one is a Go value registered statically. A plugin
@@ -680,6 +687,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/courseware/{document}/export", s.exportCoursewareSource)
 	mux.HandleFunc("GET /api/courseware/{document}/file", s.coursewareFile)
 	mux.HandleFunc("DELETE /api/courseware/{document}", s.deleteCourseware)
+	mux.HandleFunc("GET /api/reviews", s.listReviews)
+	mux.HandleFunc("POST /api/reviews/{id}/grade", s.gradeReview)
 	mux.HandleFunc("GET /api/activities", s.listActivities)
 	mux.HandleFunc("POST /api/activities", s.createActivity)
 	mux.HandleFunc("PATCH /api/activities/{id}", s.updateActivity)
@@ -1251,7 +1260,7 @@ func (s *Server) Close(ctx context.Context) error {
 	}
 	err = errors.Join(err, s.memory.Close())
 	err = errors.Join(err, s.tasks.Close())
-	err = errors.Join(err, s.companion.Close(), s.life.Close(), s.rhythm.Close(), s.turns.Close(), s.runtime.Close(), s.activities.Close(), s.courseware.Close())
+	err = errors.Join(err, s.companion.Close(), s.life.Close(), s.rhythm.Close(), s.turns.Close(), s.runtime.Close(), s.activities.Close(), s.courseware.Close(), s.reviews.Close())
 	err = errors.Join(err, s.devices.Close())
 	err = errors.Join(err, s.topics.Close())
 	err = errors.Join(err, s.push.close())

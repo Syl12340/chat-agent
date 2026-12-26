@@ -16,6 +16,15 @@ interface Excerpt {
   source_ref: { start: number; end: number; start_page?: number }
 }
 
+interface ReviewSummary {
+  total: number
+  due: number
+  today_due: number
+  mastered: number
+  mastery: number
+  items: { id: string; title?: string; state: { due_at: string; stability: number; reps: number; lapses: number } }[]
+}
+
 export function CoursewareView({ roleId, initialDocument, initialOffset = 0 }: SectionProps & { initialDocument?: string | undefined; initialOffset?: number | undefined }) {
   const [courseware, setCourseware] = useState<CoursewareItem[]>([])
   const [selected, setSelected] = useState<CoursewareItem | null>(null)
@@ -24,6 +33,7 @@ export function CoursewareView({ roleId, initialDocument, initialOffset = 0 }: S
   const [pdfURL, setPDFURL] = useState('')
   const [original, setOriginal] = useState(false)
   const [readError, setReadError] = useState('')
+  const [reviews, setReviews] = useState<ReviewSummary | null>(null)
   const embeddedPDF = navigator.pdfViewerEnabled === true && !/ChatAgentAndroid\//.test(navigator.userAgent)
   const offset = offsets.at(-1) || 0
   const { msg, setMsg, reload } = useSectionRequest(async (read, signal) => {
@@ -31,7 +41,23 @@ export function CoursewareView({ roleId, initialDocument, initialOffset = 0 }: S
     if (signal.aborted) return
     setCourseware(Array.isArray(list) ? list : [])
     if (initialDocument) setSelected(list.find(document => document.id === initialDocument) || null)
+    const summary = await read<ReviewSummary>(`/api/reviews?role_id=${encodeURIComponent(roleId)}`).catch(() => null)
+    if (signal.aborted) return
+    if (summary) setReviews(summary)
   }, roleId)
+
+  const gradeReview = async (id: string, rating: number) => {
+    try {
+      await chatStore.client.json(`/api/reviews/${encodeURIComponent(id)}/grade?role_id=${encodeURIComponent(roleId)}`, {
+        method: 'POST',
+        body: JSON.stringify({ rating }),
+      })
+      setMsg('复习评级已记录。')
+      reload()
+    } catch (error) {
+      setMsg((error as Error).message || '复习评级失败')
+    }
+  }
 
   useEffect(() => {
     if (!selected || original) return
@@ -117,6 +143,25 @@ export function CoursewareView({ roleId, initialDocument, initialOffset = 0 }: S
 
   return (
     <>
+      {reviews && reviews.total > 0 && (
+        <section className={css.section} aria-label="复习进度">
+          <h3>今日复习</h3>
+          <p className={css.muted}>
+            今日待复习 <strong>{reviews.today_due}</strong> · 已到期 {reviews.due} · 已掌握 {reviews.mastered}/{reviews.total} · 掌握度 {Math.round(reviews.mastery * 100)}%
+          </p>
+          {reviews.items.filter(item => new Date(item.state.due_at).getTime() <= Date.now()).slice(0, 5).map(item => (
+            <div key={item.id} className={css.itemCard}>
+              <p style={{ margin: 0 }}>{item.title || '复习卡片'}</p>
+              <span className={css.muted}>到期 {new Date(item.state.due_at).toLocaleDateString('zh-CN')} · 稳定度 {item.state.stability.toFixed(1)} 天</span>
+              <div className={css.row}>
+                {([[1, '重来'], [2, '困难'], [3, '良好'], [4, '容易']] as const).map(([rating, label]) => (
+                  <button key={rating} type="button" className={css.btn} onClick={() => void gradeReview(item.id, rating)}>{label}</button>
+                ))}
+              </div>
+            </div>
+          ))}
+        </section>
+      )}
       <div className={css.section}>
         <label className={css.field}>
           <span>上传课件（PDF、Markdown、TXT、HTML、DOCX、PPTX）</span>

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"chat-agent/internal/courseware"
 	"chat-agent/internal/presentation"
 )
 
@@ -51,6 +52,20 @@ func (s *Server) gradeStudyReview(w http.ResponseWriter, r *http.Request) {
 		}
 		digest := sha256.Sum256([]byte(sessionID + "\x00" + item.ID + "\x00" + strconv.Itoa(item.Revision)))
 		reviewKey := fmt.Sprintf("quiz-%x", digest[:16])
+		// The FSRS card spans revisions: the same surface keeps its memory
+		// state when a question is regenerated.
+		now := time.Now().In(s.location)
+		cardDigest := sha256.Sum256([]byte(sessionID + "\x00" + item.ID))
+		cardID := fmt.Sprintf("card-%x", cardDigest[:8])
+		rating := courseware.RatingGood
+		if review.CorrectOption != input.Option {
+			rating = courseware.RatingAgain
+		}
+		card, cardErr := s.reviews.Grade(roleID, cardID, review.DocumentID, item.View.Title, sessionID, rating, now)
+		if cardErr != nil {
+			fail(w, 503, "复习进度暂时无法保存")
+			return
+		}
 		if review.CorrectOption == input.Option {
 			corrected := false
 			if items, listErr := s.tasks.List(roleID, "reminder"); listErr == nil {
@@ -61,10 +76,9 @@ func (s *Server) gradeStudyReview(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-			writeJSON(w, 200, map[string]any{"correct": true, "corrected": corrected, "option": input.Option, "revision": input.Revision})
+			writeJSON(w, 200, map[string]any{"correct": true, "corrected": corrected, "option": input.Option, "revision": input.Revision, "next_due": card.State.DueAt, "stability": card.State.Stability})
 			return
 		}
-		now := time.Now().In(s.location)
 		due := now.AddDate(0, 0, 1)
 		task, _, _, err := s.tasks.AddWithReceipt(roleID, "reminder", "复习错题 · "+item.View.Title, reviewKey,
 			fmt.Sprintf("%x", digest), "study_review", "study_review", sessionID, &due, now)
@@ -72,7 +86,7 @@ func (s *Server) gradeStudyReview(w http.ResponseWriter, r *http.Request) {
 			taskFailure(w, err)
 			return
 		}
-		writeJSON(w, 200, map[string]any{"correct": false, "review_due": task.DueAt, "option": input.Option, "revision": input.Revision})
+		writeJSON(w, 200, map[string]any{"correct": false, "review_due": task.DueAt, "option": input.Option, "revision": input.Revision, "next_due": card.State.DueAt, "stability": card.State.Stability})
 		return
 	}
 	surfaceFailure(w, errSurfaceMissing)
