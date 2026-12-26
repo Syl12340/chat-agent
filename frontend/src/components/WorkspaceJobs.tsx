@@ -3,6 +3,7 @@ import { appendJobPage, inFlight, jobBoardUrl, type BoardJob, type JobBoardPage,
 import { ResultEditor } from './ResultEditor.tsx'
 import { MenuIcon } from './MenuIcon.tsx'
 import { chatStore, useChatStore } from '../store/chatStore.ts'
+import { pinWorkbench, wideWorkbench } from '../store/workbench.ts'
 import type { WorkspaceFileLink } from './toolMeta.ts'
 import css from './Modals.module.css'
 import jobCSS from './WorkspaceJobs.module.css'
@@ -172,6 +173,8 @@ export function JobBoard() {
         <button type="button" aria-pressed={activeOnly} onClick={() => setActiveOnly(true)}>进行中</button>
       </div>
       <button type="button" aria-label="刷新作业" disabled={loading} onClick={() => setRefresh(i => i + 1)}><MenuIcon name="reset" size={18} /></button>
+      {wideWorkbench() && <button type="button" className={css.btn}
+        onClick={() => pinWorkbench({ kind: 'jobs', key: 'jobs', title: '跨会话作业' })}>固定到右侧</button>}
     </div>
     {error && <p className={css.error} role="alert">{error}</p>}
     {unavailable > 0 && <p role="status" className={css.muted}>{unavailable} 个执行端的作业列表不完整</p>}

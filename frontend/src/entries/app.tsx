@@ -15,6 +15,8 @@ import { JobBoard } from '../components/WorkspaceJobs.tsx'
 import { MenuIcon } from '../components/MenuIcon.tsx'
 import { AuthOverlay } from '../components/AuthOverlay.tsx'
 import { ComposerDock } from '../components/ComposerDock.tsx'
+import { WorkbenchPanel } from '../components/Workbench.tsx'
+import { pinWorkbench, wideWorkbench } from '../store/workbench.ts'
 import { LayoutShell } from '../components/LayoutShell.tsx'
 import { MessageTurn } from '../components/MessageTurn.tsx'
 import { extractImageJobId } from '../components/toolMeta.ts'
@@ -553,6 +555,7 @@ function ChatApp() {
       )}
 
       <LayoutShell
+        workbench={<WorkbenchPanel />}
         sessions={snap.sessions}
         currentSessionId={snap.currentSessionId}
         sessionFilter={snap.sessionFilter}
@@ -833,6 +836,9 @@ function ChatApp() {
                       const artifact = turn.artifacts?.find(item => item.ref === (ref || title) && item.download)
                       if (artifact) void chatStore.openArtifact(artifact)
                     }} />
+                  {surface.view.surface === 'panel' && wideWorkbench() && (
+                    <button type="button" onClick={() => pinWorkbench({ kind: 'surface', key: `surface:${surface.id}`, title: surface.view.title || '互动卡片', view: surface.view })}>固定到右侧</button>
+                  )}
                 </section>
               ))}
               </div>

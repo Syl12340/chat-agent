@@ -1,0 +1,110 @@
+.panel {
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  flex: none;
+  height: 100%;
+  min-width: 46px;
+  border-left: 1px solid var(--border-subtle);
+  background: var(--surface-popover);
+  z-index: var(--z-drawer, 30);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 8px 10px 8px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+}
+
+.iconBtn {
+  border: 0;
+  background: transparent;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 8px;
+  font-size: 16px;
+  line-height: 1.2;
+}
+
+.iconBtn:hover { background: var(--surface-hover); }
+
+.body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 14px;
+  overscroll-behavior: contain;
+}
+
+.resize {
+  position: absolute;
+  left: -3px;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+}
+
+.resize:hover, .resize:focus-visible { background: var(--accent-soft); outline: none; }
+
+.result {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+}
+
+.editor {
+  flex: 1;
+  min-height: 240px;
+  width: 100%;
+  box-sizing: border-box;
+  resize: none;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 10px;
+  background: var(--surface-canvas);
+  color: inherit;
+  font: inherit;
+  line-height: 1.6;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.actions button {
+  padding: 4px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface-card);
+  color: inherit;
+  cursor: pointer;
+  font-size: 12.5px;
+}
+
+.actions button:disabled { opacity: 0.5; cursor: default; }
+
+.note { margin: 0; font-size: 12.5px; color: var(--ink-secondary); }
+
+.surface { min-width: 0; }
+
+/* Mobile and narrow screens keep the existing drawer + icon menu untouched. */
+@media (max-width: 1199px) {
+  .panel { display: none; }
+}

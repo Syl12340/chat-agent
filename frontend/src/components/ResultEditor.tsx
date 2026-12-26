@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { chatStore } from '../store/chatStore.ts'
 import { useEditTransaction } from '../store/editing.ts'
+import { pinWorkbench, wideWorkbench } from '../store/workbench.ts'
 import { applyHunks, diffSelection, selectionContext, type ResultReview } from './resultDiff.ts'
 import { pushResultHistory, undoResultHistory } from './resultHistory.ts'
 import { ResultDiffView } from './ResultDiffView.tsx'
@@ -277,6 +278,12 @@ function Editor(props: Props & { close: () => void }) {
         <button className={css.btn} onClick={() => setDiscard(false)}>继续编辑</button>
         <button className={css.btn} onClick={props.close}>放弃修改</button>
       </div> : <div className={css.row}>
+        {wideWorkbench() && <button type="button" className={css.btn} disabled={busy || body === null}
+          onClick={() => {
+            if (body === null) return
+            pinWorkbench({ kind: 'result', key: `result:${documentId || name}`, title: name.trim() || '编辑副本', roleId, text: body })
+            props.close()
+          }}>固定到右侧</button>}
         <button className={css.btn} disabled={busy} onClick={close}>关闭</button>
         <button className={css.btn} disabled={busy || saved || !body?.trim() || !name.trim()} onClick={() => void save()}>
           {busy ? '保存中…' : '另存为课件'}

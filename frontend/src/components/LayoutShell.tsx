@@ -62,6 +62,8 @@ export interface LayoutShellProps {
   onExportChat?: () => void
   onCompactChat?: () => void
   composer: React.ReactNode
+  /** Optional pinned right-hand workbench (desktop wide screens only). */
+  workbench?: React.ReactNode
   children: React.ReactNode
 }
 
@@ -116,6 +118,7 @@ export function LayoutShell({
   onCloseArtifactDrawer,
   composer,
   modelSelector, contextPanel, onExportChat, onCompactChat,
+  workbench,
   children,
 }: LayoutShellProps) {
   const [contextOpen, setContextOpen] = useState(false)
@@ -366,6 +369,8 @@ export function LayoutShell({
           {composer}
         </div>
       </main>
+
+      {workbench}
 
       {showDrawer && (
         <>

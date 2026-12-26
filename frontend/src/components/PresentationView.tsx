@@ -9,6 +9,7 @@ import type {
 import css from './PresentationView.module.css'
 import { EmbeddedInteractive } from './MarkdownView.tsx'
 import { chatStore } from '../store/chatStore.ts'
+import { pinWorkbench, wideWorkbench } from '../store/workbench.ts'
 import { calculate, calculatorActionPayload, snapToStep } from './calculator.ts'
 import { createActionGate } from './surfaceAction.ts'
 
@@ -331,6 +332,10 @@ export function PersistentSurfaceCard({
           <span className={css.surfaceTitle}>{title}</span>
           <span className={css.surfaceMeta}>{` · v${item.revision}`}</span>
         </div>
+        {item.view.surface === 'panel' && wideWorkbench() && (
+          <button type="button" className={css.removeBtn}
+            onClick={() => pinWorkbench({ kind: 'surface', key: `surface:${item.id}`, title, view: item.view })}>固定到右侧</button>
+        )}
         <button
           type="button"
           className={css.removeBtn}
