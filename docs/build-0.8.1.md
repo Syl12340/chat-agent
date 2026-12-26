@@ -37,7 +37,20 @@
 
 ## 验证
 
-- 前端 typecheck / 65 测试 / build / check。
-- Go 指定包集（sqlstore、hypercall、api、presentation、courseware、mcpapps、probe、vmruntime、workspace、web）通过。
-- Windows `go build ./...` / `go vet ./...`；Linux amd64 `CGO_ENABLED=0` `go build ./...` / `go vet ./...`。
-- Linux 真机 `-race` 与 linux-only 单测情况见发布记录（Windows 本机无法运行）。
+- 前端 typecheck / **65** 测试 / build / check（SW `chat-shell-0.8.1.f8e9217dae06e981`）。
+- Go 指定包集（sqlstore、hypercall、api、presentation、courseware、mcpapps、probe、vmruntime、workspace）全过（api 80.5s）。
+- Windows `go build ./...` / `go vet ./...` 通过；Linux amd64 `CGO_ENABLED=0` `go build ./...` / `go vet ./...` 通过。
+- **Linux 真机 `-race`（服务器 Ubuntu 24.04，Go 1.26.2，gcc 13.3）**：
+  `go test -race -count=1 ./internal/sqlstore/... ./internal/hypercall/... ./internal/vmruntime/... ./plugins/builtin/workspace/... ./internal/api/...`
+  → 全部 ok（sqlstore 1.256s、hypercall 1.103s、vmruntime 1.071s、workspace 1.841s、api 58.657s），`EXIT=0`；
+  linux-only 单测（vmruntime `rootless_oci_linux_test.go`、workspace `*_linux_test.go`）随包在 Linux 上真正执行。
+
+## 备注
+
+- 仓库内没有 `hypercall.Broker` 的生产构造点（仅测试与外部 launcher 使用 `hypercall.New`）；`internal/api` 以
+  `Server.hypercallOptions(...)` + `sqlReceiptStore`（kind `hypercall_approval`）向 launcher 提供挂接口。
+- 0.8.1 发布：server `20261226-081-01`（SHA-256 `001865949ef5d86916073d86389e6041a73cb09184c08af4b56604befbc16acc`，
+  19,394,722 B），APK `android-20261226-06`（SHA-256 `63db46676999d4fa21636ba7ff79083da55062bf86a1e13c3eee251a191b71c5`，
+  907,831 B），备份 `/root/backup-20261226-081-01/`。
+- 部署后实测：chat-agent `MemoryMax=768MiB`、shell cgroup `memory.max=512MiB`、worker `MemoryMax=640MiB`；
+  两服务 active、`NRestarts=0`、`verify-live-readonly.py` exit 0、`rollback.sh --check` exit 0。
