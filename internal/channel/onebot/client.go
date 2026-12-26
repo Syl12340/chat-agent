@@ -186,6 +186,26 @@ func (c *ActionClient) SendImageFile(ctx context.Context, conversation, targetID
 	})
 }
 
+// SendVoiceFile delivers a short voice note that already exists on this machine.
+// Like SendImageFile it requires an absolute path and hands the provider a file
+// URL rather than streaming the audio bytes through this process.
+func (c *ActionClient) SendVoiceFile(ctx context.Context, conversation, targetID, path string) error {
+	if !filepath.IsAbs(path) {
+		return ErrInvalidEvent
+	}
+	endpoint, idField, target, err := messageTarget(conversation, targetID)
+	if err != nil {
+		return err
+	}
+	file := (&url.URL{Scheme: "file", Path: filepath.ToSlash(path)}).String()
+	return c.call(ctx, endpoint, map[string]any{
+		idField: target,
+		"message": []map[string]any{
+			{"type": "record", "data": map[string]string{"file": file}},
+		},
+	})
+}
+
 // SendPoke pokes someone. In a group the person and the group are both needed: the
 // group says where, the person says who. Poking whoever happened to speak last is
 // not something this method is allowed to guess.

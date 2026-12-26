@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	channelstore "chat-agent/internal/channel"
 	"chat-agent/internal/channel/onebot"
@@ -368,9 +369,54 @@ func (o *oneBotIntegration) sendBubble(record channelstore.OutboxRecord, bubble 
 			if err := o.client.SendImageFile(o.ctx, record.Conversation, record.TargetID, o.stickers.Path(sticker)); err != nil {
 				return err
 			}
+		case channelstore.SegAudio:
+			if !o.features(record).Voice {
+				continue
+			}
+			if err := o.sendVoice(record, action.Caption); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
+}
+
+// sendVoice turns a short [voice:…] caption into a real clip via the configured
+// TTS model and sends it as a record segment. Voice is only attempted when the
+// chat allows it and speech is configured; a failed synthesis is a failed
+// bubble, so the delivery settles "unknown" like any other partial send.
+func (o *oneBotIntegration) sendVoice(record channelstore.OutboxRecord, text string) error {
+	text = strings.TrimSpace(text)
+	if text == "" || utf8.RuneCountInString(text) > 120 {
+		return nil
+	}
+	if o.server == nil || !o.server.speechEnabled() {
+		return nil
+	}
+	sender, ok := o.client.(interface {
+		SendVoiceFile(ctx context.Context, conversation, targetID, path string) error
+	})
+	if !ok {
+		return nil
+	}
+	audio, err := o.server.synthesizeSpeech(o.ctx, text)
+	if err != nil {
+		return err
+	}
+	file, err := os.CreateTemp("", "ca-voice-*.mp3")
+	if err != nil {
+		return err
+	}
+	name := file.Name()
+	defer os.Remove(name)
+	if _, err = file.Write(audio); err != nil {
+		file.Close()
+		return err
+	}
+	if err = file.Close(); err != nil {
+		return err
+	}
+	return sender.SendVoiceFile(o.ctx, record.Conversation, record.TargetID, name)
 }
 
 func (o *oneBotIntegration) sendWords(record channelstore.OutboxRecord, text string, first bool) error {

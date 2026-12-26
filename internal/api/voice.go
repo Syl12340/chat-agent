@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -97,4 +98,44 @@ func (s *Server) speech(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", `inline; filename="reply.mp3"`)
 	w.WriteHeader(200)
 	_, _ = w.Write(audio)
+}
+
+// synthesizeSpeech asks the configured gateway TTS model for one short clip.
+// It is the same request the /api/voice/speech handler makes, shared so a
+// channel voice note uses the deployment's existing speech credentials.
+func (s *Server) synthesizeSpeech(ctx context.Context, text string) ([]byte, error) {
+	text = strings.TrimSpace(text)
+	if text == "" || utf8.RuneCountInString(text) > 1200 {
+		return nil, errors.New("invalid speech input")
+	}
+	if !s.speechEnabled() {
+		return nil, errors.New("speech unavailable")
+	}
+	voice := s.config.Speech.Voice
+	if voice == "" {
+		voice = "female_sweet"
+	}
+	body, _ := json.Marshal(map[string]any{"model": s.config.Speech.Model, "voice": voice, "input": text, "response_format": "mp3", "speed": 1.0})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(s.config.Agent.BaseURL, "/")+"/audio/speech", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.config.Agent.APIKey)
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	response, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	mediaType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	if response.StatusCode != 200 || mediaType != "audio/mpeg" {
+		return nil, errors.New("speech service unavailable")
+	}
+	const maxAudio = 2 << 20
+	audio, err := io.ReadAll(io.LimitReader(response.Body, maxAudio+1))
+	if err != nil || len(audio) == 0 || len(audio) > maxAudio {
+		return nil, errors.New("speech clip incomplete or too large")
+	}
+	return audio, nil
 }
