@@ -303,9 +303,10 @@ func (s *Server) updateCare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		Revision int    `json:"revision"`
-		Status   string `json:"status"`
-		Feedback string `json:"feedback"`
+		Revision     int    `json:"revision"`
+		Status       string `json:"status"`
+		Feedback     string `json:"feedback"`
+		DeferMinutes int    `json:"defer_minutes"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	if !decodeInput(w, r, &input) {
@@ -317,6 +318,12 @@ func (s *Server) updateCare(w http.ResponseWriter, r *http.Request) {
 		item, err = s.life.SetCareFeedback(role, r.PathValue("id"), input.Revision, input.Feedback)
 	} else if input.Status != "" && input.Feedback == "" {
 		item, err = s.life.UpdateCare(role, r.PathValue("id"), input.Revision, input.Status)
+	} else if input.DeferMinutes > 0 && input.Status == "" && input.Feedback == "" {
+		if input.DeferMinutes > 7*24*60 {
+			err = companion.ErrInvalid
+		} else {
+			item, err = s.life.DeferCare(role, r.PathValue("id"), input.Revision, time.Now().Add(time.Duration(input.DeferMinutes)*time.Minute))
+		}
 	} else {
 		err = companion.ErrInvalid
 	}

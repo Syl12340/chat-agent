@@ -1215,6 +1215,37 @@ func (s *LifeStore) UpdateCare(role, id string, revision int, status string) (Ca
 	return CareItem{}, ErrLifeNotFound
 }
 
+// DeferCare pushes a due check-in to a later moment without treating it as a
+// rejection. The status stays "due" so it remains in the queue, and ClaimCare
+// already refuses a row whose DueAt is still in the future.
+func (s *LifeStore) DeferCare(role, id string, revision int, until time.Time) (CareItem, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.ready(role); err != nil {
+		return CareItem{}, err
+	}
+	next := cloneLife(s.state)
+	for i, c := range next.Care {
+		if c.RoleID != role || c.ID != id {
+			continue
+		}
+		if c.Revision != revision {
+			return CareItem{}, ErrConflict
+		}
+		if c.Status != "due" {
+			return CareItem{}, ErrInvalid
+		}
+		c.DueAt = until.UTC()
+		c.Revision++
+		next.Care[i] = c
+		if err := s.save(next); err != nil {
+			return CareItem{}, err
+		}
+		return c, nil
+	}
+	return CareItem{}, ErrLifeNotFound
+}
+
 // SetCareFeedback records an explicit reaction to a delivered check-in. The
 // revision guard prevents an old browser tab from overwriting newer feedback.
 func (s *LifeStore) SetCareFeedback(role, id string, revision int, feedback string) (CareItem, error) {

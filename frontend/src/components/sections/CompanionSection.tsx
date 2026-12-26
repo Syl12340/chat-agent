@@ -3,6 +3,7 @@ import clsx from 'clsx'
 import { chatStore } from '../../store/chatStore.ts'
 import css from '../Modals.module.css'
 import { useSectionRequest, type SectionProps } from './useSectionRequest.ts'
+import { CompanionRhythmPanel } from './CompanionRhythmPanel.tsx'
 
 interface CompanionPrefs {
   preferred_name: string
@@ -110,6 +111,7 @@ export function CompanionSection({ roleId }: SectionProps) {
         <button type="submit" className={clsx(css.btn, css.btnPrimary)} disabled={!companionSnap}>保存陪伴偏好</button>
       </form>
       {msg && <p className={css.status} role="status">{msg}</p>}
+      <CompanionRhythmPanel roleId={roleId} />
     </>
   )
 }

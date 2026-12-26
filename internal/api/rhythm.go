@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -32,6 +33,8 @@ type rhythmView struct {
 	Stickers   *bool      `json:"stickers"`
 	Voice      *bool      `json:"voice"`
 	UpdatedAt  *time.Time `json:"updated_at,omitempty"`
+	// Unanswered is the role-wide streak of check-ins nobody replied to.
+	Unanswered int `json:"unanswered_count"`
 }
 
 func viewRhythm(record companion.SessionRhythm) rhythmView {
@@ -44,7 +47,7 @@ func viewRhythm(record companion.SessionRhythm) rhythmView {
 }
 
 func (s *Server) getSessionRhythm(w http.ResponseWriter, r *http.Request) {
-	sessionID, _, ok := s.surfaceSession(w, r)
+	sessionID, roleID, ok := s.surfaceSession(w, r)
 	if !ok {
 		return
 	}
@@ -52,7 +55,21 @@ func (s *Server) getSessionRhythm(w http.ResponseWriter, r *http.Request) {
 	if !exists {
 		record = companion.NewSessionRhythm(sessionID)
 	}
-	writeJSON(w, http.StatusOK, viewRhythm(record))
+	view := viewRhythm(record)
+	if items, err := s.life.Care(roleID); err == nil {
+		sort.SliceStable(items, func(i, j int) bool {
+			a, b := items[i].CreatedAt, items[j].CreatedAt
+			if items[i].AttemptedAt != nil {
+				a = *items[i].AttemptedAt
+			}
+			if items[j].AttemptedAt != nil {
+				b = *items[j].AttemptedAt
+			}
+			return a.After(b)
+		})
+		view.Unanswered = s.careUnansweredStreak(roleID, items, time.Now())
+	}
+	writeJSON(w, http.StatusOK, view)
 }
 
 func (s *Server) putSessionRhythm(w http.ResponseWriter, r *http.Request) {
