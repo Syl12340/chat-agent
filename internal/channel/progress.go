@@ -104,6 +104,42 @@ func (s *Store) Outbox(deliveryID string) (OutboxRecord, bool) {
 	return record, ok
 }
 
+// LatestInterruptedOutbox returns the most recent partially delivered reply for
+// a session: a record that settled unknown (or interrupted) with a confirmed
+// prefix shorter than the planned bubbles and with its text still known. Fully
+// failed replies have their text cleared and are never reported here, so a
+// caller cannot mistake "nothing was sent" for "some was sent".
+func (s *Store) LatestInterruptedOutbox(sessionID string) (OutboxRecord, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return OutboxRecord{}, false
+	}
+	var best OutboxRecord
+	found := false
+	check := func(r OutboxRecord) {
+		if r.SessionID != sessionID || r.Planned < 1 || r.Confirmed < 1 || r.Confirmed >= r.Planned {
+			return
+		}
+		if r.State != "unknown" && r.State != "interrupted" {
+			return
+		}
+		if r.Text == "" {
+			return
+		}
+		if !found || r.UpdatedAt.After(best.UpdatedAt) || r.UpdatedAt.Equal(best.UpdatedAt) && r.DeliveryID > best.DeliveryID {
+			best, found = r, true
+		}
+	}
+	for _, r := range s.state.Outbox {
+		check(r)
+	}
+	for _, r := range s.receipts.Outbox {
+		check(r)
+	}
+	return best, found
+}
+
 // Check the accepted inbox while the new turn is still being assembled.
 func (s *Store) Interrupted(r OutboxRecord) bool {
 	s.mu.Lock()

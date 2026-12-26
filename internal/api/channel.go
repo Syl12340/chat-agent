@@ -420,12 +420,23 @@ func (o *oneBotIntegration) features(record channelstore.OutboxRecord) channelst
 	if kind == "" {
 		kind = "private"
 	}
-	return o.bionic.Get(channelstore.BionicScope{
+	features := o.bionic.Get(channelstore.BionicScope{
 		Platform:         "onebot-v11",
 		AccountID:        o.config.AccountID,
 		ConversationKind: kind,
 		ConversationID:   record.TargetID,
 	})
+	if o.server != nil && o.server.rhythm != nil {
+		if override, ok := o.server.rhythm.Get(record.SessionID); ok {
+			if override.Stickers != nil {
+				features.Stickers = *override.Stickers
+			}
+			if override.Voice != nil {
+				features.Voice = *override.Voice
+			}
+		}
+	}
+	return features
 }
 
 // wait pauses between bubbles, reporting false when the reply should stop.

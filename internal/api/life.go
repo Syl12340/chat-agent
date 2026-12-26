@@ -428,20 +428,24 @@ func (s *Server) runCare(r *http.Request, role, id string, automatic bool, now t
 			}
 		}
 	}
-	// A check-in that was never answered is not a reason to send another one.
-	// This is decided here rather than in the prompt so it cannot drift: on
-	// 2026-11-12 one quiet evening produced three "you should sleep" messages in
-	// forty minutes, none of them answered. Only the automatic path is held back;
-	// a person who asks for one now has already decided they want it.
-	if automatic && companion.CareKind(claimed) != "followup" && s.unansweredCheckIn(role, history, now) {
-		item, silenceErr := s.life.SilenceCare(role, id, claimed.Revision)
-		if silenceErr != nil {
-			return companion.CareItem{}, silenceErr
+	// Consecutive unanswered check-ins earn a longer wait: 1x, 2x, 4x, then a
+	// pause until the person speaks again. Decided here rather than in the
+	// prompt so it cannot drift. Only the automatic path is held back; a person
+	// who asks for one now has already decided they want it.
+	unanswered := s.careUnansweredStreak(role, history, now)
+	if automatic && companion.CareKind(claimed) != "followup" {
+		factor := careUnansweredBackoff(unanswered)
+		if factor == 0 || factor > 1 && s.careBackoffPending(role, history, factor, now) {
+			item, silenceErr := s.life.SilenceCare(role, id, claimed.Revision)
+			if silenceErr != nil {
+				return companion.CareItem{}, silenceErr
+			}
+			return item, nil
 		}
-		return item, nil
 	}
 	trigger := map[string]any{"origin": "care", "trigger_id": claimed.ID, "preferences": pref.Preferences, "event": episode, "approved_memories": facts, "recent_check_ins": recent, "scheduled_title": claimed.Title, "current_time": now.In(s.location).Format(time.RFC3339)}
 	trigger["motivation"] = careMotivation(history, claimed, now)
+	trigger["unanswered_count"] = unanswered
 	preferred := ""
 	if episode != nil {
 		preferred = episode.SourceSessionID
@@ -633,15 +637,7 @@ func (s *Server) unansweredCheckIn(role string, history []companion.CareItem, no
 	if !ok {
 		return false
 	}
-	id, session, err := s.proactiveSession(role, last.SessionID)
-	if err != nil || session == nil || id != last.SessionID {
-		return false
-	}
-	messages := session.Messages()
-	if *last.MessageIndex < 0 || *last.MessageIndex >= len(messages) {
-		return false
-	}
-	return !answeredAfter(messages, *last.MessageIndex)
+	return !s.careAnswered(role, last)
 }
 
 // answeredAfter reports whether the user said anything after that message.

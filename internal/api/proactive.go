@@ -62,9 +62,15 @@ func (s *Server) proactiveSession(role, preferred string) (string, *probe.Sessio
 	}
 	var fallbackID string
 	var fallback *probe.Session
+	now := time.Now()
 	for _, id := range ordered {
 		sess, openErr := s.session(id)
 		if openErr != nil || sess.RoleID() != role || s.publicChannelSession(id) {
+			continue
+		}
+		// A per-conversation override may switch proactive messages off or
+		// declare its own quiet window; such a conversation is never chosen.
+		if s.rhythmBlocksProactive(id, now) {
 			continue
 		}
 		if id == preferred || hasUserConversation(sess.Messages()) {

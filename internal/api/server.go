@@ -143,6 +143,7 @@ type Server struct {
 	memory           *memory.Store
 	companion        *companion.Store
 	life             *companion.LifeStore
+	rhythm           *companion.RhythmStore
 	activities       *companion.ActivityStore
 	courseware       *courseware.Store
 	devices          *deviceauth.Store
@@ -161,6 +162,8 @@ type Server struct {
 	schedulerDone   chan struct{}
 	surfaceRepairMu sync.Mutex
 	surfaceRepaired map[string]bool
+	channelNoteMu   sync.Mutex
+	channelNoteUsed map[string]bool
 	schedulerOK     atomic.Bool
 	speechSlots     chan struct{}
 	speechAttempt   time.Time
@@ -311,6 +314,15 @@ func New(c Config) (*Server, error) {
 		mem.Close()
 		return nil, err
 	}
+	rhythmStore, err := companion.OpenRhythm(filepath.Join(path, "companion"))
+	if err != nil {
+		lifeStore.Close()
+		companionStore.Close()
+		webClient.Close()
+		taskStore.Close()
+		mem.Close()
+		return nil, err
+	}
 	runtimeStore, err := runlog.OpenRegistry(filepath.Join(path, "runtime"))
 	if err != nil {
 		lifeStore.Close()
@@ -394,7 +406,7 @@ func New(c Config) (*Server, error) {
 		webClient.Close()
 		return nil, errors.Join(err, images.Close(), push.close(), topicStore.Close(), deviceStore.Close(), activityStore.Close(), turnStore.Close(), runtimeStore.Close(), lifeStore.Close(), companionStore.Close(), taskStore.Close(), mem.Close())
 	}
-	s := &Server{decision: decision.New(c.Decision), imagegen: imageGen, embedder: embedder, localQueue: newLocalQueue(filepath.Join(path, "local-agent", "operations.json")), approvals: probe.NewApprovalStore(), devices: deviceStore, activities: activityStore, courseware: coursewareStore, life: lifeStore, turns: turnStore, runtime: runtimeStore, workCtx: workCtx, workCancel: workCancel, careSlots: make(chan struct{}, 1), hostGrants: hostGrants, config: c, tokenHash: sha256.Sum256([]byte(c.AccessToken)), sessions: map[string]*probe.Session{}, runs: map[string]*runState{}, roles: roleManager, memory: mem, companion: companionStore, tasks: taskStore, web: webClient, location: location, transportGeneration: hex.EncodeToString(transportBytes[:]), transportStartedAt: time.Now().UTC()}
+	s := &Server{decision: decision.New(c.Decision), imagegen: imageGen, embedder: embedder, localQueue: newLocalQueue(filepath.Join(path, "local-agent", "operations.json")), approvals: probe.NewApprovalStore(), devices: deviceStore, activities: activityStore, courseware: coursewareStore, life: lifeStore, rhythm: rhythmStore, turns: turnStore, runtime: runtimeStore, workCtx: workCtx, workCancel: workCancel, careSlots: make(chan struct{}, 1), hostGrants: hostGrants, config: c, tokenHash: sha256.Sum256([]byte(c.AccessToken)), sessions: map[string]*probe.Session{}, runs: map[string]*runState{}, roles: roleManager, memory: mem, companion: companionStore, tasks: taskStore, web: webClient, location: location, transportGeneration: hex.EncodeToString(transportBytes[:]), transportStartedAt: time.Now().UTC()}
 	s.modelConfigs = modelConfigs
 	s.vmManager = c.VMManager
 	// Built-in plugins: each one is a Go value registered statically. A plugin
@@ -613,6 +625,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/sessions/{id}/surfaces/{surface}/review", s.gradeStudyReview)
 	mux.HandleFunc("POST /api/sessions/{id}/surfaces/{surface}/action", s.surfaceAction)
 	mux.HandleFunc("POST /api/sessions/{id}/documents/rewrite", s.rewriteDocument)
+	mux.HandleFunc("GET /api/sessions/{id}/rhythm", s.getSessionRhythm)
+	mux.HandleFunc("PUT /api/sessions/{id}/rhythm", s.putSessionRhythm)
+	mux.HandleFunc("DELETE /api/sessions/{id}/rhythm", s.deleteSessionRhythm)
 	mux.HandleFunc("PUT /api/sessions/{id}/surfaces/{surface}", s.replaceSurface)
 	mux.HandleFunc("DELETE /api/sessions/{id}/surfaces/{surface}", s.deleteSurface)
 	mux.HandleFunc("GET /api/sessions/{id}/annotations", s.listAnnotations)
@@ -1236,7 +1251,7 @@ func (s *Server) Close(ctx context.Context) error {
 	}
 	err = errors.Join(err, s.memory.Close())
 	err = errors.Join(err, s.tasks.Close())
-	err = errors.Join(err, s.companion.Close(), s.life.Close(), s.turns.Close(), s.runtime.Close(), s.activities.Close(), s.courseware.Close())
+	err = errors.Join(err, s.companion.Close(), s.life.Close(), s.rhythm.Close(), s.turns.Close(), s.runtime.Close(), s.activities.Close(), s.courseware.Close())
 	err = errors.Join(err, s.devices.Close())
 	err = errors.Join(err, s.topics.Close())
 	err = errors.Join(err, s.push.close())

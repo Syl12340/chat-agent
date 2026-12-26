@@ -24,13 +24,13 @@ func (s *Server) replyBubbles(record channelstore.OutboxRecord) []string {
 		}
 	}
 	if split {
-		return channelstore.RenderBubbles(record.Text)
+		return s.clampReplyBubbles(record.SessionID, channelstore.RenderBubbles(record.Text))
 	}
 	text := strings.TrimSpace(channelstore.VisibleText(record.Text))
 	if text == "" {
 		return nil
 	}
-	return []string{text}
+	return s.clampReplyBubbles(record.SessionID, []string{text})
 }
 
 func (s *Server) interruptedDelivery(store *channelstore.Store, r channelstore.OutboxRecord) bool {

@@ -407,6 +407,7 @@ func (s *Server) startTurnWorkerLocked(id string, sess *probe.Session) {
 						c.Guards = append(append([]probe.ToolGuard(nil), c.Guards...), func(context.Context, probe.ToolExecution) error { return s.checkTurnIdentity(batch[0]) })
 					}
 					s.applyChatSelection(c, choice)
+					s.injectChannelContinuation(c, id)
 					c.RequestID = root
 					c.Recorder = recorder
 					c.InteractiveApproval = batch[0].Origin.Kind == "" && !s.publicChannelSession(id)
