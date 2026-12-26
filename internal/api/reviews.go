@@ -2,10 +2,13 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"chat-agent/internal/courseware"
+	"chat-agent/internal/sqlstore"
 )
 
 // listReviews is the courseware dashboard feed: today's due count, mastery and
@@ -20,6 +23,11 @@ func (s *Server) listReviews(w http.ResponseWriter, r *http.Request) {
 
 // gradeReview lets the learner rate a card directly (again/hard/good/easy),
 // the same FSRS path a quiz answer takes.
+//
+// An optional Idempotency-Key makes a retried POST harmless. The first call
+// grades the card and records a receipt in the SQLite store; a replay with the
+// same key and body returns the current card (marked by Idempotent-Replayed)
+// without grading twice; reusing the key for a different body is a conflict.
 func (s *Server) gradeReview(w http.ResponseWriter, r *http.Request) {
 	role, ok := s.memoryRole(w, r)
 	if !ok {
@@ -35,6 +43,41 @@ func (s *Server) gradeReview(w http.ResponseWriter, r *http.Request) {
 	if id == "" || len(id) > 128 {
 		fail(w, http.StatusBadRequest, "复习卡片无效")
 		return
+	}
+	if input.Rating < 1 || input.Rating > 4 {
+		fail(w, http.StatusBadRequest, "复习评级需为 1–4")
+		return
+	}
+	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if key != "" {
+		if len(key) > 120 {
+			fail(w, http.StatusBadRequest, "幂等键过长")
+			return
+		}
+		payload := fmt.Sprintf("%s|%d", id, input.Rating)
+		receipt, created, err := s.sqlite.RecordReceipt(r.Context(), "review-grade:"+role+":"+key, "review-grade", payload)
+		if err != nil {
+			if errors.Is(err, sqlstore.ErrReceiptKindDrift) || errors.Is(err, sqlstore.ErrInvalidKey) {
+				fail(w, http.StatusBadRequest, "幂等键无效")
+				return
+			}
+			fail(w, http.StatusServiceUnavailable, "幂等记录暂时无法保存")
+			return
+		}
+		if !created {
+			if receipt.Payload != payload {
+				fail(w, http.StatusConflict, "同一幂等键对应了不同的评级请求")
+				return
+			}
+			card, exists := s.reviews.Card(role, id)
+			if !exists {
+				fail(w, http.StatusNotFound, "复习卡片不存在")
+				return
+			}
+			w.Header().Set("Idempotent-Replayed", "true")
+			writeJSON(w, http.StatusOK, card)
+			return
+		}
 	}
 	card, err := s.reviews.Grade(role, id, "", "", "", courseware.ReviewRating(input.Rating), time.Now())
 	if err != nil {

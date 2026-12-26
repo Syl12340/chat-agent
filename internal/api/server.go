@@ -37,6 +37,7 @@ import (
 	"chat-agent/internal/roles"
 	"chat-agent/internal/runlog"
 	"chat-agent/internal/semantic"
+	"chat-agent/internal/sqlstore"
 	"chat-agent/internal/tasks"
 	"chat-agent/internal/topics"
 	"chat-agent/internal/turns"
@@ -147,6 +148,7 @@ type Server struct {
 	activities       *companion.ActivityStore
 	courseware       *courseware.Store
 	reviews          *courseware.ReviewStore
+	sqlite           *sqlstore.DB
 	devices          *deviceauth.Store
 	// hostGrants narrows or widens host tooling per conversation at runtime.
 	hostGrants      *hostGrants
@@ -413,7 +415,13 @@ func New(c Config) (*Server, error) {
 		webClient.Close()
 		return nil, errors.Join(err, coursewareStore.Close(), images.Close(), push.close(), topicStore.Close(), deviceStore.Close(), activityStore.Close(), turnStore.Close(), runtimeStore.Close(), lifeStore.Close(), companionStore.Close(), taskStore.Close(), mem.Close())
 	}
-	s := &Server{decision: decision.New(c.Decision), imagegen: imageGen, embedder: embedder, localQueue: newLocalQueue(filepath.Join(path, "local-agent", "operations.json")), approvals: probe.NewApprovalStore(), devices: deviceStore, activities: activityStore, courseware: coursewareStore, reviews: reviewStore, life: lifeStore, rhythm: rhythmStore, turns: turnStore, runtime: runtimeStore, workCtx: workCtx, workCancel: workCancel, careSlots: make(chan struct{}, 1), hostGrants: hostGrants, config: c, tokenHash: sha256.Sum256([]byte(c.AccessToken)), sessions: map[string]*probe.Session{}, runs: map[string]*runState{}, roles: roleManager, memory: mem, companion: companionStore, tasks: taskStore, web: webClient, location: location, transportGeneration: hex.EncodeToString(transportBytes[:]), transportStartedAt: time.Now().UTC()}
+	sqliteStore, err := sqlstore.Open(filepath.Join(path, "store", "state.db"))
+	if err != nil {
+		workCancel()
+		webClient.Close()
+		return nil, errors.Join(err, reviewStore.Close(), coursewareStore.Close(), images.Close(), push.close(), topicStore.Close(), deviceStore.Close(), activityStore.Close(), turnStore.Close(), runtimeStore.Close(), lifeStore.Close(), companionStore.Close(), taskStore.Close(), mem.Close())
+	}
+	s := &Server{decision: decision.New(c.Decision), imagegen: imageGen, embedder: embedder, localQueue: newLocalQueue(filepath.Join(path, "local-agent", "operations.json")), approvals: probe.NewApprovalStore(), devices: deviceStore, activities: activityStore, courseware: coursewareStore, reviews: reviewStore, sqlite: sqliteStore, life: lifeStore, rhythm: rhythmStore, turns: turnStore, runtime: runtimeStore, workCtx: workCtx, workCancel: workCancel, careSlots: make(chan struct{}, 1), hostGrants: hostGrants, config: c, tokenHash: sha256.Sum256([]byte(c.AccessToken)), sessions: map[string]*probe.Session{}, runs: map[string]*runState{}, roles: roleManager, memory: mem, companion: companionStore, tasks: taskStore, web: webClient, location: location, transportGeneration: hex.EncodeToString(transportBytes[:]), transportStartedAt: time.Now().UTC()}
 	s.modelConfigs = modelConfigs
 	s.vmManager = c.VMManager
 	// Built-in plugins: each one is a Go value registered statically. A plugin
@@ -1260,7 +1268,7 @@ func (s *Server) Close(ctx context.Context) error {
 	}
 	err = errors.Join(err, s.memory.Close())
 	err = errors.Join(err, s.tasks.Close())
-	err = errors.Join(err, s.companion.Close(), s.life.Close(), s.rhythm.Close(), s.turns.Close(), s.runtime.Close(), s.activities.Close(), s.courseware.Close(), s.reviews.Close())
+	err = errors.Join(err, s.companion.Close(), s.life.Close(), s.rhythm.Close(), s.turns.Close(), s.runtime.Close(), s.activities.Close(), s.courseware.Close(), s.reviews.Close(), s.sqlite.Close())
 	err = errors.Join(err, s.devices.Close())
 	err = errors.Join(err, s.topics.Close())
 	err = errors.Join(err, s.push.close())

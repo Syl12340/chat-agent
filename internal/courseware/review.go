@@ -145,6 +145,14 @@ func (s *ReviewStore) Grade(role, id, documentID, title, sessionID string, ratin
 	return next, nil
 }
 
+// Card reads one review card by id.
+func (s *ReviewStore) Card(role, id string) (ReviewCard, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	card, ok := s.items[reviewKey(role, id)]
+	return card, ok
+}
+
 // Cards lists a role's review cards, most urgent first.
 func (s *ReviewStore) Cards(role string) []ReviewCard {
 	s.mu.Lock()
