@@ -153,6 +153,12 @@ func (w *shellWorker) call(ctx context.Context, path string, body any, output an
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		message, _ := io.ReadAll(io.LimitReader(response.Body, 2048))
+		if response.StatusCode == http.StatusServiceUnavailable && strings.Contains(string(message), "shell worker is busy") {
+			// The single-concurrency gate refused the call before it started:
+			// surface the reason (a safe-to-retry rejection) instead of the
+			// generic "response unavailable" transport error.
+			return &workerRejection{code: response.StatusCode, message: "shell worker is busy"}
+		}
 		if response.StatusCode >= 400 && response.StatusCode < 500 {
 			return &workerRejection{code: response.StatusCode, message: string(message)}
 		}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"net"
 	"strings"
@@ -51,6 +52,17 @@ type Options struct {
 	// VerifyApproval must consume an exact host-issued single-use approval.
 	// It is never called from the guest protocol.
 	VerifyApproval func(context.Context, Approval) error
+	// Receipts, when set, persists consumed approvals so a replayed action is
+	// refused even after a process restart. Nil keeps only the in-memory
+	// 15-minute receipt cache.
+	Receipts ReceiptStore
+}
+
+// ReceiptStore persists the "this approval was consumed" fact outside the
+// process. The host adapts it to its durable store (SQLite receipts).
+type ReceiptStore interface {
+	HasConsumed(ctx context.Context, actionID string) (bool, error)
+	MarkConsumed(ctx context.Context, actionID, payloadHash, note string) error
 }
 
 type entry struct {
@@ -154,6 +166,22 @@ func (b *Broker) handle(ctx context.Context, request Request) Response {
 				return b.audited(request, reply)
 			}
 			return cached
+		}
+		if b.options.Receipts != nil {
+			// The in-memory cache is empty (fresh process or evicted entry):
+			// ask the durable ledger whether this action was already approved
+			// and executed. A consumed action is a replay, never new work.
+			consumed, receiptErr := b.options.Receipts.HasConsumed(ctx, request.ID)
+			if receiptErr != nil {
+				b.mu.Unlock()
+				reply.Status, reply.Code = "error", "RECEIPT_UNAVAILABLE"
+				return b.audited(request, reply)
+			}
+			if consumed {
+				b.mu.Unlock()
+				reply.Status, reply.Code = "denied", "ACTION_ALREADY_CONSUMED"
+				return b.audited(request, reply)
+			}
 		}
 		if b.options.Actions[request.Action] == nil || b.options.VerifyApproval == nil ||
 			(len(request.Params) != 0 && string(request.Params) != "{}") || strings.TrimSpace(request.Reason) == "" {
@@ -260,6 +288,23 @@ func (b *Broker) Approve(ctx context.Context, approval Approval) (res Response, 
 	next.Status = "executing"
 	b.mu.Unlock()
 
+	if b.options.Receipts != nil {
+		// Re-check under the durable ledger: another process (or a previous
+		// life of this one) may already have consumed this approval.
+		consumed, receiptErr := b.options.Receipts.HasConsumed(ctx, approval.RequestID)
+		if receiptErr != nil || consumed {
+			b.mu.Lock()
+			if item.reply.Status == "verifying" {
+				item.reply.Status = "awaiting_approval"
+			}
+			b.mu.Unlock()
+			if receiptErr != nil {
+				return Response{}, receiptErr
+			}
+			return Response{}, errors.New("approval was already consumed")
+		}
+	}
+
 	defer func() {
 		if r := recover(); r != nil {
 			b.mu.Lock()
@@ -303,6 +348,13 @@ func (b *Broker) Approve(ctx context.Context, approval Approval) (res Response, 
 	b.mu.Lock()
 	item.reply = next
 	b.mu.Unlock()
+	if b.options.Receipts != nil {
+		// The approval is single-use: record that it was consumed as soon as
+		// it is verified and admitted, before the action starts running.
+		if markErr := b.options.Receipts.MarkConsumed(ctx, approval.RequestID, approval.Digest, request.Action); markErr != nil {
+			log.Printf("hypercall: could not persist consumed approval %s: %v", approval.RequestID, markErr)
+		}
+	}
 
 	actionCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()

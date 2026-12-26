@@ -33,7 +33,9 @@ RestrictNamespaces=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 CapabilityBoundingSet=
 LockPersonality=true
-MemoryMax=256M
+# Main process (GOMEMLIMIT 160MiB) plus the 512MiB in-process shell cgroup
+# (384MiB task + 128MiB reserve), with headroom.
+MemoryMax=768M
 TasksMax=128
 StandardOutput=journal
 StandardError=journal

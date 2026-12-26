@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { chatStore, useChatStore } from '../store/chatStore.ts'
 import { ConfirmActionItem } from './ConfirmActionItem.tsx'
 import { WorkspaceJobs } from './WorkspaceJobs.tsx'
+import { shellErrorText } from './shellErrors.ts'
 import css from './Modals.module.css'
 
 interface SandboxStatus {
@@ -69,7 +70,7 @@ export function ContextPanel() {
       }
       setResetMsg('已重置执行环境，保留工作区文件和作业记录。')
     } catch (error) {
-      if (sameSession()) setResetMsg((error as Error).message || '重置沙箱失败，请重试。')
+      if (sameSession()) setResetMsg(shellErrorText((error as Error).message) || '重置沙箱失败，请重试。')
     } finally {
       setResetting(false)
     }

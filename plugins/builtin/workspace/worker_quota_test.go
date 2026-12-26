@@ -1,6 +1,10 @@
 package workspace
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestWorkerMemoryBudget(t *testing.T) {
 	// The deployed independent worker: 640 MiB ceiling, 512 MiB task.
@@ -39,5 +43,30 @@ func TestWorkerConcurrencyDefaultsToOne(t *testing.T) {
 	t.Setenv("CHAT_SHELL_CONCURRENCY", "3")
 	if got := workerConcurrency(); got != 3 {
 		t.Fatalf("CHAT_SHELL_CONCURRENCY=3 produced %d", got)
+	}
+}
+
+func TestCheckTaskMemoryCeiling(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, value string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	// 512 MiB holds the default 384 MiB task plus the 128 MiB reserve.
+	if err := checkTaskMemoryCeiling(write("ok.max", "536870912\n"), "402653184"); err != nil {
+		t.Fatalf("512 MiB should fit a 384 MiB task: %v", err)
+	}
+	// The old 128 MiB start.sh budget no longer fits the default task.
+	if err := checkTaskMemoryCeiling(write("small.max", "134217728\n"), "402653184"); err == nil {
+		t.Fatal("128 MiB ceiling accepted a 384 MiB task")
+	}
+	if err := checkTaskMemoryCeiling(write("unlimited.max", "max\n"), "402653184"); err != nil {
+		t.Fatalf("max ceiling should skip the check: %v", err)
+	}
+	if err := checkTaskMemoryCeiling(filepath.Join(dir, "missing"), "402653184"); err != nil {
+		t.Fatalf("missing ceiling file should skip the check: %v", err)
 	}
 }

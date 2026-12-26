@@ -134,3 +134,40 @@ func TestKVSurvivesReopen(t *testing.T) {
 		t.Fatalf("empty kind accepted: %v", err)
 	}
 }
+
+func TestSQLStoreDeleteReceiptAndNoteRoundTrip(t *testing.T) {
+	db, _ := openTestDB(t)
+	ctx := context.Background()
+	first, created, err := db.RecordReceipt(ctx, "note-key", "review-grade", "payload", "复习笔记")
+	if err != nil || !created || first.Note != "复习笔记" {
+		t.Fatalf("first receipt = %+v created=%v err=%v", first, created, err)
+	}
+	stored, ok, err := db.GetReceipt(ctx, "review-grade", "note-key")
+	if err != nil || !ok || stored.Payload != "payload" || stored.Note != "复习笔记" {
+		t.Fatalf("GetReceipt = %+v ok=%v err=%v", stored, ok, err)
+	}
+	if _, ok, err := db.GetReceipt(ctx, "other-kind", "note-key"); err != nil || ok {
+		t.Fatalf("wrong kind returned a receipt: ok=%v err=%v", ok, err)
+	}
+	// A replay keeps the original note instead of overwriting it.
+	replay, created, err := db.RecordReceipt(ctx, "note-key", "review-grade", "payload", "另一个注记")
+	if err != nil || created || replay.Note != "复习笔记" {
+		t.Fatalf("replay = %+v created=%v err=%v", replay, created, err)
+	}
+	if err = db.DeleteReceipt(ctx, "other-kind", "note-key"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := db.GetReceipt(ctx, "review-grade", "note-key"); !ok {
+		t.Fatal("delete with the wrong kind removed the receipt")
+	}
+	if err = db.DeleteReceipt(ctx, "review-grade", "note-key"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := db.GetReceipt(ctx, "review-grade", "note-key"); err != nil || ok {
+		t.Fatalf("deleted receipt still visible: ok=%v err=%v", ok, err)
+	}
+	again, created, err := db.RecordReceipt(ctx, "note-key", "review-grade", "payload2", "新注记")
+	if err != nil || !created || again.Payload != "payload2" || again.Note != "新注记" {
+		t.Fatalf("after delete = %+v created=%v err=%v", again, created, err)
+	}
+}

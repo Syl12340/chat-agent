@@ -1,4 +1,4 @@
-const CACHE = 'chat-shell-0.8.0.22a7f73db0d1082b';
+const CACHE = 'chat-shell-0.8.1.f8e9217dae06e981';
 const SHELL = ['/', '/dist/app.js', '/dist/app.css', '/vendor/katex/katex.mjs', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL.map(path => new Request(path, { cache: 'reload' })))));

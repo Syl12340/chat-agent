@@ -50,3 +50,27 @@ func workerConcurrency() int {
 	}
 	return number
 }
+
+// checkTaskMemoryCeiling verifies the cgroup that contains the per-task groups
+// has room for one admitted task plus the worker reserve. The in-process shell
+// is the local-development fallback: it is budgeted for one task at a time.
+// An unreadable file or `max` means the host set no ceiling; nothing to check.
+func checkTaskMemoryCeiling(path, taskMemory string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	ceiling, err := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64)
+	if err != nil {
+		return nil // "max": no ceiling configured
+	}
+	task, err := strconv.ParseUint(taskMemory, 10, 64)
+	if err != nil || task == 0 {
+		return nil
+	}
+	if need := task + workerMemoryReserveBytes; need > ceiling {
+		return fmt.Errorf("shell cgroup memory ceiling %d MiB < task %d MiB + %d MiB reserve; raise the shell cgroup budget or lower CHAT_SHELL_TASK_MEMORY_BYTES",
+			ceiling>>20, task>>20, workerMemoryReserveBytes>>20)
+	}
+	return nil
+}

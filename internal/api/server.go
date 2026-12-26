@@ -165,12 +165,16 @@ type Server struct {
 	schedulerDone   chan struct{}
 	surfaceRepairMu sync.Mutex
 	surfaceRepaired map[string]bool
-	channelNoteMu   sync.Mutex
-	channelNoteUsed map[string]bool
-	schedulerOK     atomic.Bool
-	speechSlots     chan struct{}
-	speechAttempt   time.Time
-	decision        *decision.Client
+	// surfaceRepairedOrder is the admission order for surfaceRepaired, oldest
+	// first. Eviction removes only the oldest entries; clearing the whole map
+	// would also forget repairs still running in the current turn.
+	surfaceRepairedOrder []string
+	channelNoteMu        sync.Mutex
+	channelNoteUsed      map[string]bool
+	schedulerOK          atomic.Bool
+	speechSlots          chan struct{}
+	speechAttempt        time.Time
+	decision             *decision.Client
 	// decisionDown records that the decision endpoint answered with a failure. The
 	// tool is withdrawn for the rest of the process instead of being offered again:
 	// an endpoint that does not exist will not start existing between turns, and every
@@ -757,7 +761,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 // version is the service version reported by /api/status.
-const version = "0.8.0"
+const version = "0.8.1"
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	model := s.config.Agent.Model

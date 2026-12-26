@@ -4,6 +4,12 @@ set -eu
 listen=${CHAT_HTTP_LISTEN:-127.0.0.1:9991}
 binary=${CHAT_BINARY:-/opt/chat-agent/current/chat-agent}
 
+# Local in-process shell budget: one 384 MiB task plus the 128 MiB reserve
+# written below (384 + 128 = 512 MiB). The independent worker service keeps its
+# own env file and concurrency gate; this default only applies to this process.
+CHAT_SHELL_TASK_MEMORY_BYTES="${CHAT_SHELL_TASK_MEMORY_BYTES:-402653184}"
+export CHAT_SHELL_TASK_MEMORY_BYTES
+
 prepare_shell_cgroup() {
     # The main process starts in DelegateSubgroup=manager. Only the unit's own
     # delegated cgroup subtree is writable inside its mount namespace.
@@ -13,7 +19,9 @@ prepare_shell_cgroup() {
     [ "$current" = "0::/system.slice/chat-agent.service/manager" ] || return 1
     printf '%s\n' '+cpu +memory +pids' > "$unit/cgroup.subtree_control" || return 1
     mkdir -p "$unit/shell" || return 1
-    printf '%s\n' '134217728' > "$unit/shell/memory.max" || return 1
+    # Must hold the per-task limit (default 384 MiB) plus the 128 MiB reserve;
+    # the code verifies this ceiling before writing per-task memory.max.
+    printf '%s\n' '536870912' > "$unit/shell/memory.max" || return 1
     printf '%s\n' '0' > "$unit/shell/memory.swap.max" || return 1
     printf '%s\n' '48' > "$unit/shell/pids.max" || return 1
     printf '%s\n' '+cpu +memory +pids' > "$unit/shell/cgroup.subtree_control" || return 1
@@ -21,7 +29,7 @@ prepare_shell_cgroup() {
 
 if [ "${CHAT_SHELL_MANAGE_CGROUP:-0}" = 1 ]; then
     if prepare_shell_cgroup; then
-        echo 'Task cgroup ready (128 MiB combined workspace shell budget).'
+        echo 'Task cgroup ready (512 MiB combined workspace shell budget).'
     else
         echo 'Task cgroup initialization failed; background workspace shell is unavailable.' >&2
         unset CHAT_SHELL_CGROUP_ROOT

@@ -56,6 +56,13 @@ func newShellGroupFor(shared bool) (*shellGroup, error) {
 		tasks = strconv.FormatUint(pids/2, 10)
 		cpu = "100000 100000"
 	}
+	// The containing cgroup (CHAT_SHELL_CGROUP_ROOT itself) is the ceiling all
+	// task groups share. A task that asks for more than the ceiling minus the
+	// reserve would be OOM-killed by the parent instead of its own limit.
+	if err := checkTaskMemoryCeiling(filepath.Join(base, "memory.max"), memory); err != nil {
+		_ = os.Remove(path)
+		return nil, err
+	}
 	for name, value := range map[string]string{
 		"memory.max": memory, "memory.swap.max": "0", "memory.oom.group": "1",
 		"pids.max": tasks, "cpu.max": cpu,

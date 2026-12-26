@@ -185,9 +185,15 @@ func (s *Server) markSurfaceRepair(requestID string) (already bool) {
 	if s.surfaceRepaired[requestID] {
 		return true
 	}
-	if len(s.surfaceRepaired) > 512 {
-		s.surfaceRepaired = map[string]bool{}
+	// FIFO eviction: forget the oldest entries one at a time. Clearing the
+	// whole table would also forget repairs that still belong to the turn that
+	// is running right now.
+	for len(s.surfaceRepaired) >= 512 && len(s.surfaceRepairedOrder) > 0 {
+		oldest := s.surfaceRepairedOrder[0]
+		s.surfaceRepairedOrder = s.surfaceRepairedOrder[1:]
+		delete(s.surfaceRepaired, oldest)
 	}
 	s.surfaceRepaired[requestID] = true
+	s.surfaceRepairedOrder = append(s.surfaceRepairedOrder, requestID)
 	return false
 }

@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -49,13 +50,15 @@ func (s *Server) gradeReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	receiptRecorded, receiptKey := false, ""
 	if key != "" {
 		if len(key) > 120 {
 			fail(w, http.StatusBadRequest, "幂等键过长")
 			return
 		}
 		payload := fmt.Sprintf("%s|%d", id, input.Rating)
-		receipt, created, err := s.sqlite.RecordReceipt(r.Context(), "review-grade:"+role+":"+key, "review-grade", payload)
+		receiptKey = "review-grade:" + role + ":" + key
+		receipt, created, err := s.sqlite.RecordReceipt(r.Context(), receiptKey, "review-grade", payload, "review grade")
 		if err != nil {
 			if errors.Is(err, sqlstore.ErrReceiptKindDrift) || errors.Is(err, sqlstore.ErrInvalidKey) {
 				fail(w, http.StatusBadRequest, "幂等键无效")
@@ -78,14 +81,23 @@ func (s *Server) gradeReview(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, card)
 			return
 		}
+		receiptRecorded = true
 	}
 	card, err := s.reviews.Grade(role, id, "", "", "", courseware.ReviewRating(input.Rating), time.Now())
 	if err != nil {
+		// The idempotency key was reserved before the review write. If that
+		// write fails, release the key again: otherwise the client's retry
+		// would be answered from a receipt that never produced a grade.
+		if receiptRecorded {
+			if cleanupErr := s.sqlite.DeleteReceipt(r.Context(), "review-grade", receiptKey); cleanupErr != nil {
+				log.Printf("review grade: idempotency receipt rollback failed for %s: %v", receiptKey, cleanupErr)
+			}
+		}
 		if errors.Is(err, courseware.ErrReviewInvalid) {
 			fail(w, http.StatusBadRequest, "复习评级需为 1–4")
 			return
 		}
-		fail(w, http.StatusServiceUnavailable, "复习进度暂时无法保存")
+		fail(w, http.StatusInternalServerError, "复习进度暂时无法保存")
 		return
 	}
 	writeJSON(w, http.StatusOK, card)

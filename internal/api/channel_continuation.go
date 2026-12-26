@@ -1,12 +1,16 @@
 package api
 
 import (
+	"context"
 	"fmt"
+	"log"
 	"strings"
 
 	channelstore "chat-agent/internal/channel"
 	"chat-agent/internal/probe"
 )
+
+const channelInterruptionNoteKind = "channel_interruption_note"
 
 // latestInterruptedOutbox finds the most recent partially delivered reply for a
 // channel-backed session across the adapters this server runs.
@@ -36,6 +40,34 @@ func (s *Server) latestInterruptedOutbox(sessionID string) (channelstore.OutboxR
 	return best, found
 }
 
+// claimChannelNote records that deliveryID's interruption note was used. The
+// SQLite receipt ledger makes this survive a restart and never loses entries
+// to a wholesale map reset; the in-memory map is the fallback when no store is
+// available (or after a store error).
+func (s *Server) claimChannelNote(deliveryID string) bool {
+	if s.sqlite != nil {
+		_, created, err := s.sqlite.RecordReceipt(context.Background(), deliveryID, channelInterruptionNoteKind,
+			"interrupted-reply", "channel interruption note")
+		if err == nil {
+			return created
+		}
+		log.Printf("channel interruption note: receipt store unavailable, using memory: %v", err)
+	}
+	s.channelNoteMu.Lock()
+	defer s.channelNoteMu.Unlock()
+	if s.channelNoteUsed == nil {
+		s.channelNoteUsed = map[string]bool{}
+	}
+	if s.channelNoteUsed[deliveryID] {
+		return false
+	}
+	if len(s.channelNoteUsed) > 512 {
+		s.channelNoteUsed = map[string]bool{}
+	}
+	s.channelNoteUsed[deliveryID] = true
+	return true
+}
+
 // channelInterruptionNote describes, for the next turn's prompt, which bubbles
 // of the previous multi-part reply really reached the chat before the person
 // wrote again. It is consumed once: the next turn is the only one that should
@@ -45,20 +77,6 @@ func (s *Server) channelInterruptionNote(sessionID string) string {
 	if !ok || record.Confirmed < 1 || record.Planned <= record.Confirmed {
 		return ""
 	}
-	s.channelNoteMu.Lock()
-	if s.channelNoteUsed == nil {
-		s.channelNoteUsed = map[string]bool{}
-	}
-	if s.channelNoteUsed[record.DeliveryID] {
-		s.channelNoteMu.Unlock()
-		return ""
-	}
-	if len(s.channelNoteUsed) > 512 {
-		s.channelNoteUsed = map[string]bool{}
-	}
-	s.channelNoteUsed[record.DeliveryID] = true
-	s.channelNoteMu.Unlock()
-
 	parts := s.replyBubbles(record)
 	if record.Confirmed > len(parts) {
 		return ""
@@ -76,13 +94,17 @@ func (s *Server) channelInterruptionNote(sessionID string) string {
 	if runes := []rune(summary); len(runes) > 400 {
 		summary = string(runes[:400]) + "…"
 	}
-	return fmt.Sprintf("\n## Previous reply was cut short\n\n"+
+	note := fmt.Sprintf("\n## Previous reply was cut short\n\n"+
 		"The previous multi-part reply was interrupted when the person wrote again: "+
 		"%d of %d planned bubbles were confirmed sent; the remaining %d were NOT sent. "+
 		"Already sent text (do not repeat it): %q. "+
 		"Continue naturally from the person's new message: pick up their new thread, "+
 		"do not repeat what was already sent, and do not assume the unsent part was seen.\n",
 		record.Confirmed, record.Planned, record.Planned-record.Confirmed, summary)
+	if !s.claimChannelNote(record.DeliveryID) {
+		return ""
+	}
+	return note
 }
 
 // injectChannelContinuation adds the interruption note to the per-turn prompt

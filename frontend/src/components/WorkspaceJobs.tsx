@@ -5,6 +5,7 @@ import { MenuIcon } from './MenuIcon.tsx'
 import { chatStore, useChatStore } from '../store/chatStore.ts'
 import { pinWorkbench, wideWorkbench } from '../store/workbench.ts'
 import type { WorkspaceFileLink } from './toolMeta.ts'
+import { shellErrorText } from './shellErrors.ts'
 import css from './Modals.module.css'
 import jobCSS from './WorkspaceJobs.module.css'
 
@@ -176,7 +177,7 @@ export function JobBoard() {
       {wideWorkbench() && <button type="button" className={css.btn}
         onClick={() => pinWorkbench({ kind: 'jobs', key: 'jobs', title: '跨会话作业' })}>固定到右侧</button>}
     </div>
-    {error && <p className={css.error} role="alert">{error}</p>}
+    {error && <p className={css.error} role="alert">{shellErrorText(error)}</p>}
     {unavailable > 0 && <p role="status" className={css.muted}>{unavailable} 个执行端的作业列表不完整</p>}
     {!loaded ? <p role="status">正在汇总作业…</p> : !items.length && <p className={css.muted}>
       {activeOnly ? '当前没有进行中的作业' : '当前没有可见的近期作业'}
@@ -280,7 +281,7 @@ export function WorkspaceJobDetail({ session, kind, id, onChange }: {
       {['running', 'queued'].includes(detail.status) && <button type="button" className={css.btn} disabled={canceling}
         onClick={() => void cancel()}>{canceling ? '正在取消…' : '取消此作业'}</button>}
     </div>
-    {(notice || detail.detail || detail.error) && <div role="status">{notice || detail.detail || detail.error}</div>}
+    {(notice || detail.detail || detail.error) && <div role="status">{notice || shellErrorText(detail.detail) || shellErrorText(detail.error)}</div>}
     {files.map((file, i) => <div key={file.sha256 + ':' + i} className={css.row}>
       <button type="button" className={jobCSS.file}
         onClick={() => {

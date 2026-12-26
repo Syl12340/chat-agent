@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,8 +60,30 @@ var migrations = []migration{
 	}},
 }
 
-// Open creates the database (and its directory) if needed, switches it to WAL
-// and applies any pending migrations.
+// pragmaDSN builds a modernc.org/sqlite DSN that carries every required PRAGMA.
+// PRAGMAs are per-connection: running them once after Open would be lost when
+// the pool reconnects or a second connection is ever allowed.
+func pragmaDSN(path string) string {
+	slash := filepath.ToSlash(path)
+	if !strings.HasPrefix(slash, "/") {
+		slash = "/" + slash
+	}
+	u := url.URL{Scheme: "file", Path: slash}
+	query := u.Query()
+	for _, pragma := range []string{
+		"busy_timeout(5000)",
+		"journal_mode(WAL)",
+		"synchronous(NORMAL)",
+		"foreign_keys(ON)",
+	} {
+		query.Add("_pragma", pragma)
+	}
+	u.RawQuery = query.Encode()
+	return u.String()
+}
+
+// Open creates the database (and its directory) if needed, configures WAL and
+// applies any pending migrations.
 func Open(path string) (*DB, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, ErrInvalidKey
@@ -68,25 +91,13 @@ func Open(path string) (*DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	sqlDB, err := sql.Open("sqlite", path)
+	sqlDB, err := sql.Open("sqlite", pragmaDSN(path))
 	if err != nil {
 		return nil, err
 	}
-	// One connection keeps PRAGMA settings (they are per-connection) stable and
-	// matches SQLite's single-writer model. WAL is still what makes crash
-	// recovery and readers non-blocking.
+	// One connection matches SQLite's single-writer model; the PRAGMAs live in
+	// the DSN so they apply even if this limit is ever raised.
 	sqlDB.SetMaxOpenConns(1)
-	for _, pragma := range []string{
-		"PRAGMA busy_timeout = 5000",
-		"PRAGMA journal_mode = WAL",
-		"PRAGMA synchronous = NORMAL",
-		"PRAGMA foreign_keys = ON",
-	} {
-		if _, err = sqlDB.Exec(pragma); err != nil {
-			sqlDB.Close()
-			return nil, fmt.Errorf("sqlstore: %s: %w", pragma, err)
-		}
-	}
 	db := &DB{db: sqlDB, path: path, now: func() time.Time { return time.Now().UTC() }}
 	if err = db.Migrate(context.Background()); err != nil {
 		sqlDB.Close()
@@ -171,6 +182,7 @@ type Receipt struct {
 	Key       string    `json:"key"`
 	Kind      string    `json:"kind"`
 	Payload   string    `json:"payload"`
+	Note      string    `json:"note,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
@@ -178,14 +190,22 @@ type Receipt struct {
 // created is true only for the first caller. A replay returns the original
 // receipt; reusing the same key for another kind is an error, not a silent
 // overwrite, because that would let two different requests share one identity.
-func (d *DB) RecordReceipt(ctx context.Context, key, kind, payload string) (receipt Receipt, created bool, err error) {
+// The optional note is stored with the first write and returned on replay.
+func (d *DB) RecordReceipt(ctx context.Context, key, kind, payload string, note ...string) (receipt Receipt, created bool, err error) {
 	if !validKey(key) || strings.TrimSpace(kind) == "" || len(kind) > 80 {
 		return Receipt{}, false, ErrInvalidKey
 	}
+	noteValue := ""
+	if len(note) > 0 {
+		if len(note[0]) > 2000 {
+			return Receipt{}, false, ErrInvalidKey
+		}
+		noteValue = note[0]
+	}
 	now := time.UnixMilli(d.now().UnixMilli()).UTC()
 	result, err := d.db.ExecContext(ctx,
-		`INSERT INTO receipts(key, kind, payload, created_at) VALUES(?, ?, ?, ?) ON CONFLICT(key) DO NOTHING`,
-		key, kind, payload, now.UnixMilli())
+		`INSERT INTO receipts(key, kind, payload, created_at, note) VALUES(?, ?, ?, ?, ?) ON CONFLICT(key) DO NOTHING`,
+		key, kind, payload, now.UnixMilli(), noteValue)
 	if err != nil {
 		return Receipt{}, false, err
 	}
@@ -194,13 +214,13 @@ func (d *DB) RecordReceipt(ctx context.Context, key, kind, payload string) (rece
 		return Receipt{}, false, err
 	}
 	if affected == 1 {
-		return Receipt{Key: key, Kind: kind, Payload: payload, CreatedAt: now}, true, nil
+		return Receipt{Key: key, Kind: kind, Payload: payload, Note: noteValue, CreatedAt: now}, true, nil
 	}
 	var existing Receipt
 	var stamp int64
 	if err = d.db.QueryRowContext(ctx,
-		`SELECT key, kind, payload, created_at FROM receipts WHERE key = ?`, key).
-		Scan(&existing.Key, &existing.Kind, &existing.Payload, &stamp); err != nil {
+		`SELECT key, kind, payload, created_at, note FROM receipts WHERE key = ?`, key).
+		Scan(&existing.Key, &existing.Kind, &existing.Payload, &stamp, &existing.Note); err != nil {
 		return Receipt{}, false, err
 	}
 	existing.CreatedAt = time.UnixMilli(stamp).UTC()
@@ -208,6 +228,37 @@ func (d *DB) RecordReceipt(ctx context.Context, key, kind, payload string) (rece
 		return existing, false, ErrReceiptKindDrift
 	}
 	return existing, false, nil
+}
+
+// GetReceipt reads one receipt by kind and key.
+func (d *DB) GetReceipt(ctx context.Context, kind, key string) (Receipt, bool, error) {
+	if !validKey(key) || strings.TrimSpace(kind) == "" || len(kind) > 80 {
+		return Receipt{}, false, ErrInvalidKey
+	}
+	var receipt Receipt
+	var stamp int64
+	err := d.db.QueryRowContext(ctx,
+		`SELECT key, kind, payload, created_at, note FROM receipts WHERE kind = ? AND key = ?`, kind, key).
+		Scan(&receipt.Key, &receipt.Kind, &receipt.Payload, &stamp, &receipt.Note)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Receipt{}, false, nil
+	}
+	if err != nil {
+		return Receipt{}, false, err
+	}
+	receipt.CreatedAt = time.UnixMilli(stamp).UTC()
+	return receipt, true, nil
+}
+
+// DeleteReceipt removes a receipt so the key may be used again. It is the
+// compensation for a request that reserved its idempotency key and then failed
+// before the business write completed.
+func (d *DB) DeleteReceipt(ctx context.Context, kind, key string) error {
+	if !validKey(key) || strings.TrimSpace(kind) == "" || len(kind) > 80 {
+		return ErrInvalidKey
+	}
+	_, err := d.db.ExecContext(ctx, `DELETE FROM receipts WHERE kind = ? AND key = ?`, kind, key)
+	return err
 }
 
 // PruneReceipts deletes receipts created before the cutoff and reports how many
