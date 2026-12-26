@@ -112,6 +112,14 @@ func RunShellWorker() error {
 	if n, err := strconv.ParseUint(os.Getenv("CHAT_SHELL_TASKS_MAX"), 10, 16); err == nil {
 		info.TaskPIDs = n
 	}
+	// The worker must be able to hold every task it admits plus its own
+	// reserve. An under-provisioned cgroup makes the kernel OOM-kill a random
+	// sibling task instead of the one that went over; refuse to start instead.
+	concurrency := workerConcurrency()
+	if err := WorkerMemoryBudget(workerMemoryCeiling(), info.TaskMemoryBytes, concurrency); err != nil {
+		return err
+	}
+	shellGate := make(chan struct{}, concurrency)
 
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
 	if err != nil {
@@ -199,6 +207,15 @@ func RunShellWorker() error {
 		ctx, cancel := context.WithTimeout(r.Context(), workerRequestTimeout(r.URL.Path, call))
 		defer cancel()
 		ctx = probe.ToolContext(ctx, call.Session, "", call.ID, call.ID)
+		// Admit at most workerConcurrency shell calls at once so the memory
+		// budget validated at startup actually covers every running task.
+		select {
+		case shellGate <- struct{}{}:
+			defer func() { <-shellGate }()
+		case <-ctx.Done():
+			http.Error(w, "shell worker is busy", http.StatusServiceUnavailable)
+			return
+		}
 		result, err := p.shell(ctx, raw)
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(workerControlTimeout))
 		if err != nil {
@@ -274,4 +291,37 @@ func removeStaleWorkerSocket(path string) error {
 		return err
 	}
 	return os.Remove(path)
+}
+
+// workerMemoryCeiling reads the memory.max of this process's cgroup and walks
+// up to the first numeric limit (systemd puts the worker in a delegated
+// subgroup whose own memory.max is "max"). It returns 0 when no numeric limit
+// exists, in which case the memory-budget check is skipped.
+func workerMemoryCeiling() uint64 {
+	data, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if !strings.HasPrefix(line, "0::") {
+			continue
+		}
+		path := filepath.Join("/sys/fs/cgroup", strings.TrimPrefix(line, "0::"))
+		for {
+			if raw, err := os.ReadFile(filepath.Join(path, "memory.max")); err == nil {
+				if value, err := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64); err == nil {
+					return value
+				}
+			}
+			if path == "/sys/fs/cgroup" {
+				return 0
+			}
+			parent := filepath.Dir(path)
+			if parent == path {
+				return 0
+			}
+			path = parent
+		}
+	}
+	return 0
 }
