@@ -91,20 +91,23 @@ type localOperationFile struct {
 }
 
 type localOperationView struct {
-	OperationID string               `json:"operation_id"`
-	DeviceID    string               `json:"device_id"`
-	RequestSHA  string               `json:"request_sha256,omitempty"`
-	Kind        string               `json:"kind"`
-	Target      string               `json:"target,omitempty"`
-	Status      string               `json:"status"`
-	Output      string               `json:"output,omitempty"`
-	Error       string               `json:"error,omitempty"`
-	Artifacts   int                  `json:"artifacts,omitempty"`
-	Files       []localOperationFile `json:"files,omitempty"`
-	CreatedAt   time.Time            `json:"created_at"`
-	ClaimedAt   *time.Time           `json:"claimed_at,omitempty"`
-	CompletedAt *time.Time           `json:"completed_at,omitempty"`
-	RetainUntil time.Time            `json:"retain_until"`
+	OperationID string `json:"operation_id"`
+	DeviceID    string `json:"device_id"`
+	RequestSHA  string `json:"request_sha256,omitempty"`
+	Kind        string `json:"kind"`
+	Target      string `json:"target,omitempty"`
+	Status      string `json:"status"`
+	Output      string `json:"output,omitempty"`
+	Error       string `json:"error,omitempty"`
+	Artifacts   int    `json:"artifacts,omitempty"`
+	// ArtifactsPending counts attachments the endpoint reported done but has
+	// not delivered yet; they are retried without re-running the command.
+	ArtifactsPending int                  `json:"artifacts_pending,omitempty"`
+	Files            []localOperationFile `json:"files,omitempty"`
+	CreatedAt        time.Time            `json:"created_at"`
+	ClaimedAt        *time.Time           `json:"claimed_at,omitempty"`
+	CompletedAt      *time.Time           `json:"completed_at,omitempty"`
+	RetainUntil      time.Time            `json:"retain_until"`
 }
 
 type localQueueState struct {
@@ -621,6 +624,18 @@ func (q *localQueue) complete(device string, receipt localagent.Receipt) (*local
 			return nil, false, false, errors.New("receipt contains invalid artifact metadata")
 		}
 	}
+	for _, sha := range receipt.PendingArtifacts {
+		known := false
+		for _, artifact := range receipt.Artifacts {
+			if artifact.SHA256 == sha {
+				known = true
+				break
+			}
+		}
+		if !known {
+			return nil, false, false, errors.New("receipt names an unknown pending artifact")
+		}
+	}
 	q.mu.Lock()
 	item, ok := q.inflight[receipt.OperationID]
 	if !ok {
@@ -638,6 +653,7 @@ func (q *localQueue) complete(device string, receipt localagent.Receipt) (*local
 				q.receipts[receipt.OperationID] = receipt
 				q.order = append(q.order, receipt.OperationID)
 				view.Files = localOperationFiles(receipt)
+				view.ArtifactsPending = len(receipt.PendingArtifacts)
 				view.Status, view.Output, view.Error, view.Artifacts = receipt.Status, boundedLocalOutput(receipt.Output), receipt.Error, len(view.Files)
 				completed := receipt.CompletedAt
 				if completed.IsZero() {
@@ -690,6 +706,7 @@ func (q *localQueue) complete(device string, receipt localagent.Receipt) (*local
 	if view.Status != "canceled" {
 		q.receipts[receipt.OperationID] = receipt
 		view.Files = localOperationFiles(receipt)
+		view.ArtifactsPending = len(receipt.PendingArtifacts)
 		view.Status, view.Output, view.Error, view.Artifacts = receipt.Status, boundedLocalOutput(receipt.Output), receipt.Error, len(view.Files)
 		completed := receipt.CompletedAt
 		if completed.IsZero() {
@@ -837,7 +854,39 @@ func (q *localQueue) artifactUploadAllowed(operationID, device string) bool {
 		return item.device == device && !q.canceled[operationID]
 	}
 	view := q.operations[operationID]
-	return view.DeviceID == device && view.Status == "interrupted" && view.ClaimedAt != nil
+	if view.DeviceID != device {
+		return false
+	}
+	// A finished operation may still be owed attachments: the endpoint reports
+	// the command finished first and delivers the files when they are readable.
+	if receipt, ok := q.receipts[operationID]; ok && len(receipt.Artifacts) > 0 {
+		return true
+	}
+	return view.Status == "interrupted" && view.ClaimedAt != nil
+}
+
+// artifactUploaded recounts the artifacts still missing after one landed, so a
+// late delivery clears the pending mark without another receipt.
+func (q *localQueue) artifactUploaded(operationID, dir string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	receipt, ok := q.receipts[operationID]
+	if !ok {
+		return
+	}
+	missing := 0
+	for _, artifact := range receipt.Artifacts {
+		if _, err := os.Stat(filepath.Join(dir, artifact.SHA256)); err != nil {
+			missing++
+		}
+	}
+	view, found := q.operations[operationID]
+	if !found || view.ArtifactsPending == missing {
+		return
+	}
+	view.ArtifactsPending = missing
+	q.operations[operationID] = view
+	_ = q.saveLocked()
 }
 
 func (q *localQueue) artifact(operationID, digest string) (localagent.Artifact, bool) {

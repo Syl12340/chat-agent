@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import clsx from 'clsx'
 import { chatStore } from '../../store/chatStore.ts'
+import { useEditTransaction } from '../../store/editing.ts'
 import css from '../Modals.module.css'
 import { useSectionRequest, type SectionProps } from './useSectionRequest.ts'
 
@@ -27,6 +28,7 @@ export function TopicsSection({ roleId }: SectionProps) {
   const [topicSettings, setTopicSettings] = useState<TopicSettings | null>(null)
   const [topicRecords, setTopicRecords] = useState<TopicRecord[]>([])
   const [topicQueriesText, setTopicQueriesText] = useState('')
+  useEditTransaction(Boolean(topicQueriesText.trim()))
   const { msg, setMsg } = useSectionRequest(async (read, signal) => {
     const [settings, records] = await Promise.all([
       read<TopicSettings>(`/api/topics/settings?role_id=${encodeURIComponent(roleId)}`),

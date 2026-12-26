@@ -38,10 +38,20 @@ const receiptMonitorMaxWait = 24 * time.Hour
 // clock says around it.
 type receiptHeader struct {
 	ID          string `json:"operation_id"`
+	JobID       string `json:"job_id"`
 	Status      string `json:"status"`
 	Interactive bool   `json:"interactive"`
 	Error       string `json:"error"`
 	ExitCode    *int   `json:"exit_code"`
+}
+
+// identity is the handle a receipt refers to: workspace and local jobs use
+// operation_id, image jobs keep job_id. Both are the same host-scoped id.
+func (h receiptHeader) identity() string {
+	if h.ID != "" {
+		return h.ID
+	}
+	return h.JobID
 }
 
 // At admission, give newly available output to the model before parking.
@@ -73,7 +83,7 @@ func receiptChangedSignificantly(prevRaw, currRaw string) bool {
 	if json.Unmarshal([]byte(currRaw), &curr) != nil {
 		return false
 	}
-	if curr.ID != prev.ID || curr.Status != prev.Status || curr.Interactive != prev.Interactive {
+	if curr.identity() != prev.identity() || curr.Status != prev.Status || curr.Interactive != prev.Interactive {
 		return true
 	}
 	if curr.Error != prev.Error {
@@ -90,13 +100,10 @@ func receiptChangedSignificantly(prevRaw, currRaw string) bool {
 // receipt that passes this: malformed JSON must not look like a healthy read.
 func validReceiptHeader(raw, operationID string) (receiptHeader, bool) {
 	var header receiptHeader
-	if json.Unmarshal([]byte(raw), &header) != nil || header.ID == "" || header.ID != operationID {
+	if json.Unmarshal([]byte(raw), &header) != nil || header.identity() == "" || header.identity() != operationID {
 		return header, false
 	}
-	switch header.Status {
-	case "queued", "running", "pending", "cancel_requested",
-		"succeeded", "completed", "failed", "canceled", "rejected", "outcome_unknown", "interrupted":
-	default:
+	if _, known := receiptStatusClass(header.Status); !known {
 		return header, false
 	}
 	return header, true
@@ -109,12 +116,10 @@ func (m receiptMonitor) observe(value string, wake func() bool, read func(contex
 		return value, nil
 	}
 	var rec receiptHeader
-	if json.Unmarshal([]byte(value), &rec) != nil || rec.ID == "" || rec.ID != m.point.PendingOperationID || rec.Interactive || wake() {
+	if json.Unmarshal([]byte(value), &rec) != nil || rec.identity() == "" || rec.identity() != m.point.PendingOperationID || rec.Interactive || wake() {
 		return value, nil
 	}
-	switch rec.Status {
-	case "running", "queued", "pending", "cancel_requested":
-	default:
+	if !receiptPending(rec.Status) {
 		return value, nil
 	}
 	m.point.ReceiptStatus = rec.Status

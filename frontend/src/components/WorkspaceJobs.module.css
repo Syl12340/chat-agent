@@ -88,18 +88,89 @@
   box-sizing: border-box;
   margin: auto;
   width: min(38rem, calc(100vw - 24px));
-  max-height: calc(100dvh - 32px);
-  padding: 20px;
+  max-height: min(calc(100dvh - 32px), var(--ca-viewport-height, 100dvh));
+  padding: 0;
   border: 1px solid var(--border-subtle);
   border-radius: 20px;
   background: var(--surface-card);
   color: var(--ink-primary);
-  overflow: auto;
+  overflow: hidden;
   overflow-wrap: anywhere;
   overscroll-behavior: contain;
 }
+.editor[open] { display: flex; flex-direction: column; }
+.editorHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 0 auto;
+  padding: 8px 10px 8px 20px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.editorHead h3 {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 600;
+}
+.editorState { flex: 0 0 auto; font-size: 13px; color: var(--ink-secondary); }
+.editorClose {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+.editorClose:hover { background: var(--surface-hover); }
+.editorBody {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 12px 20px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.editorFoot {
+  display: flex;
+  justify-content: flex-end;
+  flex: 0 0 auto;
+  padding: 10px 20px calc(10px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-card);
+}
+.editorFoot .row { justify-content: flex-end; }
 .editor::backdrop { background: rgb(0 0 0 / 45%); }
 .editor textarea { height: clamp(120px, 36dvh, 28rem); line-height: 1.6; resize: vertical; }
 .editor input, .editor textarea { box-sizing: border-box; font: inherit; font-size: 16px; }
 .editor button { min-height: 44px; }
 .editor p { margin: 0; font-size: 13px; line-height: 1.6; }
+/* On phones and short viewports the editor becomes a full-height page: the
+   title and actions stay put while only the body scrolls. */
+@media (max-width: 767px) {
+  .editor {
+    width: 100vw;
+    max-width: none;
+    height: var(--ca-viewport-height, 100dvh);
+    max-height: var(--ca-viewport-height, 100dvh);
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+  }
+  .editorHead { padding-top: calc(8px + env(safe-area-inset-top)); }
+}
+@media (max-height: 480px) {
+  .editor { max-height: var(--ca-viewport-height, 100dvh); }
+}

@@ -5,6 +5,7 @@ import { ApprovalCard, ApprovalReceipt, type ApprovalResolution } from './Approv
 import {
   describeToolEvent,
   extractApprovalRequest,
+  extractImageJobId,
   extractOperationId,
   formatDurationMs,
   parseCoursewareOutput,
@@ -180,13 +181,17 @@ function ToolTimelineStep({
   const receipt = approvalRequest ? null : approvalReceipt(tool)
   const isLongOutput = desc.detail.length > 600 || desc.detail.split('\n').length > 14
 
+  const imageJobId = extractImageJobId(tool)
   let imageJobStatus: string | null = null
-  if (tool.name === 'image_generate' && tool.output) {
-    try {
-      const parsed = JSON.parse(tool.output) as { job_id?: string; status?: string }
-      if (parsed.job_id && parsed.status) imageJobStatus = parsed.status
-    } catch {
-      imageJobStatus = null
+  if (imageJobId) {
+    imageJobStatus = tool.job_status || null
+    if (!imageJobStatus && tool.output) {
+      try {
+        const parsed = JSON.parse(tool.output) as { status?: string }
+        if (parsed.status) imageJobStatus = parsed.status
+      } catch {
+        imageJobStatus = null
+      }
     }
   }
 
@@ -317,7 +322,7 @@ function ToolTimelineStep({
             </div>
           )}
 
-          {(operationId || imageJobStatus) && (
+          {(operationId || imageJobId) && (
             <div className={css.actionRow}>
               {operationId && onLookupOperation && (
                 <button
@@ -328,22 +333,22 @@ function ToolTimelineStep({
                   查询原作业
                 </button>
               )}
-              {imageJobStatus === 'running' && onCancelImageJob && (
+              {imageJobId && onCheckImageJob && (
+                <button
+                  type="button"
+                  className={css.inlineBtn}
+                  onClick={() => onCheckImageJob(tool)}
+                >
+                  查看图像作业
+                </button>
+              )}
+              {imageJobId && imageJobStatus && ['running', 'queued', 'pending', 'cancel_requested'].includes(imageJobStatus) && onCancelImageJob && (
                 <button
                   type="button"
                   className={css.inlineBtn}
                   onClick={() => onCancelImageJob(tool)}
                 >
                   取消图像作业
-                </button>
-              )}
-              {imageJobStatus === 'unknown' && onCheckImageJob && (
-                <button
-                  type="button"
-                  className={css.inlineBtn}
-                  onClick={() => onCheckImageJob(tool)}
-                >
-                  查询原图像作业
                 </button>
               )}
             </div>

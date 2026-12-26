@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import clsx from 'clsx'
 import { chatStore, useChatStore } from '../store/chatStore.ts'
+import { useEditTransaction } from '../store/editing.ts'
 import css from './Modals.module.css'
 import { ConfirmActionItem } from './ConfirmActionItem.tsx'
 import { MenuIcon } from './MenuIcon.tsx'
@@ -108,6 +109,7 @@ export function SettingsModal({ open, onClose, memoryTarget }: {
   const [detailOpen, setDetailOpen] = useState(false)
   const [page, setPage] = useState<SettingsPage | null>(null)
   const [roleDrafts, setRoleDrafts] = useState<Record<string, string>>({})
+  useEditTransaction(Object.keys(roleDrafts).length > 0)
   const snap = useChatStore()
   const roleId = snap.roleID || 'companion'
   useEffect(() => {

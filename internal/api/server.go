@@ -636,6 +636,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/sessions/{id}/operations/{kind}/{operation}", s.workspaceOperationStatus)
 	mux.HandleFunc("POST /api/sessions/{id}/operations/{kind}/{operation}/cancel", s.workspaceOperationStatus)
 	mux.HandleFunc("GET /api/sessions/{id}/operations", s.workspaceOperationsList)
+	mux.HandleFunc("GET /api/jobs", s.jobBoard)
 	mux.HandleFunc("GET /api/sessions/{id}/sandbox", s.workspaceSandboxStatus)
 	mux.HandleFunc("POST /api/sessions/{id}/sandbox/reset", s.resetWorkspaceSandbox)
 	mux.HandleFunc("GET /api/sessions/{id}/tasks/{turn}", s.taskContract)

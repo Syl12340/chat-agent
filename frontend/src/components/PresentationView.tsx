@@ -233,10 +233,14 @@ export function PersistentSurfaceCard({
     componentID: item.view.review.component_id,
     submit: async choice => {
       const route = `/api/sessions/${encodeURIComponent(sessionId)}/surfaces/${encodeURIComponent(item.id)}/review`
-      const result = await chatStore.client.json<{ correct: boolean }>(route, {
+      const result = await chatStore.client.json<{ correct: boolean; corrected?: boolean; option?: string; revision?: number }>(route, {
         method: 'POST', body: JSON.stringify({ revision: item.revision, option: choice }),
       })
-      return result.correct ? '回答正确' : '这题答错了，已加入次日复习。'
+      if (result.option !== undefined && result.option !== choice) throw new Error('判分结果与当前选项不符，请重新选择后提交')
+      if (result.revision !== undefined && result.revision !== item.revision) throw new Error('练习版本已经变化，请重新打开这张卡片')
+      return result.correct
+        ? (result.corrected ? '回答正确，已订正此前的错题；次日仍会按原记录巩固。' : '回答正确')
+        : '这题答错了，已加入次日复习。'
     },
   } : undefined
   const title = item.view.title || SURFACE_LABELS[item.view.surface || ''] || '固定视图'

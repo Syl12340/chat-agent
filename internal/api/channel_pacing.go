@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"log"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -58,6 +59,10 @@ func (q *qqOfficialIntegration) deliver(r channelstore.OutboxRecord) string {
 	}
 	if r.ReplyTo == "" {
 		parts = []string{strings.Join(parts, "\n\n")}
+	}
+	if q.server.interruptedDelivery(q.store, r) {
+		log.Printf("QQ official reply cancelled before its first bubble: the person wrote again")
+		return "failed"
 	}
 	for i, part := range parts {
 		if i > 0 {

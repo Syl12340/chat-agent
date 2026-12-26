@@ -120,8 +120,9 @@ func TestDeliverKeepsShortReplyInOneBubble(t *testing.T) {
 	}
 }
 
-// The person writing again mid-reply ends the reply: the remaining bubbles are
-// dropped instead of talking over them.
+// The person writing again before the first bubble voids the reply: nothing is
+// sent instead of starting to talk over them. (A mid-reply arrival still ends
+// after the first bubble; see the QQ delivery check.)
 func TestDeliverStopsWhenPersonWritesAgain(t *testing.T) {
 	sender := &recordingSender{}
 	integration := newPacingTestIntegration(sender)
@@ -129,11 +130,11 @@ func TestDeliverStopsWhenPersonWritesAgain(t *testing.T) {
 	// The person spoke after this reply was created, but before it finished.
 	integration.markArrival(record.SessionID)
 
-	if state := integration.deliver(record); state != "unknown" {
-		t.Fatalf("state = %q, want unknown for a partly sent reply", state)
+	if state := integration.deliver(record); state != "failed" {
+		t.Fatalf("state = %q, want failed for a reply voided before its first bubble", state)
 	}
-	if messages := sender.snapshot(); len(messages) != 1 {
-		t.Fatalf("sent %d bubble(s), want the reply to stop after the first: %v", len(messages), messages)
+	if messages := sender.snapshot(); len(messages) != 0 {
+		t.Fatalf("sent %d bubble(s), want none for a superseded reply: %v", len(messages), messages)
 	}
 }
 

@@ -210,23 +210,18 @@ func (o *oneBotIntegration) TurnCompleted(_ context.Context, item TurnCompletion
 	if item.Origin.Kind == "channel" && (item.Origin.AccountID != mapping.Key.AccountID || item.Origin.ConversationKind != mapping.Key.ConversationKind || item.Origin.ConversationID != mapping.Key.ConversationID) {
 		return nil
 	}
-	originated := false
-	for _, requestID := range item.RequestIDs {
-		if _, ok := o.store.InboxForRequest(item.SessionID, requestID); ok {
-			originated = true
-			break
-		}
-	}
-	if !originated {
-		if _, ok := o.store.InboxForRequest(item.SessionID, item.RequestID); !ok {
-			return nil
-		}
+	// Use the newest consumed inbound as the reply source. SettleDelivery then
+	// records when it arrived and refuses the reply if the person wrote again.
+	requestIDs := append(append([]string{}, item.RequestIDs...), item.RequestID)
+	source, found := o.store.LatestInbox(item.SessionID, requestIDs)
+	if !found {
+		return nil
 	}
 	text := channelstore.RenderText(item.Text)
 	if text == "" {
 		text = "[回复只包含当前消息渠道无法展示的内容，请在 chat-agent 网页中查看。]"
 	}
-	if _, _, err := o.store.SettleDelivery(channelstore.DeliveryIntent{Platform: mapping.Key.Platform, AccountID: mapping.Key.AccountID, ConversationKind: mapping.Key.ConversationKind, SessionID: item.SessionID, RequestID: item.RequestID, TargetID: mapping.Key.ConversationID, Text: text}, item.RequestIDs); err != nil {
+	if _, _, err := o.store.SettleDelivery(channelstore.DeliveryIntent{Platform: mapping.Key.Platform, AccountID: mapping.Key.AccountID, ConversationKind: mapping.Key.ConversationKind, SessionID: item.SessionID, RequestID: item.RequestID, TargetID: mapping.Key.ConversationID, ReplySource: &source, Text: text}, item.RequestIDs); err != nil {
 		return err
 	}
 	o.signal()
@@ -293,6 +288,10 @@ func (o *oneBotIntegration) dispatch() {
 func (o *oneBotIntegration) deliver(record channelstore.OutboxRecord) string {
 	pace := channelstore.PlanPace(record.Text, channelstore.PaceOptions{Jitter: o.jitter, Single: !o.features(record).ChunkPacing})
 	if pace.Empty() {
+		return "failed"
+	}
+	if o.superseded(record) {
+		log.Printf("OneBot reply cancelled before its first bubble: the person wrote again")
 		return "failed"
 	}
 	sent := 0
@@ -448,6 +447,11 @@ func (o *oneBotIntegration) wait(ctx context.Context, delay time.Duration) bool 
 func (o *oneBotIntegration) superseded(record channelstore.OutboxRecord) bool {
 	if o.server != nil && o.server.interruptedDelivery(o.store, record) {
 		return true
+	}
+	// lastArrival only knows that a session had activity, not who spoke. In a
+	// group an unrelated participant must not cancel the answer.
+	if record.Conversation == "group" {
+		return false
 	}
 	o.arrivalMu.Lock()
 	defer o.arrivalMu.Unlock()

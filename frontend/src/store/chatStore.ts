@@ -294,6 +294,7 @@ export function operationKind(toolName: string): 'workspace_shell' | 'web_script
     case 'web_script':
       return 'web_script'
     case 'local_job':
+    case 'local_job_start':
     case 'local_job_status':
       return 'local_job'
     default:
@@ -324,6 +325,11 @@ export class ChatStore {
   private hostTools: HostToolsState | null = null
   private draftText = ''
   private readonly sessionDrafts = new Map<string, string>()
+  // Open editors (results, role documents, memory notes) register while they
+  // hold uncommitted changes. The text itself stays in the page's memory; this
+  // only tells the shell update guard that a reload would drop someone's work.
+  private readonly editTransactions = new Map<number, string>()
+  private nextEditID = 1
 
   private readonly parkedImages = new Map<string, ImageDraft[]>()
   private surfaceRequest = 0
@@ -494,7 +500,23 @@ export class ChatStore {
     if (this.draftText.trim() || this.draftImages.length) return true
     for (const text of this.sessionDrafts.values()) if (text.trim()) return true
     for (const drafts of this.parkedImages.values()) if (drafts.length) return true
+    if (this.editTransactions.size) return true
     return Boolean(this.pendingSubmission || this.imageBusy || this.isSubmitting)
+  }
+
+  beginEdit(label = ''): number {
+    const id = this.nextEditID++
+    this.editTransactions.set(id, label)
+    this.emit()
+    return id
+  }
+
+  endEdit(id: number): void {
+    if (this.editTransactions.delete(id)) this.emit()
+  }
+
+  hasPendingEdits(): boolean {
+    return this.editTransactions.size > 0
   }
 
   setDeviceAuthHooks(hooks: { renew: () => Promise<string>; onUnauthorized: () => void }): void {
@@ -1899,6 +1921,67 @@ export class ChatStore {
       this.emit()
     }
     await load()
+  }
+
+  // Image jobs live behind their own scoped endpoints and job_id rather than the
+  // workspace operation drawer. Show their last confirmed state, the final
+  // picture once completed, and let the same drawer reload itself.
+  async openImageJob(jobId: string): Promise<void> {
+    const sid = this.currentSessionId
+    if (!sid || !/^[a-f0-9]{32}$/.test(jobId)) return
+    this.closeArtifactDrawer()
+    const loading: ArtifactDrawerState = { open: true, title: '图像作业', eyebrow: '图像作业', loading: true }
+    this.artifactDrawer = loading
+    this.emit()
+    try {
+      const result = await this.client.json<{ job_id?: string; status?: string; image_id?: string; detail?: string }>(
+        `/api/sessions/${encodeURIComponent(sid)}/image-jobs/${encodeURIComponent(jobId)}`,
+      )
+      if (this.artifactDrawer !== loading || this.currentSessionId !== sid) return
+      let imageUrl: string | undefined
+      if (result.image_id && /^[a-zA-Z0-9_-]{1,128}$/.test(result.image_id)) {
+        try {
+          const response = await this.client.request(`/api/sessions/${encodeURIComponent(sid)}/images/${encodeURIComponent(result.image_id)}`)
+          const blob = await response.blob()
+          if (this.artifactDrawer !== loading || this.currentSessionId !== sid) return
+          imageUrl = URL.createObjectURL(blob)
+          this.artifactObjectUrl = imageUrl
+        } catch {
+          imageUrl = undefined
+        }
+      }
+      const state = `状态：${result.status || '未知'}${result.detail ? ' · ' + result.detail : ''}`
+      this.artifactDrawer = {
+        open: true,
+        title: imageUrl ? '生成的图片' : '图像作业',
+        eyebrow: `图像作业 · ${jobId.slice(0, 8)}`,
+        location: state,
+        ...(imageUrl
+          ? { imageUrl, downloadUrl: imageUrl, downloadName: `${jobId.slice(0, 8)}.png` }
+          : { text: JSON.stringify(result, null, 2) }),
+        onReload: () => { void this.openImageJob(jobId) },
+      }
+      this.emit()
+    } catch (error) {
+      if (this.artifactDrawer !== loading || this.currentSessionId !== sid) return
+      this.artifactDrawer = {
+        open: true, title: '图像作业', eyebrow: '图像作业',
+        error: (error as Error).message || '读取失败',
+        onReload: () => { void this.openImageJob(jobId) },
+      }
+      this.emit()
+    }
+  }
+
+  async cancelImageJob(jobId: string): Promise<void> {
+    const sid = this.currentSessionId
+    if (!sid || !/^[a-f0-9]{32}$/.test(jobId)) return
+    try {
+      await this.client.json(`/api/sessions/${encodeURIComponent(sid)}/image-jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' })
+    } catch (error) {
+      this.setNotice((error as Error).message || '取消图像作业失败，请稍后重试。')
+    }
+    await this.openImageJob(jobId)
   }
 
   private turnCache?: { keys: unknown[]; items: MessageTurnModel[] }

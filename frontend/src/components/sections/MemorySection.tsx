@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import clsx from 'clsx'
 import { chatStore } from '../../store/chatStore.ts'
+import { useEditTransaction } from '../../store/editing.ts'
 import css from '../Modals.module.css'
 import { useSectionRequest, type SectionProps } from './useSectionRequest.ts'
 
@@ -15,6 +16,7 @@ interface MemoryItem {
 export function MemorySection({ roleId, focusID }: SectionProps & { focusID?: string | undefined }) {
   const [memories, setMemories] = useState<MemoryItem[]>([])
   const [memInput, setMemInput] = useState('')
+  useEditTransaction(memInput.trim().length > 0)
   const { msg, setMsg, reload } = useSectionRequest(async (read, signal) => {
     const list = await read<MemoryItem[]>(`/api/memory?role_id=${encodeURIComponent(roleId)}`)
     if (signal.aborted) return

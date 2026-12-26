@@ -15,19 +15,23 @@ type ReceiptStore struct {
 	path     string
 	receipts map[string]Receipt
 	pending  map[string]string
+	// Attachments still owed for a receipt the server has already accepted.
+	// Only those bytes are retried; the command itself is never run again.
+	artifactRetries map[string]string
 }
 
 type storedReceipts struct {
-	Version int                `json:"version"`
-	Items   map[string]Receipt `json:"receipts"`
-	Pending map[string]string  `json:"pending,omitempty"`
+	Version         int                `json:"version"`
+	Items           map[string]Receipt `json:"receipts"`
+	Pending         map[string]string  `json:"pending,omitempty"`
+	ArtifactRetries map[string]string  `json:"artifact_retries,omitempty"`
 }
 
 func OpenReceiptStore(path string) (*ReceiptStore, error) {
 	if !filepath.IsAbs(path) {
 		return nil, errors.New("local agent state path must be absolute")
 	}
-	s := &ReceiptStore{path: path, receipts: map[string]Receipt{}, pending: map[string]string{}}
+	s := &ReceiptStore{path: path, receipts: map[string]Receipt{}, pending: map[string]string{}, artifactRetries: map[string]string{}}
 	raw, err := os.ReadFile(path)
 	if err == nil {
 		var saved storedReceipts
@@ -35,6 +39,9 @@ func OpenReceiptStore(path string) (*ReceiptStore, error) {
 			s.receipts = saved.Items
 			if saved.Pending != nil {
 				s.pending = saved.Pending
+			}
+			if saved.ArtifactRetries != nil {
+				s.artifactRetries = saved.ArtifactRetries
 			}
 		} else if json.Unmarshal(raw, &s.receipts) != nil || s.receipts == nil {
 			return nil, errors.New("local agent receipt store is damaged")
@@ -134,11 +141,59 @@ func (s *ReceiptStore) acknowledge(scope, id string) error {
 	return nil
 }
 
+// rememberArtifacts records that the server accepted the receipt but still
+// needs these attachments. It is cleared only after every one was uploaded.
+func (s *ReceiptStore) rememberArtifacts(scope, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.receipts[id]; !ok {
+		return nil
+	}
+	if s.artifactRetries[id] == scope {
+		return nil
+	}
+	s.artifactRetries[id] = scope
+	if err := s.save(); err != nil {
+		delete(s.artifactRetries, id)
+		return err
+	}
+	return nil
+}
+
+func (s *ReceiptStore) ArtifactsPendingFor(scope string) []Receipt {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var result []Receipt
+	for id, owner := range s.artifactRetries {
+		if owner != scope {
+			continue
+		}
+		if receipt, ok := s.receipts[id]; ok {
+			result = append(result, receipt)
+		}
+	}
+	return result
+}
+
+func (s *ReceiptStore) clearArtifactRetry(scope, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.artifactRetries[id] != scope {
+		return nil
+	}
+	delete(s.artifactRetries, id)
+	if err := s.save(); err != nil {
+		s.artifactRetries[id] = scope
+		return err
+	}
+	return nil
+}
+
 func (s *ReceiptStore) save() error {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0700); err != nil {
 		return err
 	}
-	raw, err := json.Marshal(storedReceipts{Version: 2, Items: s.receipts, Pending: s.pending})
+	raw, err := json.Marshal(storedReceipts{Version: 2, Items: s.receipts, Pending: s.pending, ArtifactRetries: s.artifactRetries})
 	if err != nil {
 		return err
 	}

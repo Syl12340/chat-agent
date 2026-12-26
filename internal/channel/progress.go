@@ -115,10 +115,26 @@ func (s *Store) interruptedLocked(r OutboxRecord, since time.Time) bool {
 	if s.closed {
 		return true
 	}
-	for _, in := range s.state.Inbox {
-		if in.ReceivedAt.After(since) && in.AccountID == r.AccountID && in.TargetID == r.TargetID && in.Conversation == r.Conversation && in.Platform == r.Platform {
-			return true
+	// A group is shared with people who were not addressed. Only a message from
+	// the same speaker who started this answer can cancel it; an unrelated
+	// participant must not. Private chats keep the original rule.
+	speaker := ""
+	if r.Conversation == "group" {
+		for _, in := range s.state.Inbox {
+			if in.RequestID == r.RequestID && in.Envelope != nil && in.Envelope.Sender.ID != "" {
+				speaker = in.Envelope.Sender.ID
+				break
+			}
 		}
+	}
+	for _, in := range s.state.Inbox {
+		if !in.ReceivedAt.After(since) || in.AccountID != r.AccountID || in.TargetID != r.TargetID || in.Conversation != r.Conversation || in.Platform != r.Platform {
+			continue
+		}
+		if r.Conversation == "group" && speaker != "" && (in.Envelope == nil || in.Envelope.Sender.ID != speaker) {
+			continue
+		}
+		return true
 	}
 	return false
 }

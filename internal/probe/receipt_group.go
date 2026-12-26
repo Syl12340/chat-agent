@@ -76,19 +76,18 @@ func receiptPoint(step int, call ToolCall, key string) Checkpoint {
 func readReceipt(value, id string) (string, bool) {
 	var header struct {
 		ID          string `json:"operation_id"`
+		JobID       string `json:"job_id"`
 		Status      string `json:"status"`
 		Interactive bool   `json:"interactive"`
 	}
-	if json.Unmarshal([]byte(value), &header) != nil || !storage.ValidID(id) || header.ID != id || header.Interactive {
+	if json.Unmarshal([]byte(value), &header) != nil || !storage.ValidID(id) || (header.ID != id && header.JobID != id) || header.Interactive {
 		return "", false
 	}
-	switch header.Status {
-	case "queued", "running", "pending", "cancel_requested":
-		return header.Status, true
-	case "succeeded", "completed", "failed", "canceled", "rejected", "outcome_unknown", "interrupted":
-		return header.Status, false
+	kind, known := receiptStatusClass(header.Status)
+	if !known {
+		return "", false
 	}
-	return "", false
+	return header.Status, kind == receiptStatusPending
 }
 
 // Only AwaitReceipt can contribute a reader, after normal validation,

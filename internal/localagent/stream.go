@@ -98,8 +98,16 @@ func (c *Carrier) RunStream(ctx context.Context, executor *Executor) error {
 	}
 	for _, receipt := range pending {
 		if known[receipt.OperationID+":"+receipt.RequestSHA256] {
+			// The server may already have the receipt while an attachment is
+			// still missing. Uploads are idempotent, so try them before clearing.
+			missing := c.uploadReceiptArtifacts(ctx, executor, receipt)
 			if err := executor.Store.acknowledge(scope, receipt.OperationID); err != nil {
 				return err
+			}
+			if len(missing) > 0 {
+				if err := executor.Store.rememberArtifacts(scope, receipt.OperationID); err != nil {
+					return err
+				}
 			}
 			c.clearStreamJob(receipt.OperationID)
 			continue
@@ -108,6 +116,15 @@ func (c *Carrier) RunStream(ctx context.Context, executor *Executor) error {
 			return err
 		}
 		c.clearStreamJob(receipt.OperationID)
+	}
+	// Only the missing attachments are retried here; the command is not run again.
+	for _, receipt := range executor.Store.ArtifactsPendingFor(scope) {
+		missing := c.uploadReceiptArtifacts(ctx, executor, receipt)
+		if len(missing) == 0 {
+			if err := executor.Store.clearArtifactRetry(scope, receipt.OperationID); err != nil {
+				return err
+			}
+		}
 	}
 	for {
 		ready := StreamFrame{Type: "ready"}
@@ -204,9 +221,7 @@ drain:
 		}
 	}
 	receipt := job.receipt
-	if err := c.uploadReceiptArtifacts(ctx, executor, receipt); err != nil {
-		return err
-	}
+	receipt.PendingArtifacts = c.uploadReceiptArtifacts(ctx, executor, receipt)
 	if err := write(StreamFrame{Type: "task_result", Receipt: &receipt}); err != nil {
 		return err
 	}
@@ -216,6 +231,11 @@ drain:
 			return err
 		}
 		c.clearStreamJob(receipt.OperationID)
+		if len(receipt.PendingArtifacts) > 0 {
+			if err := executor.Store.rememberArtifacts(scope, receipt.OperationID); err != nil {
+				return err
+			}
+		}
 		return nil
 	case err := <-readError:
 		return err
@@ -280,9 +300,7 @@ func (c *Carrier) sendStreamResult(ctx context.Context, conn *websocket.Conn, ex
 		err := wsjson.Read(ctx, conn, &ack)
 		acked <- ackResult{ack, err}
 	}()
-	if err := c.uploadReceiptArtifacts(ctx, executor, receipt); err != nil {
-		return err
-	}
+	receipt.PendingArtifacts = c.uploadReceiptArtifacts(ctx, executor, receipt)
 	if err := wsjson.Write(ctx, conn, StreamFrame{Type: "task_result", Receipt: &receipt}); err != nil {
 		return err
 	}
@@ -291,7 +309,13 @@ func (c *Carrier) sendStreamResult(ctx context.Context, conn *websocket.Conn, ex
 		if received.err != nil {
 			return received.err
 		}
-		return confirmStreamReceipt(executor, scope, receipt, received.frame)
+		if err := confirmStreamReceipt(executor, scope, receipt, received.frame); err != nil {
+			return err
+		}
+		if len(receipt.PendingArtifacts) > 0 {
+			return executor.Store.rememberArtifacts(scope, receipt.OperationID)
+		}
+		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-time.After(8 * time.Second):
@@ -306,17 +330,23 @@ func confirmStreamReceipt(executor *Executor, scope string, receipt Receipt, ack
 	return executor.Store.acknowledge(scope, receipt.OperationID)
 }
 
-func (c *Carrier) uploadReceiptArtifacts(ctx context.Context, executor *Executor, receipt Receipt) error {
+// uploadReceiptArtifacts delivers the attachments and returns the digests it
+// could not deliver. A missing or changed file must not end the connection:
+// the receipt still reports that the command finished, and only the attachment
+// stays owed (retried from the durable artifact queue, never by re-running).
+func (c *Carrier) uploadReceiptArtifacts(ctx context.Context, executor *Executor, receipt Receipt) []string {
+	var pending []string
 	for _, artifact := range receipt.Artifacts {
 		file, err := executor.Guard.OpenArtifact(artifact.Path)
 		if err != nil {
-			return err
+			pending = append(pending, artifact.SHA256)
+			continue
 		}
 		err = c.UploadArtifact(ctx, receipt.OperationID, artifact, file)
 		_ = file.Close()
 		if err != nil {
-			return err
+			pending = append(pending, artifact.SHA256)
 		}
 	}
-	return nil
+	return pending
 }

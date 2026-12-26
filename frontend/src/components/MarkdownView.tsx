@@ -247,6 +247,9 @@ function ChatUIBlockView({
   const [copied, setCopied] = useState(false)
   const [grade, setGrade] = useState('')
   const [grading, setGrading] = useState(false)
+  // One attempt is one submitted option. Changing the choice invalidates the
+  // answer already shown and any response still on its way.
+  const attempt = useRef(0)
   const props = def.props
   const title = (typeof props.title === 'string' && props.title) || CHAT_UI_NAMES[def.type] || '互动内容'
 
@@ -273,7 +276,13 @@ function ChatUIBlockView({
                 type="radio"
                 name={radioGroup}
                 checked={choice === opt.id}
-                onChange={() => setChoice(opt.id || '')}
+                disabled={grading}
+                onChange={() => {
+                  attempt.current += 1
+                  setChoice(opt.id || '')
+                  setGrade('')
+                  setGrading(false)
+                }}
               />
               <span>{opt.label}</span>
             </label>
@@ -281,9 +290,14 @@ function ChatUIBlockView({
         </div>
         {onGrade && <div className={css.chatUiActions}>
           <button type="button" className={css.codeBtn} disabled={!choice || grading} onClick={() => {
+            const seq = ++attempt.current
+            const submitted = choice
             setGrading(true)
-            void onGrade(choice).then(setGrade).catch((error: Error) => setGrade(error.message))
-              .finally(() => setGrading(false))
+            setGrade('')
+            void onGrade(submitted)
+              .then(text => { if (attempt.current === seq) setGrade(text) })
+              .catch((error: Error) => { if (attempt.current === seq) setGrade(error.message) })
+              .finally(() => { if (attempt.current === seq) setGrading(false) })
           }}>检查答案</button>
           <span role="status">{grade || '答错会加入次日复习。'}</span>
         </div>}

@@ -95,10 +95,46 @@ func finishToolView(tool *turns.ToolEvent, result *probe.ToolResult, elapsed tim
 				tool.OperationID = outcome.OperationID
 			}
 			switch outcome.Status {
-			case "running", "cancel_requested":
+			case "running", "queued", "pending", "cancel_requested":
 				tool.Status = "background"
 			case "failed", "partial", "canceled", "cancelled", "timed_out", "outcome_unknown", "SANDBOX_UNAVAILABLE":
 				tool.Status = "unfinished"
+			}
+		}
+	}
+	if result.Error == "" {
+		// Asynchronous submissions are not done when they return: the durable
+		// job reference says what was started and what was last confirmed.
+		var job struct {
+			JobID       string `json:"job_id"`
+			OperationID string `json:"operation_id"`
+			Status      string `json:"status"`
+		}
+		if json.Unmarshal([]byte(result.Output), &job) == nil && job.Status != "" {
+			switch tool.Name {
+			case "image_generate", "image_edit", "image_status", "image_cancel":
+				if storage.ValidID(job.JobID) {
+					tool.JobKind, tool.JobID, tool.JobStatus = "image", job.JobID, job.Status
+					switch job.Status {
+					case "queued", "pending", "running", "cancel_requested":
+						tool.Status = "background"
+					case "failed", "canceled", "unknown", "discarded":
+						tool.Status = "unfinished"
+					}
+				}
+			case "local_job_start", "local_job_status":
+				if storage.ValidID(job.OperationID) {
+					tool.JobKind, tool.JobID, tool.JobStatus = "local_job", job.OperationID, job.Status
+					tool.OperationID = job.OperationID
+					switch job.Status {
+					case "queued", "pending", "running", "cancel_requested":
+						tool.Status = "background"
+					case "completed", "succeeded":
+						tool.Status = "completed"
+					default:
+						tool.Status = "unfinished"
+					}
+				}
 			}
 		}
 	}

@@ -172,11 +172,7 @@ func pollPending(result ToolResult) bool {
 	if json.Unmarshal(result.Value, &state) != nil {
 		return false
 	}
-	switch state.Status {
-	case "queued", "pending", "running", "cancel_requested":
-		return true
-	}
-	return false
+	return receiptPending(state.Status)
 }
 
 type receiptWaitKey struct{}

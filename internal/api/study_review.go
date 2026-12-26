@@ -42,25 +42,37 @@ func (s *Server) gradeStudyReview(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "练习选项无效")
 			return
 		}
-		if review.CorrectOption == input.Option {
-			writeJSON(w, 200, map[string]any{"correct": true})
-			return
-		}
+		// Validate the quoted source before looking at the answer. A deleted or
+		// changed courseware must answer the same way for a right and a wrong pick.
 		source, _, ref, err := s.courseware.Read(roleID, review.DocumentID, "", review.Start, review.End-review.Start)
 		if err != nil || source.Revision != review.Revision || source.SHA256 != review.SHA256 || ref.Start != review.Start || ref.End != review.End {
 			fail(w, 409, "课件原文已经变化，请重新生成练习")
 			return
 		}
+		digest := sha256.Sum256([]byte(sessionID + "\x00" + item.ID + "\x00" + strconv.Itoa(item.Revision)))
+		reviewKey := fmt.Sprintf("quiz-%x", digest[:16])
+		if review.CorrectOption == input.Option {
+			corrected := false
+			if items, listErr := s.tasks.List(roleID, "reminder"); listErr == nil {
+				for _, task := range items {
+					if task.Key == reviewKey {
+						corrected = true
+						break
+					}
+				}
+			}
+			writeJSON(w, 200, map[string]any{"correct": true, "corrected": corrected, "option": input.Option, "revision": input.Revision})
+			return
+		}
 		now := time.Now().In(s.location)
 		due := now.AddDate(0, 0, 1)
-		digest := sha256.Sum256([]byte(sessionID + "\x00" + item.ID + "\x00" + strconv.Itoa(item.Revision)))
-		task, _, _, err := s.tasks.AddWithReceipt(roleID, "reminder", "复习错题 · "+item.View.Title, fmt.Sprintf("quiz-%x", digest[:16]),
+		task, _, _, err := s.tasks.AddWithReceipt(roleID, "reminder", "复习错题 · "+item.View.Title, reviewKey,
 			fmt.Sprintf("%x", digest), "study_review", "study_review", sessionID, &due, now)
 		if err != nil {
 			taskFailure(w, err)
 			return
 		}
-		writeJSON(w, 200, map[string]any{"correct": false, "review_due": task.DueAt})
+		writeJSON(w, 200, map[string]any{"correct": false, "review_due": task.DueAt, "option": input.Option, "revision": input.Revision})
 		return
 	}
 	surfaceFailure(w, errSurfaceMissing)

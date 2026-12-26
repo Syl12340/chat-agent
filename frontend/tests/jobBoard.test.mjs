@@ -1,17 +1,26 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { collectJobs } from '../src/components/jobBoard.ts'
+import { appendJobPage, inFlight, jobBoardUrl } from '../src/components/jobBoard.ts'
 
-test('job board keeps session identity, shows live jobs first and preserves partial results', async () => {
-  const shared = { kind: 'workspace_shell', id: 'same' }
-  const pages = {
-    a: [{ ...shared, status: 'succeeded', updated: '2026-12-24T04:00:00Z' }],
-    b: [{ ...shared, status: 'running', updated: '2026-12-23T04:00:00Z' }, { id: '', status: 'unavailable' }],
-  }
-  const result = await collectJobs(['a', 'b', 'c', 'd'], async id => {
-    if (pages[id]) return pages[id]
-    throw { status: id === 'c' ? 404 : 503 }
-  }, new AbortController().signal)
-  assert.deepEqual(result.rows.map(job => job.session), ['b', 'a'])
-  assert.equal(result.unavailable, 2)
+test('the job board URL asks the server for one filtered page', () => {
+  assert.equal(jobBoardUrl(false), '/api/jobs?limit=20')
+  assert.equal(jobBoardUrl(true, 'abc', 50), '/api/jobs?limit=50&active=1&cursor=abc')
+})
+
+test('appending a page keeps source identity and drops jobs already shown', () => {
+  const first = [
+    { id: 'a', kind: 'workspace_shell', status: 'running', session: 's1' },
+    { id: 'b', kind: 'web_script', status: 'succeeded', session: 's1' },
+  ]
+  const merged = appendJobPage(first, {
+    items: [
+      { id: 'b', kind: 'web_script', status: 'succeeded', session: 's1' },
+      { id: 'b', kind: 'web_script', status: 'succeeded', session: 's2' },
+      { id: 'c', kind: 'local_job', status: 'queued', session: 's2' },
+    ],
+    next: 'more',
+  })
+  assert.deepEqual(merged.map(job => `${job.session}/${job.id}`), ['s1/a', 's1/b', 's2/b', 's2/c'])
+  assert.equal(inFlight('queued'), true)
+  assert.equal(inFlight('timed_out'), false)
 })

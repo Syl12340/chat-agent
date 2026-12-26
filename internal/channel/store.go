@@ -509,6 +509,41 @@ func (s *Store) InboxForRequest(sessionID, requestID string) (InboxRecord, bool)
 	return InboxRecord{}, false
 }
 
+// LatestInbox returns the most recently received inbox record among ids for
+// this session. A merged batch answers the last message it actually consumed,
+// not whichever request happened to be listed first.
+func (s *Store) LatestInbox(sessionID string, ids []string) (InboxRecord, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return InboxRecord{}, false
+	}
+	wanted := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		wanted[id] = struct{}{}
+	}
+	var found InboxRecord
+	ok := false
+	consider := func(record InboxRecord) {
+		if record.SessionID != sessionID {
+			return
+		}
+		if _, wanted := wanted[record.RequestID]; !wanted {
+			return
+		}
+		if !ok || record.ReceivedAt.After(found.ReceivedAt) {
+			found, ok = record, true
+		}
+	}
+	for _, record := range s.state.Inbox {
+		consider(record)
+	}
+	for _, record := range s.receipts.Inbox {
+		consider(record)
+	}
+	return found, ok
+}
+
 func (s *Store) CreateOutbox(sessionID, requestID, targetID, text string) (OutboxRecord, bool, error) {
 	return s.CreateDelivery(DeliveryIntent{Platform: "onebot-v11", ConversationKind: "private", SessionID: sessionID, RequestID: requestID, TargetID: targetID, Text: text})
 }

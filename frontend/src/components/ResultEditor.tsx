@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { chatStore } from '../store/chatStore.ts'
+import { useEditTransaction } from '../store/editing.ts'
 import css from './Modals.module.css'
 import styles from './WorkspaceJobs.module.css'
 
@@ -42,6 +43,9 @@ function Editor(props: Props & { close: () => void }) {
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState('')
   const [saved, setSaved] = useState(false)
+  // Dirty, saving and a failed save all keep reloads (including a new service
+  // worker taking over another tab) from throwing this copy away.
+  useEditTransaction(dirty || busy)
   useEffect(() => {
     const dialog = ref.current!
     dialog.showModal()
@@ -98,8 +102,12 @@ function Editor(props: Props & { close: () => void }) {
   }
   return <dialog ref={ref} aria-label="编辑成果副本" className={styles.editor}
     onCancel={event => { event.preventDefault(); close() }}>
-    <section className={css.section}>
-      <h3>编辑副本</h3>
+    <header className={styles.editorHead}>
+      <h3>{name.trim() || '编辑副本'}</h3>
+      <span className={styles.editorState} role="status">{busy ? '保存中…' : dirty ? '未保存' : saved ? '已保存' : ''}</span>
+      <button type="button" className={styles.editorClose} aria-label="关闭编辑器" disabled={busy} onClick={close}>×</button>
+    </header>
+    <div className={styles.editorBody}>
       <label className={css.field}>文件名
         <input value={name} disabled={busy} onChange={event => { setName(event.target.value); change() }} />
       </label>
@@ -109,6 +117,8 @@ function Editor(props: Props & { close: () => void }) {
         </label>}
       <p className={css.muted}>「{roleName}」可检索另存的课件。请先移除敏感信息。原件保留。</p>
       {note && <p role="status">{note}</p>}
+    </div>
+    <footer className={styles.editorFoot}>
       {discard ? <div className={css.row}>
         <button className={css.btn} onClick={() => setDiscard(false)}>继续编辑</button>
         <button className={css.btn} onClick={props.close}>放弃修改</button>
@@ -118,6 +128,6 @@ function Editor(props: Props & { close: () => void }) {
           {busy ? '保存中…' : '另存为课件'}
         </button>
       </div>}
-    </section>
+    </footer>
   </dialog>
 }

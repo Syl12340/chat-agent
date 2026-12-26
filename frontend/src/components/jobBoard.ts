@@ -5,33 +5,27 @@ export interface Job {
   status: string
 }
 
-export type BoardJob = Job & { session: string }
+export type BoardJob = Job & { session: string; session_title?: string }
+export interface JobBoardPage { items: BoardJob[]; next?: string; unavailable?: number }
 export const inFlight = (status: string) => ['pending', 'running', 'queued', 'cancel_requested'].includes(status)
 
-// Only fetch summaries. Each session endpoint enforces the same grants as its inspector.
-export async function collectJobs(ids: string[], read: (id: string) => Promise<Job[] | null>, signal: AbortSignal) {
-  const rows: BoardJob[] = []
-  const unavailable = new Set<string>()
-  let index = 0
-  async function next() {
-    while (!signal.aborted && index < ids.length) {
-      const session = ids[index++]!
-      try {
-        const jobs = await read(session)
-        for (const job of jobs || []) {
-          if (!job.id) unavailable.add(session)
-          else rows.push({ ...job, session })
-        }
-      } catch (err) {
-        if (signal.aborted) return
-        // A session without a workspace returns 404.
-        if ((err as { status?: number })?.status !== 404) unavailable.add(session)
-      }
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(3, ids.length) }, next))
-  rows.sort((a, b) => Number(inFlight(b.status)) - Number(inFlight(a.status)) ||
-    (Date.parse(b.updated || '') || 0) - (Date.parse(a.updated || '') || 0) ||
-    a.session.localeCompare(b.session) || a.id.localeCompare(b.id))
-  return { rows, unavailable: unavailable.size }
+// The whole board is filtered, ordered and paged by the server. The client
+// only asks for the next cursor; it never walks session pages by itself.
+export function jobBoardUrl(activeOnly: boolean, cursor = '', limit = 20): string {
+  const query = new URLSearchParams({ limit: String(limit) })
+  if (activeOnly) query.set('active', '1')
+  if (cursor) query.set('cursor', cursor)
+  return `/api/jobs?${query.toString()}`
+}
+
+// Append the next page without showing the same job twice when a job moved
+// between pages while the user was reading.
+export function appendJobPage(current: BoardJob[], page: JobBoardPage): BoardJob[] {
+  const seen = new Set(current.map(job => `${job.session}/${job.kind}/${job.id}`))
+  return [...current, ...page.items.filter(job => {
+    const key = `${job.session}/${job.kind}/${job.id}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })]
 }

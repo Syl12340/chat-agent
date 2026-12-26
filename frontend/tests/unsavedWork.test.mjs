@@ -32,3 +32,21 @@ test('parked images, uploads and pending submissions also block a reload', () =>
   s.draftImages = [{ id: 'local', url: 'blob:y' }]
   assert.equal(s.hasUnsavedWork(), true)
 })
+
+// The result editor's uncommitted Markdown lives only in the page. It registers
+// an edit transaction so a new service worker (another tab clicked refresh)
+// cannot reload the editor away before the save is confirmed.
+test('a registered edit transaction blocks reloads until it ends', () => {
+  const s = new ChatStore()
+  const first = s.beginEdit()
+  assert.equal(s.hasUnsavedWork(), true)
+  const second = s.beginEdit()
+  s.endEdit(first)
+  assert.equal(s.hasUnsavedWork(), true, 'another editor still holds an edit')
+  assert.equal(s.hasPendingEdits(), true)
+  s.endEdit(first)
+  assert.equal(s.hasUnsavedWork(), true, 'ending twice is harmless')
+  s.endEdit(second)
+  assert.equal(s.hasUnsavedWork(), false)
+  assert.equal(s.hasPendingEdits(), false)
+})

@@ -25,16 +25,22 @@ var ErrLimit = errors.New("turn queue or ledger limit reached")
 var ErrNotFound = errors.New("request not found")
 
 type ToolEvent struct {
-	OperationID string                 `json:"operation_id,omitempty"`
-	ID          string                 `json:"id"`
-	Name        string                 `json:"name"`
-	Arguments   string                 `json:"arguments,omitempty"`
-	Output      string                 `json:"output,omitempty"`
-	Error       string                 `json:"error,omitempty"`
-	View        *probe.ToolView        `json:"view,omitempty"`
-	Status      string                 `json:"status,omitempty"`
-	ElapsedMS   *int64                 `json:"elapsed_ms,omitempty"`
-	Approval    *probe.ApprovalRequest `json:"approval,omitempty"`
+	OperationID string `json:"operation_id,omitempty"`
+	// JobKind/JobID/JobStatus keep a durable reference to an asynchronous job
+	// (image render, local endpoint task) so the UI does not have to re-parse a
+	// possibly truncated output to find it or its last confirmed status.
+	JobKind   string                 `json:"job_kind,omitempty"`
+	JobID     string                 `json:"job_id,omitempty"`
+	JobStatus string                 `json:"job_status,omitempty"`
+	ID        string                 `json:"id"`
+	Name      string                 `json:"name"`
+	Arguments string                 `json:"arguments,omitempty"`
+	Output    string                 `json:"output,omitempty"`
+	Error     string                 `json:"error,omitempty"`
+	View      *probe.ToolView        `json:"view,omitempty"`
+	Status    string                 `json:"status,omitempty"`
+	ElapsedMS *int64                 `json:"elapsed_ms,omitempty"`
+	Approval  *probe.ApprovalRequest `json:"approval,omitempty"`
 }
 
 // TurnOrigin is the immutable delivery audience captured when a request enters

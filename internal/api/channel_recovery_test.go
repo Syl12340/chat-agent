@@ -72,7 +72,7 @@ func TestChannelRecoveryAcrossDisplayWindow(t *testing.T) {
 		}
 	}
 	record, ok, err := store.ClaimPending()
-	if err != nil || !ok || !s.deliveryAllowed(store, record) || record.ReplyTo != "m-root-event" || len(store.QueuedInbox()) != 0 || record.Text == "" {
+	if err != nil || !ok || !s.deliveryAllowed(store, record) || record.ReplyTo != "m-second-event" || len(store.QueuedInbox()) != 0 || record.Text == "" {
 		t.Fatalf("delivery=%+v err=%v", record, err)
 	}
 	if _, again, _ := store.ClaimPending(); again {

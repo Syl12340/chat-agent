@@ -42,6 +42,9 @@ export interface DecisionRecord {
 export interface ToolEvent {
   id: string
   operation_id?: string
+  job_kind?: string
+  job_id?: string
+  job_status?: string
   name: string
   arguments?: string
   output?: string

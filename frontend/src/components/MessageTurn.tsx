@@ -58,6 +58,8 @@ export interface MessageTurnProps {
   onOpenCoursewareExcerpt?: (excerpt: CoursewareExcerptData) => void
   onOpenWorkspaceFile?: (file: WorkspaceFileLink) => void
   onLookupOperation?: (toolName: string, operationId: string) => void
+  onCancelImageJob?: (tool: ToolEvent) => void
+  onCheckImageJob?: (tool: ToolEvent) => void
   onInspectOutput?: (title: string, content: string) => void
   onFillDraft?: (text: string) => void
   getApprovalBinding?: (tool: ToolEvent, request: ApprovalRequest) => ApprovalBinding | undefined
@@ -200,6 +202,8 @@ export function MessageTurn({
   onOpenCoursewareExcerpt,
   onOpenWorkspaceFile,
   onLookupOperation,
+  onCancelImageJob,
+  onCheckImageJob,
   onInspectOutput,
   onFillDraft,
   getApprovalBinding,
@@ -261,6 +265,8 @@ export function MessageTurn({
             {...(onOpenCoursewareExcerpt ? { onOpenCoursewareExcerpt } : {})}
             {...(onOpenWorkspaceFile ? { onOpenWorkspaceFile } : {})}
             {...(onLookupOperation ? { onLookupOperation } : {})}
+            {...(onCancelImageJob ? { onCancelImageJob } : {})}
+            {...(onCheckImageJob ? { onCheckImageJob } : {})}
             {...(onInspectOutput ? { onInspectOutput } : {})}
             {...(getApprovalBinding ? { getApprovalBinding } : {})}
           />

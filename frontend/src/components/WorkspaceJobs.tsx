@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { collectJobs, inFlight, type BoardJob, type Job } from './jobBoard.ts'
+import { appendJobPage, inFlight, jobBoardUrl, type BoardJob, type JobBoardPage, type Job } from './jobBoard.ts'
 import { ResultEditor } from './ResultEditor.tsx'
 import { MenuIcon } from './MenuIcon.tsx'
 import { chatStore, useChatStore } from '../store/chatStore.ts'
@@ -11,6 +11,7 @@ interface Detail {
   status: string
   operation_id?: string
   artifacts?: number
+  artifacts_pending?: number
   files?: WorkspaceFileLink[]
   device_id?: string
   output?: string
@@ -47,23 +48,22 @@ type Cursor = { out: number; err: number }
 const start: Cursor = { out: 0, err: 0 }
 
 const kinds = { workspace_shell: '工作区命令', local_job: '本地设备', web_script: '网页脚本' }
-const pageSize = 12
 
 export function JobBoard() {
   const snap = useChatStore()
-  const [page, setPage] = useState(0)
   const [refresh, setRefresh] = useState(0)
   const [activeOnly, setActiveOnly] = useState(false)
-  const [result, setResult] = useState<Awaited<ReturnType<typeof collectJobs>>>()
+  const [items, setItems] = useState<BoardJob[]>([])
+  const [next, setNext] = useState('')
+  const [unavailable, setUnavailable] = useState(0)
+  const [loaded, setLoaded] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [opening, setOpening] = useState(false)
   const [error, setError] = useState('')
   const mounted = useRef(false)
-  const pages = Math.max(1, Math.ceil(snap.sessions.length / pageSize))
-  const current = Math.min(page, pages - 1)
-  const group = snap.sessions.slice(current * pageSize, (current + 1) * pageSize)
-  const ids = JSON.stringify(group.filter(item => !item.unavailable).map(item => item.id))
-  const titles = new Map(group.map(item => [item.id, item.title || '未命名对话']))
+  const itemCount = useRef(0)
+  itemCount.current = items.length
   useEffect(() => {
     mounted.current = true
     return () => { mounted.current = false }
@@ -71,20 +71,56 @@ export function JobBoard() {
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
-    let timer: ReturnType<typeof setTimeout>
     async function load() {
-      const data = await collectJobs(JSON.parse(ids), id =>
-        chatStore.client.json<Job[]>(`/api/sessions/${encodeURIComponent(id)}/operations`, { signal }), signal)
-      if (signal.aborted) return
-      setResult(data)
-      setLoading(false)
-      if (data.rows.some(row => inFlight(row.status))) timer = setTimeout(load, 10000)
+      setLoading(true)
+      try {
+        const limit = Math.min(50, Math.max(20, itemCount.current))
+        const page = await chatStore.client.json<JobBoardPage>(jobBoardUrl(activeOnly, '', limit), { signal })
+        if (signal.aborted) return
+        setItems(page.items || [])
+        setNext(page.next || '')
+        setUnavailable(page.unavailable || 0)
+        setError('')
+        setLoaded(true)
+      } catch (err) {
+        if (!signal.aborted) setError((err as Error).message || '无法读取作业列表')
+      } finally {
+        if (!signal.aborted) setLoading(false)
+      }
     }
-    setLoading(true)
-    setResult(undefined)
     void load()
-    return () => { controller.abort(); clearTimeout(timer) }
-  }, [ids, refresh])
+    // Poll even when nothing is in flight so a job started later is discovered
+    // without reopening this page. Hidden tabs stay quiet and refresh on focus.
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') setRefresh(i => i + 1)
+    }, 10000)
+    const reload = () => setRefresh(i => i + 1)
+    const visible = () => { if (document.visibilityState === 'visible') reload() }
+    window.addEventListener('focus', reload)
+    document.addEventListener('visibilitychange', visible)
+    return () => {
+      controller.abort()
+      clearInterval(timer)
+      window.removeEventListener('focus', reload)
+      document.removeEventListener('visibilitychange', visible)
+    }
+  }, [activeOnly, refresh])
+
+  async function loadMore() {
+    if (!next || loadingMore) return
+    setLoadingMore(true)
+    try {
+      const page = await chatStore.client.json<JobBoardPage>(jobBoardUrl(activeOnly, next), {})
+      if (!mounted.current) return
+      setItems(current => appendJobPage(current, page))
+      setNext(page.next || '')
+      setUnavailable(page.unavailable || 0)
+    } catch (err) {
+      if (mounted.current) setError((err as Error).message || '无法读取更多作业')
+    } finally {
+      if (mounted.current) setLoadingMore(false)
+    }
+  }
 
   async function open(job: BoardJob) {
     setError('')
@@ -103,8 +139,7 @@ export function JobBoard() {
     }
   }
 
-  const rows = result?.rows.filter(job => titles.has(job.session) && (!activeOnly || inFlight(job.status))) || []
-  const unavailable = (result?.unavailable || 0) + group.filter(item => item.unavailable).length
+  const titleOf = (job: BoardJob) => job.session_title || snap.sessions.find(item => item.id === job.session)?.title || '未命名对话'
   return <section className={css.section} aria-label="跨会话作业">
     <div className={jobCSS.filters}>
       <div role="group" aria-label="作业状态">
@@ -113,25 +148,25 @@ export function JobBoard() {
       </div>
       <button type="button" aria-label="刷新作业" disabled={loading} onClick={() => setRefresh(i => i + 1)}><MenuIcon name="reset" size={18} /></button>
     </div>
-    {pages > 1 && <div className={css.row}>
-      <button type="button" className={css.btn} disabled={!current} onClick={() => setPage(current - 1)}>上一组</button>
-      <span>第 {current + 1} / {pages} 组会话</span>
-      <button type="button" className={css.btn} disabled={current + 1 >= pages} onClick={() => setPage(current + 1)}>下一组</button>
-    </div>}
     {error && <p className={css.error} role="alert">{error}</p>}
-    {unavailable > 0 && <p role="status" className={css.muted}>{unavailable} 个会话的作业列表不完整</p>}
-    {!result ? <p role="status">正在汇总作业…</p> : !rows.length && <p className={css.muted}>
-      {activeOnly ? '当前范围没有可见的进行中作业' : '当前范围没有可见的近期作业'}
+    {unavailable > 0 && <p role="status" className={css.muted}>{unavailable} 个执行端的作业列表不完整</p>}
+    {!loaded ? <p role="status">正在汇总作业…</p> : !items.length && <p className={css.muted}>
+      {activeOnly ? '当前没有进行中的作业' : '当前没有可见的近期作业'}
     </p>}
-    {rows.map(job => <button type="button" className={jobCSS.job} key={`${job.session}/${job.kind}/${job.id}`}
+    {items.map(job => <button type="button" className={jobCSS.job} key={`${job.session}/${job.kind}/${job.id}`}
       disabled={opening || snap.isLoading || snap.isSubmitting || snap.isCompacting || snap.imageBusy}
       title="在原会话打开作业" onClick={() => void open(job)}>
-      <span><b>{titles.get(job.session)}</b><small>{kinds[job.kind]} · {job.id.slice(0, 8)}</small></span>
+      <span><b>{titleOf(job)}</b><small>{kinds[job.kind]} · {job.id.slice(0, 8)}</small></span>
       <span data-live={inFlight(job.status)}>{labels[job.status] || job.status}
         <small>{job.updated && new Date(job.updated).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</small>
       </span>
       <MenuIcon name="next" size={15} />
     </button>)}
+    {next && <div className={css.row}>
+      <button type="button" className={css.btn} disabled={loadingMore} onClick={() => void loadMore()}>
+        {loadingMore ? '正在加载…' : '加载更多作业'}
+      </button>
+    </div>}
   </section>
 }
 
@@ -228,6 +263,9 @@ export function WorkspaceJobDetail({ session, kind, id, onChange }: {
       <span>打开</span>
     </button>)}
     {missing && <div role="status">部分文件暂时无法取回，请刷新原作业。</div>}
+    {local && (detail.artifacts_pending || 0) > 0 && <div role="status">
+      {detail.artifacts_pending} 个附件待补交：命令已经结束，恢复原文件后只补传附件，不会重跑命令。
+    </div>}
     <div className={jobCSS.meta}>{[detail.device_id, `作业 ${id}`,
       detail.exit_code !== undefined ? '退出码 ' + detail.exit_code : '', detail.network ? networkNames[detail.network] || detail.network : '',
     ].filter(Boolean).join(' · ')}</div>

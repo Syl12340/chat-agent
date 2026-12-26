@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import clsx from 'clsx'
 import { chatStore } from '../../store/chatStore.ts'
+import { useEditTransaction } from '../../store/editing.ts'
 import css from '../Modals.module.css'
 import { useSectionRequest, type SectionProps } from './useSectionRequest.ts'
 
@@ -17,6 +18,7 @@ export function LifeSection({ roleId }: SectionProps) {
   const [episodes, setEpisodes] = useState<EpisodeItem[]>([])
   const [episodeTitle, setEpisodeTitle] = useState('')
   const [episodeContent, setEpisodeContent] = useState('')
+  useEditTransaction(Boolean(episodeTitle.trim() || episodeContent.trim()))
   const { msg, setMsg, reload } = useSectionRequest(async (read, signal) => {
     const list = await read<EpisodeItem[]>(`/api/episodes?role_id=${encodeURIComponent(roleId)}`)
     if (signal.aborted) return

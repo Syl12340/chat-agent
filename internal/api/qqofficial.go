@@ -228,14 +228,11 @@ func (q *qqOfficialIntegration) TurnCompleted(_ context.Context, item TurnComple
 	if item.Origin.Kind == "channel" && (item.Origin.AccountID != mapping.Key.AccountID || item.Origin.ConversationKind != mapping.Key.ConversationKind || item.Origin.ConversationID != mapping.Key.ConversationID) {
 		return nil
 	}
-	var origin channelstore.InboxRecord
-	originFound := false
-	for _, requestID := range append(append([]string{}, item.RequestIDs...), item.RequestID) {
-		if candidate, found := q.store.InboxForRequest(item.SessionID, requestID); found {
-			origin, originFound = candidate, true
-			break
-		}
-	}
+	// A merged batch answers the last message that was actually consumed, not
+	// whichever request is listed first. The source also lets the outbox check
+	// whether the person wrote again while this answer was being prepared.
+	requestIDs := append(append([]string{}, item.RequestIDs...), item.RequestID)
+	origin, originFound := q.store.LatestInbox(item.SessionID, requestIDs)
 	if !originFound {
 		return nil
 	}
@@ -243,7 +240,7 @@ func (q *qqOfficialIntegration) TurnCompleted(_ context.Context, item TurnComple
 	if text == "" {
 		text = "回复包含只能在 chat-agent 应用内显示的内容，请在应用中查看。"
 	}
-	intent := channelstore.DeliveryIntent{Platform: mapping.Key.Platform, AccountID: mapping.Key.AccountID, ConversationKind: mapping.Key.ConversationKind, SessionID: item.SessionID, RequestID: item.RequestID, TargetID: mapping.Key.ConversationID, ReplyTo: origin.ExternalID, Text: text}
+	intent := channelstore.DeliveryIntent{Platform: mapping.Key.Platform, AccountID: mapping.Key.AccountID, ConversationKind: mapping.Key.ConversationKind, SessionID: item.SessionID, RequestID: item.RequestID, TargetID: mapping.Key.ConversationID, ReplyTo: origin.ExternalID, ReplySource: &origin, Text: text}
 	if _, _, err := q.store.SettleDelivery(intent, item.RequestIDs); err != nil {
 		return err
 	}

@@ -59,15 +59,18 @@ func TaskDigest(task Task) string {
 }
 
 type Receipt struct {
-	Protocol      string         `json:"protocol"`
-	OperationID   string         `json:"operation_id"`
-	RequestSHA256 string         `json:"request_sha256"`
-	Status        string         `json:"status"`
-	Output        string         `json:"output,omitempty"`
-	Entries       []string       `json:"entries,omitempty"`
-	Artifacts     []Artifact     `json:"artifacts,omitempty"`
-	Error         string         `json:"error,omitempty"`
-	StartedAt     time.Time      `json:"started_at"`
-	CompletedAt   time.Time      `json:"completed_at"`
-	Guard         map[string]any `json:"guard"`
+	Protocol      string     `json:"protocol"`
+	OperationID   string     `json:"operation_id"`
+	RequestSHA256 string     `json:"request_sha256"`
+	Status        string     `json:"status"`
+	Output        string     `json:"output,omitempty"`
+	Entries       []string   `json:"entries,omitempty"`
+	Artifacts     []Artifact `json:"artifacts,omitempty"`
+	// PendingArtifacts names the artifact digests the server has not received
+	// yet. The command has finished; only attachment delivery is outstanding.
+	PendingArtifacts []string       `json:"pending_artifacts,omitempty"`
+	Error            string         `json:"error,omitempty"`
+	StartedAt        time.Time      `json:"started_at"`
+	CompletedAt      time.Time      `json:"completed_at"`
+	Guard            map[string]any `json:"guard"`
 }

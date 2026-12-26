@@ -370,11 +370,26 @@ func (s *Server) imageControlTools(session string) []probe.Tool {
 				if err := toolInput(raw, &args); err != nil {
 					return probe.ToolResult{}, err
 				}
-				job, err := s.lookupImageJob(ctx, session, args.ID, operation.cancel)
-				if err != nil {
-					return probe.ToolResult{}, errors.New("无法查询此会话的图像作业")
+				if operation.cancel {
+					job, err := s.lookupImageJob(ctx, session, args.ID, true)
+					if err != nil {
+						return probe.ToolResult{}, errors.New("无法查询此会话的图像作业")
+					}
+					return imageJobResult(job)
 				}
-				return imageJobResult(job)
+				// Status reads are idempotent and scoped: let the host park the
+				// turn while the image is still rendering instead of spending one
+				// model request per poll.
+				read := func(ctx context.Context) (string, error) {
+					job, err := s.lookupImageJob(ctx, session, args.ID, false)
+					if err != nil {
+						return "", errors.New("无法查询此会话的图像作业")
+					}
+					result, err := imageJobResult(job)
+					return result.Output, err
+				}
+				value, err := probe.AwaitReceipt(ctx, read)
+				return probe.ToolResult{Output: value}, err
 			},
 		})
 	}

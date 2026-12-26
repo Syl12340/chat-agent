@@ -17,6 +17,7 @@ import { AuthOverlay } from '../components/AuthOverlay.tsx'
 import { ComposerDock } from '../components/ComposerDock.tsx'
 import { LayoutShell } from '../components/LayoutShell.tsx'
 import { MessageTurn } from '../components/MessageTurn.tsx'
+import { extractImageJobId } from '../components/toolMeta.ts'
 import { PersistentSurfaceCard, PresentationView } from '../components/PresentationView.tsx'
 import { detachedSurfaces } from '../components/surfaceAttachment.ts'
 import { applyThemePreference, readThemePreference, SettingsModal } from '../components/SettingsModal.tsx'
@@ -174,6 +175,18 @@ function ChatApp() {
       document.documentElement.removeAttribute('data-short-viewport')
       document.documentElement.style.removeProperty('--ca-viewport-height')
     }
+  }, [])
+
+  useEffect(() => {
+    // Only an uncommitted edit (composer draft, image or a registered editor
+    // such as the result copy) asks the browser to confirm leaving the page.
+    const leaveWarning = (event: BeforeUnloadEvent) => {
+      if (!chatStore.hasUnsavedWork()) return
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', leaveWarning)
+    return () => window.removeEventListener('beforeunload', leaveWarning)
   }, [])
 
   useEffect(() => {
@@ -434,10 +447,11 @@ function ChatApp() {
       <strong>{job.status === 'queued' ? '排队中' : job.status === 'cancel_requested' ? '正在取消' : job.status === 'running' ? '运行中' : '等待中'}</strong>
     </button>
   ))
+  const updateBlocked = chatStore.hasUnsavedWork()
   const updateNotice = (updateReady || (snap.config?.version && snap.config.version !== __CA_RELEASE__)) && (
     <div className={appCss.noticeBar} role="status">
-      <span>界面已更新</span>
-      <button type="button" disabled={updating || snap.isStreaming || chatStore.hasUnsavedWork()}
+      <span>{updateBlocked ? '更新已就绪，保存后刷新' : '界面已更新'}</span>
+      <button type="button" disabled={updating || snap.isStreaming || updateBlocked}
         onClick={() => void refreshShell()}>{updating ? '正在刷新…' : '刷新界面'}</button>
     </div>
   )
@@ -576,7 +590,7 @@ function ChatApp() {
                     waiting ? `等待 ${jobs.length} 项作业` : '',
                     queuedTurns.length ? queuedTurns.length + ' 条待发' : '',
                     snap.pendingSubmission ? ({ submitting: '发送中', rejected: '未送达', uncertain: '待确认' })[snap.pendingSubmission.phase] : '',
-                    updateNotice ? '界面已更新' : '',
+                    updateNotice ? (updateBlocked ? '更新已就绪，保存后刷新' : '界面已更新') : '',
                   ].filter(Boolean).join(' · ')}</span>
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m6 15 6-6 6 6" /></svg>
                 </>}>
@@ -733,6 +747,14 @@ function ChatApp() {
                 onOpenCoursewareExcerpt={excerpt => chatStore.openCoursewareExcerptDrawer(excerpt)}
                 onOpenWorkspaceFile={file => void chatStore.openArtifact({ name: file.name, download: file.download_url })}
                 onLookupOperation={(name, opId) => void chatStore.lookupOperationInDrawer(name, opId)}
+                onCancelImageJob={tool => {
+                  const jobId = extractImageJobId(tool)
+                  if (jobId) void chatStore.cancelImageJob(jobId)
+                }}
+                onCheckImageJob={tool => {
+                  const jobId = extractImageJobId(tool)
+                  if (jobId) void chatStore.openImageJob(jobId)
+                }}
                 onInspectOutput={(title, content) => chatStore.openTextInDrawer(title, content)}
                 onFillDraft={appendDraft}
                 getApprovalBinding={chatStore.getApprovalBinding}

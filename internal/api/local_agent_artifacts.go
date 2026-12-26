@@ -74,6 +74,7 @@ func (s *Server) uploadLocalArtifact(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "artifact storage unavailable")
 		return
 	}
+	s.localQueue.artifactUploaded(op, dir)
 	w.WriteHeader(204)
 }
 

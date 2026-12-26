@@ -240,7 +240,9 @@ export function parseWorkspaceFileOutput(data: ToolEvent): WorkspaceFileLink | n
 }
 
 export function extractOperationId(data: ToolEvent): string | null {
-  if ((data.name !== 'workspace_shell' && data.name !== 'web_script') || data.error) return null
+  const allowed = data.name === 'workspace_shell' || data.name === 'web_script' ||
+    data.name === 'local_job_start' || data.name === 'local_job_status'
+  if (!allowed || data.error) return null
   if (data.operation_id && /^[a-z0-9_-]{1,128}$/i.test(data.operation_id)) return data.operation_id
   for (const raw of [data.receipt, data.output]) {
     if (!raw) continue
@@ -254,4 +256,19 @@ export function extractOperationId(data: ToolEvent): string | null {
     }
   }
   return null
+}
+
+// Image jobs use their own job_id (a 32-hex id) and a separate HTTP endpoint.
+// Prefer the durable reference on the tool event; fall back to the receipt only
+// when an older event has no job fields.
+export function extractImageJobId(data: ToolEvent): string {
+  if (data.job_kind === 'image' && data.job_id && /^[a-f0-9]{32}$/.test(data.job_id)) return data.job_id
+  if (data.error) return ''
+  try {
+    const parsed = JSON.parse(data.output || '') as { job_id?: unknown }
+    if (typeof parsed?.job_id === 'string' && /^[a-f0-9]{32}$/.test(parsed.job_id)) return parsed.job_id
+  } catch {
+    // Not a job receipt.
+  }
+  return ''
 }
