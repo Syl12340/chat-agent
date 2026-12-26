@@ -40,6 +40,8 @@ export interface ComposerDockProps {
   onStop: () => void
   /** Optional footer slot for context/usage indicator pill. */
   usageBadge?: React.ReactNode
+  /** Optional status capsule rendered just above the composer. */
+  statusPill?: React.ReactNode
 }
 
 /**
@@ -74,6 +76,7 @@ export function ComposerDock({
   onSupplement,
   onStop,
   usageBadge,
+  statusPill,
 }: ComposerDockProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -117,6 +120,7 @@ export function ComposerDock({
 
   return (
     <div className={css.dockWrap}>
+      {statusPill}
       <form
         className={clsx(css.capsule, isStreaming && css.capsuleStreaming)}
         onSubmit={event => {

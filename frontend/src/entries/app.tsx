@@ -21,6 +21,10 @@ import { extractImageJobId } from '../components/toolMeta.ts'
 import { PersistentSurfaceCard, PresentationView } from '../components/PresentationView.tsx'
 import { detachedSurfaces } from '../components/surfaceAttachment.ts'
 import { applyThemePreference, readThemePreference, SettingsModal } from '../components/SettingsModal.tsx'
+import { StatusCapsuleView } from '../components/StatusCapsule.tsx'
+import { countPendingApprovals, statusCapsule } from '../components/statusCapsule.ts'
+import { resolveVoiceMode, startWebSpeech, webSpeechAvailable } from '../components/voiceInput.ts'
+import { jobBoardUrl } from '../components/jobBoard.ts'
 import modalCss from '../components/Modals.module.css'
 import { chatStore, useChatStore } from '../store/chatStore.ts'
 import type { PresentationEffect, PersistentSurfaceItem } from '../types/events.ts'
@@ -101,6 +105,39 @@ function ChatApp() {
     }, 6000)
     return () => window.clearInterval(timer)
   }, [backgroundActive, snap.authenticated])
+  // The capsule only reports what is already true: a tiny poll keeps the
+  // background-job count the same one the job board would show.
+  const [activeJobs, setActiveJobs] = useState(0)
+  useEffect(() => {
+    if (!snap.authenticated || !snap.token) { setActiveJobs(0); return }
+    let cancelled = false
+    let busy = false
+    const poll = async () => {
+      if (busy || document.hidden) return
+      busy = true
+      try {
+        const page = await chatStore.client.json<{ items?: unknown[] }>(jobBoardUrl(true, '', 5))
+        if (!cancelled) setActiveJobs(Array.isArray(page?.items) ? page.items.length : 0)
+      } catch {
+        // Keep the last confirmed count; the capsule is only a hint.
+      } finally {
+        busy = false
+      }
+    }
+    void poll()
+    const timer = window.setInterval(() => { void poll() }, 15000)
+    return () => { cancelled = true; window.clearInterval(timer) }
+  }, [snap.authenticated, snap.token, snap.currentSessionId])
+  const pendingApprovals = useMemo(() => countPendingApprovals(snap.turns), [snap.turns])
+  const capsule = statusCapsule({
+    isStreaming: snap.isStreaming || snap.isSubmitting,
+    transportPhase: snap.transport?.phase,
+    approvalPending: pendingApprovals,
+    activeJobs,
+  })
+  const [voiceListening, setVoiceListening] = useState(false)
+  const voiceSessionRef = useRef<{ stop: () => void } | null>(null)
+  useEffect(() => () => { voiceSessionRef.current?.stop(); voiceSessionRef.current = null }, [])
   const dismissTopLayerRef = useRef<() => boolean>(() => false)
 
   useEffect(() => {
@@ -314,6 +351,37 @@ function ChatApp() {
 
   const selectedModelOption = snap.modelState.models.find(m => m.id === snap.modelState.model)
   const nativeShell = typeof navigator !== 'undefined' && /ChatAgentAndroid\//.test(navigator.userAgent)
+  const voiceMode = resolveVoiceMode({ native: nativeShell, webSpeech: webSpeechAvailable() })
+  const handleVoiceInput = () => {
+    const session = snap.currentSessionId
+    if (voiceMode === 'web') {
+      if (voiceListening) { voiceSessionRef.current?.stop(); return }
+      const started = startWebSpeech({
+        onText: text => { if (chatStore.getSnapshot().currentSessionId === session) appendDraft(text) },
+        onEnd: () => setVoiceListening(false),
+        onError: message => chatStore.setNotice(message),
+      })
+      if (!started) { chatStore.setNotice('无法启动浏览器语音识别，请改用键盘语音输入。'); return }
+      voiceSessionRef.current = started
+      setVoiceListening(true)
+      return
+    }
+    const voice = (window as unknown as { ChatAndroidVoice?: { recognize: () => Promise<{ text?: string; available?: boolean; canceled?: boolean }> } }).ChatAndroidVoice
+    if (!voice) { chatStore.setNotice('语音服务尚未就绪，可使用键盘语音输入。'); return }
+    void voice.recognize().then(result => {
+      if (result.text && chatStore.getSnapshot().currentSessionId === session) appendDraft(result.text)
+    }).catch(error => chatStore.setNotice(error.message))
+  }
+  const capsuleClick = () => {
+    if (!capsule) return
+    if (capsule.kind === 'running') {
+      chatStore.closeArtifactDrawer()
+      setLibraryTarget(undefined)
+      setLibraryTab('jobs')
+    } else if (capsule.kind === 'awaiting_approval') {
+      document.querySelector('[data-tool-status="approval_required"]')?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    }
+  }
   const hostControlVisible = Boolean(
     snap.config?.device_admin &&
     snap.hostTools?.configured &&
@@ -654,15 +722,8 @@ function ChatApp() {
               onSelectModelThinking={(model, thinking) => chatStore.selectModelThinking(model, thinking)}
               drafts={snap.draftImages.map(d => ({ id: d.id, url: d.url }))}
               imageHint={snap.imageHint}
-              canVoiceInput={nativeShell}
-              onVoiceInput={() => {
-                const session = snap.currentSessionId
-                const voice = (window as unknown as {ChatAndroidVoice?: {recognize:()=>Promise<{text?:string;available?:boolean;canceled?:boolean}>}}).ChatAndroidVoice
-                if(!voice){chatStore.setNotice('语音服务尚未就绪，可使用键盘语音输入。');return}
-                void voice.recognize().then(result => {
-                  if (result.text && chatStore.getSnapshot().currentSessionId === session) appendDraft(result.text)
-                }).catch(error => chatStore.setNotice(error.message))
-              }}
+              canVoiceInput={voiceMode !== 'none'}
+              onVoiceInput={handleVoiceInput}
               canPickImages={Boolean(selectedModelOption?.vision)}
               canPickCamera={!nativeShell && typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches && Boolean(selectedModelOption?.vision)}
               canPickCourseware={Boolean(snap.config)}
@@ -678,6 +739,7 @@ function ChatApp() {
                 setLibraryTab('courseware')
               }}
               {...(usageBadge ? { usageBadge } : {})}
+              {...(capsule ? { statusPill: <StatusCapsuleView capsule={capsule} onClick={capsuleClick} /> } : {})}
               onSend={() => {
                 setFollowBottom(true)
                 void chatStore.sendTurn()

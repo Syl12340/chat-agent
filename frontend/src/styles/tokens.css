@@ -63,6 +63,17 @@
   --scrim-backdrop: light-dark(rgba(15, 17, 21, 0.38), rgba(0, 0, 0, 0.68));
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
 
+  /* 语义状态：模型思考 / 后台运行 / 等待审批 / 重连（克制：只染小圆点与描边） */
+  --state-thinking: light-dark(#6b57d2, #b8a6ff);
+  --state-thinking-soft: light-dark(#efebff, #2a2445);
+  --state-running: light-dark(#0b7a75, #6fd6cf);
+  --state-running-soft: light-dark(#e0f5f2, #123230);
+  --state-awaiting: light-dark(#9a5b00, #ffd27a);
+  --state-awaiting-soft: light-dark(#fff1d6, #3a2c10);
+  --state-reconnecting: light-dark(#6b7280, #b3bac5);
+  --state-reconnecting-soft: light-dark(#eef0f4, #24282e);
+  --state-beat: 1.6s;
+
   /* 渐进迁移期兼容映射：让现有未迁移页面片断同步使用统一语义色 */
   --surface: var(--surface-canvas);
   --surface-low: var(--surface-sidebar);
@@ -94,5 +105,6 @@
   :root {
     --dur-fast: 1ms;
     --dur-medium: 1ms;
+    --state-beat: 0s;
   }
 }

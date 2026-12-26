@@ -1,0 +1,76 @@
+.wrap {
+  display: flex;
+  justify-content: center;
+  margin: 0 auto 8px;
+  max-width: var(--canvas-max-width, 740px);
+}
+
+.capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-radius: var(--radius-pill, 999px);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-card, #f8fafd);
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  line-height: 1.25;
+  cursor: default;
+}
+
+button.capsule { cursor: pointer; }
+button.capsule:hover { background: var(--surface-hover); }
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--state-reconnecting, #6b7280);
+  flex: none;
+}
+
+.label { font-weight: 500; }
+.detail { opacity: 0.72; }
+
+/* thinking: a slow breath, not a spinner */
+.thinking .capsule { border-color: var(--state-thinking); background: var(--state-thinking-soft); color: var(--ink-primary); }
+.thinking .dot { background: var(--state-thinking); animation: thinking-breath var(--state-beat, 1.6s) ease-in-out infinite; }
+
+/* running: a steady, slightly faster beat for background work */
+.running .capsule { border-color: var(--state-running); background: var(--state-running-soft); color: var(--ink-primary); }
+.running .dot { background: var(--state-running); animation: running-beat var(--state-beat, 1.6s) ease-in-out infinite; }
+
+/* awaiting approval: a soft ring so it is noticeable without shaking */
+.awaiting_approval .capsule { border-color: var(--state-awaiting); background: var(--state-awaiting-soft); color: var(--ink-primary); }
+.awaiting_approval .dot { background: var(--state-awaiting); animation: awaiting-ring var(--state-beat, 1.6s) ease-out infinite; }
+
+/* reconnecting: a muted blink */
+.reconnecting .capsule { border-color: var(--state-reconnecting); background: var(--state-reconnecting-soft); }
+.reconnecting .dot { background: var(--state-reconnecting); animation: reconnecting-blink var(--state-beat, 1.6s) steps(2, jump-none) infinite; }
+
+@keyframes thinking-breath {
+  0%, 100% { transform: scale(0.8); opacity: 0.55; }
+  50% { transform: scale(1.15); opacity: 1; }
+}
+
+@keyframes running-beat {
+  0%, 100% { transform: scale(0.9); opacity: 0.65; }
+  50% { transform: scale(1.25); opacity: 1; }
+}
+
+@keyframes awaiting-ring {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--state-awaiting) 45%, transparent); }
+  70% { box-shadow: 0 0 0 6px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+
+@keyframes reconnecting-blink {
+  0% { opacity: 0.3; }
+  100% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dot, .capsule { animation: none !important; }
+  .reconnecting .dot { opacity: 0.8; }
+}

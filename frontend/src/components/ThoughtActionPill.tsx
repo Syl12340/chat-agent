@@ -196,7 +196,7 @@ function ToolTimelineStep({
   }
 
   return (
-    <div className={css.step}>
+    <div className={css.step} data-tool-status={desc.status}>
       <button
         type="button"
         className={css.stepHeader}
