@@ -234,12 +234,14 @@ function ChatUIBlockView({
   onCopy,
   onFillDraft,
   onGrade,
+  onSubmit,
 }: {
   def: ChatUIDef
   rawSource: string
   onCopy?: ((text: string) => void) | undefined
   onFillDraft?: ((text: string) => void) | undefined
   onGrade?: ((choice: string) => Promise<string>) | undefined
+  onSubmit?: ((payload: Record<string, unknown>) => Promise<boolean>) | undefined
 }) {
   const [choice, setChoice] = useState('')
   const radioGroup = useId()
@@ -247,6 +249,8 @@ function ChatUIBlockView({
   const [copied, setCopied] = useState(false)
   const [grade, setGrade] = useState('')
   const [grading, setGrading] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [submitted, setSubmitted] = useState(false)
   // One attempt is one submitted option. Changing the choice invalidates the
   // answer already shown and any response still on its way.
   const attempt = useRef(0)
@@ -358,6 +362,28 @@ function ChatUIBlockView({
             </button>
           </div>
         )}
+        {onSubmit && (
+          <div className={css.chatUiActions}>
+            <button
+              type="button"
+              className={css.codeBtn}
+              disabled={!allFilled || submitting}
+              onClick={() => {
+                if (submitting) return
+                setSubmitting(true)
+                setSubmitted(false)
+                const answer: Record<string, string> = {}
+                for (const f of formFields) answer[f.id || ''] = (fields[f.id || ''] || '').trim()
+                void onSubmit({ component: def.id, fields: answer })
+                  .then(ok => setSubmitted(Boolean(ok)))
+                  .finally(() => setSubmitting(false))
+              }}
+            >
+              {submitting ? '提交中…' : submitted ? '已提交' : '提交答案'}
+            </button>
+            {submitted && <span role="status">已收到你的作答，继续推演中。</span>}
+          </div>
+        )}
       </section>
     )
   }
@@ -413,14 +439,16 @@ function ChatUIBlockView({
   )
 }
 
-export function EmbeddedInteractive({ component, onFillDraft, grade }: {
+export function EmbeddedInteractive({ component, onFillDraft, grade, onSubmit }: {
   component: unknown; onFillDraft: (text: string) => void
   grade?: { componentID: string; submit: (choice: string) => Promise<string> } | undefined
+  onSubmit?: ((payload: Record<string, unknown>) => Promise<boolean>) | undefined
 }) {
   const raw = useMemo(() => JSON.stringify(component) || '', [component])
   const def = useMemo(() => parseChatUIDef(raw), [raw])
   return def ? <ChatUIBlockView def={def} rawSource={raw} onFillDraft={onFillDraft}
-    onGrade={grade?.componentID === def.id ? grade.submit : undefined} /> : <p>这张互动卡片暂时无法显示。</p>
+    onGrade={grade?.componentID === def.id ? grade.submit : undefined}
+    {...(onSubmit ? { onSubmit } : {})} /> : <p>这张互动卡片暂时无法显示。</p>
 }
 
 function CodeBlockView({

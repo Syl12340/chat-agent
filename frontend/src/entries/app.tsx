@@ -764,6 +764,7 @@ function ChatApp() {
                 <section key={surface.id + ':' + surface.revision} className={appCss.turnSurface} aria-label={surface.view.title || '回复互动卡片'}>
                   {surface.view.surface !== 'strip' && surface.view.title && <strong>{surface.view.title}</strong>}
                   <PresentationView view={surface.view} onEffect={effect => handleSurfaceEffect(effect, surface)}
+                    onAction={input => chatStore.submitSurfaceAction(surface.id, surface.revision, input.action, input.payload, input.triggerTurn)}
                     openDiff={(title, text) => chatStore.openTextInDrawer(title, text, '', '变更预览')}
                     canOpenArtifact={ref => Boolean(turn.artifacts?.some(artifact => artifact.ref === ref && artifact.download))}
                     openDiffArtifact={(title, _text, ref) => {
@@ -784,6 +785,7 @@ function ChatApp() {
                 item={surface}
                 onDelete={(id, rev) => chatStore.deleteSurface(id, rev)}
                 onEffect={effect => handleSurfaceEffect(effect, surface)}
+                onAction={input => chatStore.submitSurfaceAction(surface.id, surface.revision, input.action, input.payload, input.triggerTurn)}
               />
             ))}
           </section>

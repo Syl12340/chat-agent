@@ -250,6 +250,9 @@ func (s *Server) listSurfaces(w http.ResponseWriter, r *http.Request) {
 		surfaceFailure(w, err)
 		return
 	}
+	for i := range doc.Items {
+		s.resolveSurfaceView(sessionID, roleID, &doc.Items[i].View)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"session_id": sessionID, "role_id": roleID, "items": doc.Items, "next": next})
 }
 
@@ -269,7 +272,9 @@ func (s *Server) getSurface(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		for i := range doc.Items {
 			if doc.Items[i].ID == surfaceID {
-				writeJSON(w, http.StatusOK, doc.Items[i])
+				item := doc.Items[i]
+				s.resolveSurfaceView(sessionID, roleID, &item.View)
+				writeJSON(w, http.StatusOK, item)
 				return
 			}
 		}
@@ -305,6 +310,7 @@ func (s *Server) createSurface(w http.ResponseWriter, r *http.Request) {
 		surfaceFailure(w, err)
 		return
 	}
+	s.resolveSurfaceView(sessionID, roleID, &item.View)
 	writeJSON(w, http.StatusCreated, item)
 }
 
@@ -368,6 +374,7 @@ func (s *Server) replaceSurface(w http.ResponseWriter, r *http.Request) {
 		surfaceFailure(w, err)
 		return
 	}
+	s.resolveSurfaceView(sessionID, roleID, &updated.View)
 	writeJSON(w, http.StatusOK, updated)
 }
 

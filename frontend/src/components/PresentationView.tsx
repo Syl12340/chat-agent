@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import clsx from 'clsx'
 import type {
   PersistentSurfaceItem,
@@ -9,12 +9,58 @@ import type {
 import css from './PresentationView.module.css'
 import { EmbeddedInteractive } from './MarkdownView.tsx'
 import { chatStore } from '../store/chatStore.ts'
-import { calculate, snapToStep } from './calculator.ts'
+import { calculate, calculatorActionPayload, snapToStep } from './calculator.ts'
+import { createActionGate } from './surfaceAction.ts'
 
 type Grade = { componentID: string; submit: (choice: string) => Promise<string> }
 type DiffAction = (label: string, diff: string, artifactRef?: string) => void
+export interface SurfaceActionInput {
+  action: string
+  payload: Record<string, unknown>
+  triggerTurn: boolean
+}
+export type SurfaceActionHandler = (input: SurfaceActionInput) => Promise<boolean>
 
-function Calculator({ node }: { node: PresentationNode }) {
+// A one-shot action button: it is disabled while its request is in flight and
+// a ref closes the window between the click and React's disabled render, so a
+// double click can never submit the same action twice.
+function ActionButton({ label, pendingLabel, disabled, run }: {
+  label: string
+  pendingLabel?: string
+  disabled?: boolean
+  run: () => Promise<boolean>
+}) {
+  const [busy, setBusy] = useState(false)
+  const [done, setDone] = useState(false)
+  const gate = useRef<(() => Promise<boolean>) | null>(null)
+  return (
+    <button
+      type="button"
+      className={css.actionBtn}
+      disabled={busy || Boolean(disabled)}
+      onClick={() => {
+        if (disabled) return
+        if (!gate.current) {
+          gate.current = createActionGate(async () => {
+            setBusy(true)
+            setDone(false)
+            try {
+              setDone(Boolean(await run()))
+            } finally {
+              setBusy(false)
+              gate.current = null
+            }
+          })
+        }
+        void gate.current()
+      }}
+    >
+      {busy ? (pendingLabel || '提交中…') : done ? '已提交' : label}
+    </button>
+  )
+}
+
+function Calculator({ node, onAction }: { node: PresentationNode; onAction?: SurfaceActionHandler | undefined }) {
   const sliders = node.sliders || []
   const [values, setValues] = useState(() => sliders.map(item => snapToStep(item, item.default)))
   const result = calculate(node.formula, values)
@@ -38,6 +84,13 @@ function Calculator({ node }: { node: PresentationNode }) {
     {points && <svg role="img" aria-label={`${first?.label}变化时的结果趋势`} viewBox="0 0 240 58">
       <polyline fill="none" stroke="currentColor" strokeWidth="2" points={points} />
     </svg>}
+    {onAction && <div className={css.actions}>
+      <ActionButton
+        label="按当前参数继续推演"
+        pendingLabel="正在提交…"
+        run={() => onAction({ action: 'apply_params', payload: calculatorActionPayload(node, values), triggerTurn: true })}
+      />
+    </div>}
   </div>
 }
 
@@ -64,6 +117,7 @@ function renderNode(
   openDiff?: DiffAction,
   openDiffArtifact?: DiffAction,
   canOpenArtifact?: (ref: string) => boolean,
+  onAction?: SurfaceActionHandler,
 ): React.ReactNode {
   if (!node) return null
 
@@ -71,10 +125,12 @@ function renderNode(
     case 'chart':
     case 'diagram':
     case 'quiz':
-    case 'form_compact':
       return <EmbeddedInteractive key={keyPrefix} component={node.component} onFillDraft={text => onEffect({ type: 'insert_draft', text })} grade={grade} />
+    case 'form_compact':
+      return <EmbeddedInteractive key={keyPrefix} component={node.component} onFillDraft={text => onEffect({ type: 'insert_draft', text })} grade={grade}
+        {...(onAction ? { onSubmit: (payload: Record<string, unknown>) => onAction({ action: 'submit_form', payload, triggerTurn: true }) } : {})} />
     case 'calc_interactive':
-      return <Calculator key={keyPrefix} node={node} />
+      return <Calculator key={keyPrefix} node={node} {...(onAction ? { onAction } : {})} />
     case 'artifact_diff':
       return <div key={keyPrefix} className={css.diff}>
         <details><summary>{node.label}</summary><pre>{node.text}</pre></details>
@@ -87,20 +143,30 @@ function renderNode(
       </div>
     case 'steps':
       return <ol key={keyPrefix} className={css.steps}>{node.children?.map((child, index) =>
-        <li key={child.id || index}>{renderNode(child, `${keyPrefix}:${index}`, onEffect, grade, openDiff, openDiffArtifact, canOpenArtifact)}</li>)}</ol>
+        <li key={child.id || index}>{renderNode(child, `${keyPrefix}:${index}`, onEffect, grade, openDiff, openDiffArtifact, canOpenArtifact, onAction)}</li>)}</ol>
     case 'compare_cards':
-      return <div key={keyPrefix} className={css.comparison}>{node.children?.map((child, index) =>
-        <section key={child.id || index}>{renderNode(child, `${keyPrefix}:${index}`, onEffect, grade, openDiff, openDiffArtifact, canOpenArtifact)}</section>)}</div>
+      return <div key={keyPrefix} className={css.comparison}>{node.children?.map((child, index) => (
+        <section key={child.id || index}>
+          {renderNode(child, `${keyPrefix}:${index}`, onEffect, grade, openDiff, openDiffArtifact, canOpenArtifact, onAction)}
+          {onAction && <div className={css.actions}>
+            <ActionButton
+              label="采用此方案"
+              pendingLabel="正在采用…"
+              run={() => onAction({ action: 'select_option', payload: { option: child.id || `${keyPrefix}:option:${index}` }, triggerTurn: true })}
+            />
+          </div>}
+        </section>
+      ))}</div>
     case 'stack':
       return (
         <div key={keyPrefix} className={css.stack}>
-          {(node.children || []).map((child, idx) => renderNode(child, `${keyPrefix}:${idx}`, onEffect, grade, openDiff, openDiffArtifact, canOpenArtifact))}
+          {(node.children || []).map((child, idx) => renderNode(child, `${keyPrefix}:${idx}`, onEffect, grade, openDiff, openDiffArtifact, canOpenArtifact, onAction))}
         </div>
       )
     case 'row':
       return (
         <div key={keyPrefix} className={css.row}>
-          {(node.children || []).map((child, idx) => renderNode(child, `${keyPrefix}:${idx}`, onEffect, grade, openDiff, openDiffArtifact, canOpenArtifact))}
+          {(node.children || []).map((child, idx) => renderNode(child, `${keyPrefix}:${idx}`, onEffect, grade, openDiff, openDiffArtifact, canOpenArtifact, onAction))}
         </div>
       )
     case 'text':
@@ -203,6 +269,7 @@ export function PresentationView({
   openDiff,
   canOpenArtifact,
   openDiffArtifact,
+  onAction,
 }: {
   view: PresentationViewModel
   onEffect: (effect: PresentationEffect) => void
@@ -210,22 +277,25 @@ export function PresentationView({
   openDiff?: DiffAction | undefined
   canOpenArtifact?: ((ref: string) => boolean) | undefined
   openDiffArtifact?: DiffAction | undefined
+  onAction?: SurfaceActionHandler | undefined
 }) {
   if (!view.root || (view.version !== undefined && view.version !== 1 && view.version !== 2)) {
     return view.fallback ? <p className={css.text}>{view.fallback}</p> : null
   }
   return <>{renderNode(view.root, view.id || 'root', onEffect, grade, openDiff,
-    canOpenArtifact && openDiffArtifact ? openDiffArtifact : undefined, canOpenArtifact)}</>
+    canOpenArtifact && openDiffArtifact ? openDiffArtifact : undefined, canOpenArtifact, onAction)}</>
 }
 
 export function PersistentSurfaceCard({
   item,
   onDelete,
   onEffect,
+  onAction,
 }: {
   item: PersistentSurfaceItem
   onDelete: (id: string, revision: number) => Promise<void> | void
   onEffect: (effect: PresentationEffect) => void
+  onAction?: SurfaceActionHandler | undefined
 }) {
   const [removing, setRemoving] = useState(false)
   const sessionId = chatStore.getSnapshot().currentSessionId
@@ -271,6 +341,7 @@ export function PersistentSurfaceCard({
         </button>
       </header>
       <PresentationView view={item.view} onEffect={onEffect} grade={grade}
+        {...(onAction ? { onAction } : {})}
         openDiff={(title, text) => chatStore.openTextInDrawer(title, text, '', '变更预览')} />
     </article>
   )

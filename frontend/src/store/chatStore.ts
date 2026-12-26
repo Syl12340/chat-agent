@@ -731,6 +731,42 @@ export class ChatStore {
     }
   }
 
+  // A declarative card interaction: validate the revision on the server, then
+  // either acknowledge it or (when trigger_turn is set) enqueue the next turn.
+  // A stale revision reloads the surfaces so the click acts on the latest view.
+  async submitSurfaceAction(
+    surfaceId: string,
+    revision: number,
+    action: string,
+    payload: unknown,
+    triggerTurn: boolean,
+  ): Promise<boolean> {
+    const sid = this.currentSessionId
+    const epoch = this.authEpoch
+    if (!sid || !this.token) return false
+    try {
+      const result = await this.client.json<{ accepted?: boolean }>(
+        `/api/sessions/${encodeURIComponent(sid)}/surfaces/${encodeURIComponent(surfaceId)}/action`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ surface_id: surfaceId, revision, action, payload, trigger_turn: triggerTurn }),
+        },
+      )
+      if (sid !== this.currentSessionId || epoch !== this.authEpoch) return false
+      if (result?.accepted && triggerTurn) this.setNotice('已根据你的操作继续推演。')
+      return Boolean(result?.accepted)
+    } catch (error) {
+      if (sid !== this.currentSessionId || epoch !== this.authEpoch) return false
+      if ((error as { status?: number }).status === 409) {
+        await this.refreshSurfaces(sid)
+        this.setNotice('卡片已更新，请按最新版本重试。')
+        return false
+      }
+      this.setNotice((error as Error).message || '卡片操作未提交成功，请稍后重试。')
+      return false
+    }
+  }
+
   async deleteSurface(surfaceId: string, revision: number): Promise<void> {
     const sid = this.currentSessionId
     const epoch = this.authEpoch

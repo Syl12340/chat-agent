@@ -159,6 +159,8 @@ type Server struct {
 	location        *time.Location
 	schedulerCancel context.CancelFunc
 	schedulerDone   chan struct{}
+	surfaceRepairMu sync.Mutex
+	surfaceRepaired map[string]bool
 	schedulerOK     atomic.Bool
 	speechSlots     chan struct{}
 	speechAttempt   time.Time
@@ -609,6 +611,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/sessions/{id}/surfaces", s.createSurface)
 	mux.HandleFunc("GET /api/sessions/{id}/surfaces/{surface}", s.getSurface)
 	mux.HandleFunc("POST /api/sessions/{id}/surfaces/{surface}/review", s.gradeStudyReview)
+	mux.HandleFunc("POST /api/sessions/{id}/surfaces/{surface}/action", s.surfaceAction)
 	mux.HandleFunc("PUT /api/sessions/{id}/surfaces/{surface}", s.replaceSurface)
 	mux.HandleFunc("DELETE /api/sessions/{id}/surfaces/{surface}", s.deleteSurface)
 	mux.HandleFunc("GET /api/sessions/{id}/annotations", s.listAnnotations)

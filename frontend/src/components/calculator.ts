@@ -35,3 +35,18 @@ export function snapToStep(slider: CalculatorSlider, value: number): number {
   // handles tiny steps written in scientific notation).
   return Number((slider.min + index * step).toPrecision(12))
 }
+
+// The payload sent for an "apply_params" card action. Values are re-snapped to
+// the grid the range inputs can actually reach, so the number the model sees is
+// exactly the number the handle and the label showed.
+export function calculatorActionPayload(
+  node: { formula?: string; sliders?: CalculatorSlider[] },
+  values: number[],
+): { formula: string; values: number[]; labels: string[] } {
+  const sliders = node.sliders || []
+  return {
+    formula: node.formula || 'linear_budget',
+    values: sliders.map((slider, index) => snapToStep(slider, values[index] ?? slider.default)),
+    labels: sliders.map(slider => slider.label),
+  }
+}

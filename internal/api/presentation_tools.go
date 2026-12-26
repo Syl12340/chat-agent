@@ -6,8 +6,10 @@ import (
 
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"io"
+	"strings"
 	"time"
 
 	"chat-agent/internal/presentation"
@@ -33,24 +35,61 @@ func (s *Server) presentationTool(scope localTaskScope) probe.Tool {
 				return probe.ToolResult{}, errors.New("invalid card payload or card exceeds 8 KiB")
 			}
 			view := input.View
-			if view.Review != nil || !safeAssistantCard(&view.Root, probe.ToolExternalContent(ctx)) || view.Fallback == "" ||
-				(view.Surface != presentation.Panel && view.Surface != presentation.Strip) ||
-				(view.Surface == presentation.Strip && view.Root.Type != "follow_up_strip") {
-				return probe.ToolResult{}, errors.New("unsupported card or action")
-			}
 			view.Protocol, view.Version = presentation.Protocol, presentation.CompositionVersion
 			view.TurnID = scope.RequestID
 			view.ID = turnCardID(view.Surface, scope.RequestID)
 			view.OperationID, view.MinApp, view.Revision = "", "", 0
+			presentation.Normalize(&view)
+			// Security gates are not repairable: review metadata and any effect
+			// outside the assistant whitelist are refused outright.
+			if view.Review != nil || !safeAssistantCard(&view.Root, probe.ToolExternalContent(ctx)) {
+				return probe.ToolResult{}, errors.New("unsupported card or action")
+			}
+			problems := presentation.Problems(&view)
+			if len(problems) > 0 {
+				if !s.markSurfaceRepair(scope.RequestID) {
+					return probe.ToolResult{}, fmt.Errorf("卡片校验失败（同一回合只允许一次自动重试）。请按这些字段修正后重新调用 present_card：\n- %s", strings.Join(problems, "\n- "))
+				}
+				// The turn's one repair already failed. Never store a broken
+				// view: the person still gets the plain-text fallback.
+				view = degradedSurface(view)
+			}
 			s.mu.Lock()
 			item, err := s.surfaceStore().put(scope.SessionID, scope.RoleID, view, 0)
 			s.mu.Unlock()
 			if err != nil {
 				return probe.ToolResult{}, err
 			}
-			return encoded(map[string]any{"surface_id": item.ID, "revision": item.Revision})
+			result := map[string]any{"surface_id": item.ID, "revision": item.Revision}
+			if len(problems) > 0 {
+				result["degraded"] = true
+				result["problems"] = problems
+			}
+			return encoded(result)
 		},
 	}
+}
+
+// degradedSurface keeps only the human-readable summary of a card that failed
+// its one allowed repair: no component, no actions, no untrusted structure.
+func degradedSurface(view presentation.View) presentation.View {
+	text := strings.TrimSpace(view.Fallback)
+	if text == "" {
+		text = "这张互动卡片未能生成，已改用纯文本摘要。"
+	}
+	if runes := []rune(text); len(runes) > 600 {
+		text = string(runes[:600]) + "…"
+	}
+	out := presentation.View{Protocol: presentation.Protocol, Version: presentation.CompositionVersion,
+		Surface: presentation.Panel, TurnID: view.TurnID, ID: turnCardID(presentation.Panel, view.TurnID),
+		Fallback: text, Root: presentation.Node{Type: "stack", Children: []presentation.Node{{Type: "text", Text: text}}}}
+	if title := []rune(strings.TrimSpace(view.Title)); len(title) > 0 {
+		if len(title) > 60 {
+			title = title[:60]
+		}
+		out.Title = string(title)
+	}
+	return out
 }
 
 func safeAssistantCard(node *presentation.Node, external bool) bool {
